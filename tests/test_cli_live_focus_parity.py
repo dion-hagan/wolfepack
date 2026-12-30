@@ -122,17 +122,17 @@ class TestToolSummaryParity(unittest.TestCase):
         self._assert_all_three(
             "run_command",
             {"CommandLine": "git   status\n  -sb", "toolSummary": "   "},
-            "Running git status -sb",
+            "Checking git status",
         )
         self._assert_all_three(
             "Bash",
             {"command": "pytest -q"},
-            "Running pytest -q",
+            "Running tests",
         )
         self._assert_all_three(
             "command_execution",
             {"command": "pytest -q", "path": ""},
-            "Running pytest -q",
+            "Running tests",
         )
 
     def test_common_file_tools_format_cleanly(self) -> None:

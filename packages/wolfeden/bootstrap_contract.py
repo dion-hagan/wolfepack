@@ -139,6 +139,10 @@ CHECKLIST_SOURCE_INDEX = (
     "Source-index first: index source files over ~400 lines before reading; "
     "read only the indexed ranges."
 )
+CHECKLIST_LIVE_STEPS = (
+    "Emit live plain-English step checklists (update_steps / TodoWrite / "
+    "update_plan) on multi-tool turns (>=2 tools) and update status live."
+)
 CHECKLIST_INIT_RULES = (
     "On init, rotation, failover or resume: read AGENTS.md, RULES.md and "
     "MEMORY.md before acting."
@@ -192,6 +196,7 @@ CHECKLIST_HEADLESS_NO_BG = (
 
 CRITICAL_CHECKLIST_ITEMS = {
     "source_index": CHECKLIST_SOURCE_INDEX,
+    "live_steps": CHECKLIST_LIVE_STEPS,
     "init_rules": CHECKLIST_INIT_RULES,
     "bead_refs": CHECKLIST_BEAD_REFS,
     "oversight": CHECKLIST_OVERSIGHT,
@@ -206,7 +211,7 @@ CRITICAL_CHECKLIST_ITEMS = {
 }
 
 #: Core lines every role carries.
-CORE_CHECKLIST_KEYS = ("source_index", "init_rules", "bead_refs")
+CORE_CHECKLIST_KEYS = ("source_index", "init_rules", "bead_refs", "live_steps")
 
 #: Role-specific critical checklists (core keys are prepended by
 #: :func:`critical_checklist`). An unknown or empty role falls back to

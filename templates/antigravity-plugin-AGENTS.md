@@ -279,6 +279,15 @@ the `source-index` skill (`skills/source-index/SKILL.md`):
 - **Bootstrap contract v1:** fresh init, shift rotation, failover/takeover or Pulse auto-resume inject a provider-neutral bootstrap manifest (durable Beads, commitments, pending decisions, unread inbox count, critical role checklist); read AGENTS.md (provider equivalent), RULES.md, MEMORY.md before acting; verify against the manifest; cite Bead IDs inline; surface CEO decisions via #den with stable commitment_id/card_key; never end a headless turn with a dangling background task.
 - **Safe handoff & roster hygiene:** preserve role/seat boundaries on handoff; verify live roster/pack seats, not an assumed provider or persona; sync standing-rule changes across all providers via `sync-skills.py --check`.
 
+## 15. Live Plain-English Task Checklists Across Providers
+
+Applies to **ALL agents** (Alphas, Betas, and Pups) on every provider/runtime:
+
+- **Emit a live checklist on every multi-tool turn (`>= 2` tool calls):** use `update_steps` on Antigravity, `TodoWrite` / `TaskCreate` on Claude Code, or `update_plan` on Codex.
+- **Keep step titles short and plain-English:** 2-6 imperative words describing user-visible progress (no internal jargon, raw command dumps, or boilerplate).
+- **Update step statuses live:** mark the active step `in_progress` and transition each completed step to `done` (or `failed` / `skipped`) as work progresses.
+- **Provide concise shell summaries:** when running shell tools that accept a summary field (`toolSummary` / `description`), supply a short plain-English label instead of leaving raw commands as the only title.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every
