@@ -1,0 +1,34 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.chat-cards",
+  "name": "Chat Cards Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a sandboxed chat card rendered in the thread.card slot for a custom fence, backed by a stdlib worker stub.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.chat_cards": "^1.0.0",
+    "ui.bridge": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "chatCards": [
+      {
+        "id": "build-report",
+        "fence": "build-report-card",
+        "slot": "thread.card",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/card.html",
+        "title": "Build Report",
+        "maxHeightPx": 320
+      }
+    ]
+  }
+}

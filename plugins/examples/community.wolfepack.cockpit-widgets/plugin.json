@@ -1,0 +1,35 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.cockpit-widgets",
+  "name": "Cockpit Widgets Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a sandboxed cockpit widget that polls a worker RPC method for fresh data on a refresh interval.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.cockpit_widgets": "^1.0.0",
+    "ui.bridge": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "cockpitWidgets": [
+      {
+        "id": "queue-vitals",
+        "title": "Queue Vitals",
+        "entry": "ui/widget.html",
+        "slot": "cockpit.widget",
+        "mode": "sandboxed-iframe",
+        "size": "md",
+        "priority": 100,
+        "refreshSec": 30
+      }
+    ]
+  }
+}
