@@ -121,6 +121,7 @@ import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
 import remote_nodes_routes as _remote_nodes_routes  # noqa: E402  # wp-1j5.12
 import lan_spillover_launch as _lan_spillover_launch  # noqa: E402  # wp-1j5.15
 import codex_turn_queue as _codex_turn_queue  # noqa: E402
+import agy_turn_queue as _agy_turn_queue  # noqa: E402  # wp-4y0.71: FIFO turn queue + bridge reply coalescing
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 import onboarding as _onboarding  # noqa: E402
@@ -1570,18 +1571,46 @@ def _deliver_bridge_message_to_thread(
             if use_new_sid:
                 session_id = str(uuid.uuid4())
             if route.get("transport") == "agy_cli":
-                _spawn_agy_run_thread(
-                    run_id=key,
-                    model=model,
-                    cwd=cwd,
-                    prompt_text=message_text,
-                    effort="",
-                    permission_mode=effective_mode,
-                    existing_conversation_id=meta.get("agy_conversation_id"),
-                    sender=eff_sender,
-                    sender_meta=eff_sender_meta,
-                    decision_meta=decision_meta,
-                )
+                canonical_tid = "harness:%s" % key
+                stamped_drain = False
+                prev_last_drain = None
+                if is_bridge_reply:
+                    target_busy = _is_session_busy(canonical_tid, meta)
+                    with _PARENT_WAKE_LOCK:
+                        prev_last_drain = _PARENT_WAKE_LAST_DRAIN_AT.get(canonical_tid)
+                        coalesce = _agy_turn_queue.should_coalesce_bridge_reply(
+                            True, is_busy=target_busy, last_drain_at=prev_last_drain
+                        )
+                        if not coalesce:
+                            _PARENT_WAKE_LAST_DRAIN_AT[canonical_tid] = time.monotonic()
+                            stamped_drain = True
+                    if coalesce:
+                        item = _agy_turn_queue.build_bridge_reply_callback_item(
+                            canonical_tid, message_text, sender=eff_sender, sender_meta=eff_sender_meta
+                        )
+                        _enqueue_parent_callback(canonical_tid, item, attempt_drain=True)
+                        return True, ""
+                try:
+                    _spawn_agy_turn_serialized(
+                        run_id=key,
+                        model=model,
+                        cwd=cwd,
+                        prompt_text=message_text,
+                        effort="",
+                        permission_mode=effective_mode,
+                        existing_conversation_id=meta.get("agy_conversation_id"),
+                        sender=eff_sender,
+                        sender_meta=eff_sender_meta,
+                        decision_meta=decision_meta,
+                    )
+                except BaseException:
+                    if stamped_drain:
+                        with _PARENT_WAKE_LOCK:
+                            if prev_last_drain is None:
+                                _PARENT_WAKE_LAST_DRAIN_AT.pop(canonical_tid, None)
+                            else:
+                                _PARENT_WAKE_LAST_DRAIN_AT[canonical_tid] = prev_last_drain
+                    raise
                 return True, ""
             if route.get("transport") == "codex_cli":
                 # wp-4y0.28: native Codex CLI bridge delivery — never falls
@@ -3832,7 +3861,7 @@ def _run_scheduled_action(sched, check_output):
                     route = _providers.resolve_execution_route(eff_model_req, routing_policy=routing_pol)
                     transport = str(route.get("transport") or "").strip().lower()
             if transport == "agy_cli":
-                _spawn_agy_run_thread(
+                _spawn_agy_turn_serialized(
                     run_id=key, model=eff_model_req, cwd=t_cwd, prompt_text=prompt,
                     effort="", permission_mode=effective_mode,
                     existing_conversation_id=meta.get("agy_conversation_id"), sender="scheduler",
@@ -15081,7 +15110,7 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort="",
         try:
             # Same fail-closed contract as codex: a missing agy binary raises
             # OSError and the seeded meta is removed.
-            _spawn_agy_run_thread(
+            _spawn_agy_turn_serialized(
                 run_id=run_id,
                 model=target_model,
                 cwd=cwd,
@@ -18905,6 +18934,66 @@ def _merge_agy_thinking_update(current, su):
     return cur
 
 
+_AGY_TURN_QUEUE = _agy_turn_queue.AgyTurnQueue()
+
+
+def _agy_turn_keys(run_id, existing_conversation_id=None):
+    return _agy_turn_queue.agy_turn_keys(
+        run_id, existing_conversation_id, is_valid_uuid=_providers.is_valid_uuid
+    )
+
+
+def _agy_deferred_spawn_error(label, exc):
+    rid = str(label or "").split(":", 1)[-1] or str(label or "")
+    try:
+        meta_path, events_path = _find_harness_files(rid)
+        if not meta_path.is_file():
+            return
+        now = _iso(_utcnow())
+        _update_harness_meta_atomic(meta_path, {
+            "status": "failed", "last_dispatch_error": str(exc)[:400],
+            "last_dispatch_error_at": now, "updated_at": now,
+        }, run_id=rid)
+        with events_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({"type": "harness_stderr", "timestamp": now,
+                                 "text": "Queued agy turn failed to start: %s" % str(exc)[:300]},
+                                ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _resolve_latest_agy_conversation_id(run_id):
+    rid = str(run_id or "").strip()
+    if not rid:
+        return None
+    try:
+        meta_path, _ = _find_harness_files(rid)
+        if not meta_path.is_file():
+            return None
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+        cid = str((raw or {}).get("agy_conversation_id") or "").strip()
+        return cid if _providers.is_valid_uuid(cid) else None
+    except Exception:
+        return None
+
+
+def _spawn_agy_turn_serialized(*args, **kwargs):
+    """wp-4y0.71: FIFO per-thread serialization wrapper for native agy turns."""
+    run_id = kwargs.get("run_id") or (args[0] if args else "")
+    spawn_fn = getattr(sys.modules[__name__], "_spawn_agy_run_thread", _spawn_agy_run_thread)
+    return _agy_turn_queue.spawn_agy_turn_serialized(
+        _AGY_TURN_QUEUE,
+        spawn_fn,
+        run_id=run_id,
+        existing_conversation_id=kwargs.get("existing_conversation_id"),
+        resolve_latest_conv_fn=lambda: _resolve_latest_agy_conversation_id(run_id),
+        on_error=_agy_deferred_spawn_error,
+        is_valid_uuid=_providers.is_valid_uuid,
+        call_args=args,
+        call_kwargs=kwargs,
+    )
+
+
 def _spawn_agy_run_thread(
     run_id,
     model,
@@ -18919,6 +19008,7 @@ def _spawn_agy_run_thread(
     sender="user",
     sender_meta=None,
     decision_meta=None,
+    _turn_ticket=None,
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -19530,6 +19620,7 @@ def _spawn_agy_run_thread(
             _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
             with _PARENT_WAKE_LOCK:
                 _ACTIVE_PROVIDER_RUNS.discard(cid)
+            _AGY_TURN_QUEUE.release(_turn_ticket)
             try:
                 _maybe_notify_parent_on_child_done(run_id, observed_running=True)
             except Exception:
@@ -19546,9 +19637,13 @@ def _spawn_agy_run_thread(
     cid = "harness:%s" % run_id
     with _PARENT_WAKE_LOCK:
         _ACTIVE_PROVIDER_RUNS.add(cid)
+    if _turn_ticket is not None:
+        _turn_ticket.transferred = True
     try:
         threading.Thread(target=_pump, daemon=True).start()
     except Exception:
+        if _turn_ticket is not None:
+            _turn_ticket.transferred = False
         with _PARENT_WAKE_LOCK:
             _ACTIVE_PROVIDER_RUNS.discard(cid)
         _agy_reaper.unregister_agy_proc(run_id, proc)
@@ -22923,7 +23018,7 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
         pass
     with _PARENT_WAKE_LOCK:
         in_active_provider = sid in _ACTIVE_PROVIDER_RUNS
-    if in_active_provider:
+    if in_active_provider or _AGY_TURN_QUEUE.is_active((sid,)):
         # wp-06a.11: exempt the busy-forever ghost (the agy process lingers between
         # turns on background work; evaluated outside _PARENT_WAKE_LOCK to avoid disk I/O under lock).
         if not _harness_sid_turn_idle(sid):
@@ -23098,7 +23193,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             })
         if route.get("transport") == "agy_cli":
             existing_agy_cid = None if pend else meta.get("agy_conversation_id")
-            _spawn_agy_run_thread(
+            _spawn_agy_turn_serialized(
                 key,
                 eff_model,
                 cwd,
@@ -23318,8 +23413,13 @@ def _drain_parent_callback_queue(parent_id):
     delivered_ok = False
     delivery_err = ""
     try:
+        cb_kwargs = {"sender": item.get("sender") or "beta_callback"}
+        if item.get("sender_meta"):
+            cb_kwargs["sender_meta"] = item["sender_meta"]
         res_ok, res_err = _deliver_parent_callback_to_thread(
-            pid, item.get("message") or "", sender=item.get("sender") or "beta_callback"
+            pid,
+            item.get("message") or "",
+            **cb_kwargs,
         )
         delivered_ok = bool(res_ok)
         delivery_err = str(res_err or "").strip()
@@ -34255,7 +34355,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if pending_brief:
                         agy_meta_updates["pending_compaction_summary"] = None
                     try:
-                        _spawn_agy_run_thread(
+                        _spawn_agy_turn_serialized(
                             run_id=run_id,
                             model=model,
                             cwd=cwd,
@@ -35745,7 +35845,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         base_seed_meta["actual_model"] = resolved_route
         (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         try:
-            _spawn_agy_run_thread(
+            _spawn_agy_turn_serialized(
                 run_id=run_id,
                 model=eff_model,
                 cwd=cwd,
