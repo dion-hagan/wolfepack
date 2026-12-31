@@ -134,6 +134,10 @@ import callback_wiring as _callback_wiring  # noqa: E402
 import callback_batching as _callback_batching  # noqa: E402  # wp-06a.81: coalesce rapid agent callbacks
 import agent_profile_routes as _agent_profile_routes  # noqa: E402  # wp-3s5: GET /api/agents/<handle>/profile
 import plugin_themes as _plugin_themes  # noqa: E402  # wp-3qi.8: GET /api/plugins/themes (declarative theme plugins)
+import plugin_chat_cards as _plugin_chat_cards  # noqa: E402  # wp-3qi.10: GET /api/plugins/chat-cards*
+import plugin_schedules as _plugin_schedules  # noqa: E402  # wp-3qi.11: GET /api/plugins/schedules
+import plugin_notifiers as _plugin_notifiers  # noqa: E402  # wp-3qi.12: GET /api/plugins/notifiers
+import plugin_saved_views as _plugin_saved_views  # noqa: E402  # wp-3qi.13: GET /api/plugins/saved-views
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -25379,6 +25383,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if _plugin_themes.handle_get_plugin_themes(self, path):
+            return
+        if _plugin_chat_cards.handle_get_plugin_chat_cards(self, path):
+            return
+        if _plugin_schedules.handle_get_plugin_schedules(self, path):
+            return
+        if _plugin_notifiers.handle_get_plugin_notifiers(self, path):
+            return
+        if _plugin_saved_views.handle_get_plugin_saved_views(self, path):
             return
         if path == "/pair" and len(parts) == 1:
             if DEMO_MODE:
