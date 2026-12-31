@@ -68,7 +68,31 @@
   fill: currentColor;
 }
 
-/* --- Saved filter pill (Right-Sidebar & Inbox) --- */
+/* --- Favorites filter pill (Right-Sidebar & Inbox) --- */
+.inbox-chip-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
+}
+
+.inbox-chip-star {
+  color: var(--warn);
+  font-size: 0.95em;
+  line-height: 1;
+}
+
+.inbox-chip-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9em;
+  color: var(--muted);
+}
+
+.inbox-chip-saved.active .inbox-chip-count,
+.artifact-filter-pill-saved.active .artifact-saved-count {
+  color: var(--warn);
+}
+
 .artifact-filter-pill-saved.active,
 .inbox-chip-saved.active {
   color: var(--warn);
@@ -83,10 +107,11 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  margin-left: 4px;
+  margin-left: 2px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   background: color-mix(in srgb, var(--warn) 18%, transparent);
   color: var(--warn);

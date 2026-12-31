@@ -275,7 +275,7 @@
         const ik = String(item.kind || "").trim().toLowerCase();
         if (ik !== kind) return false;
       }
-      if (unreadOnly && item.reviewed) return false;
+      if (unreadOnly && !savedOnly && item.reviewed) return false;
       if (projectId && String(item.project_id || "").trim() !== projectId) return false;
       if (search) {
         const haystack = [
@@ -302,7 +302,7 @@
   function sanitizeUrl(rawUrl, allowDataImage) {
     const s = String(rawUrl == null ? "" : rawUrl).trim();
     if (!s) return "";
-    if (s.charAt(0) === "/" && s.charAt(1) !== "/") return s;
+    if (s.charAt(0) === "/" && s.charAt(1) !== "/" && s.charAt(1) !== "\\") return s;
     const lower = s.toLowerCase();
     if (lower.indexOf("https://") === 0 || lower.indexOf("http://") === 0) return s;
     if (allowDataImage && lower.indexOf("data:image/") === 0) return s;
@@ -407,8 +407,8 @@
         '<button type="button" class="artifact-star-btn' + (saved ? " is-saved" : "") + cls + '"' +
           ' data-artifact-action="toggle-save" data-artifact-star-key="' + escapeHtml(key) + '"' +
           ' aria-pressed="' + (saved ? "true" : "false") + '"' +
-          ' aria-label="' + escapeHtml((saved ? "Unsave " : "Save ") + title) + '"' +
-          ' title="' + escapeHtml(saved ? "Remove from Saved" : "Save to Favorites") + '">' +
+          ' aria-label="' + escapeHtml((saved ? "Remove from Favorites: " : "Save to Favorites: ") + title) + '"' +
+          ' title="' + escapeHtml(saved ? "Remove from Favorites" : "Save to Favorites") + '">' +
           (saved ? "&#9733;" : "&#9734;") +
         "</button>"
       );
@@ -418,31 +418,98 @@
       const key = String(rec.artifact_key || "").trim();
       if (!key) return null;
       const metaObj = rec.meta && typeof rec.meta === "object" ? rec.meta : {};
-      const rawType = String(rec.type || "other").trim().toLowerCase();
+      const rawType = String(rec.kind || rec.type || "other").trim().toLowerCase();
       const mappedKind = (rawType === "svg" || rawType === "html")
         ? "html"
         : (rawType === "image" ? "image" : (rawType === "pdf" ? "pdf" : "markdown"));
+      const origPath = String(rec.file_path || rec.path || "").trim();
+      const resolvedPath = String(rec.resolved_file_path || "").trim();
+      const effectivePath = resolvedPath || origPath;
+      const previewHtml = String(rec.preview_html || rec.html_content || (mappedKind === "html" ? (rec.content || rec.body || "") : ""));
+      const markdownText = String(rec.markdown || rec.markdown_content || (mappedKind === "markdown" ? (rec.content || rec.body || "") : ""));
+      const contentText = String(rec.content || rec.body || previewHtml || markdownText || "");
+      let previewUrl = String(rec.preview_url || rec.url || rec.image_url || rec.src || metaObj.preview_url || "").trim();
+      if (!previewUrl && effectivePath && (mappedKind === "image" || mappedKind === "pdf" || mappedKind === "markdown")) {
+        const ep = mappedKind === "pdf" ? "/api/local-pdf" : (mappedKind === "image" ? "/api/local-image" : "/api/local-file");
+        previewUrl = ep + "?path=" + encodeURIComponent(effectivePath);
+      }
+      const hasPreview = Boolean(
+        (mappedKind === "html" && previewHtml) ||
+        (mappedKind === "markdown" && markdownText) ||
+        (mappedKind === "image" && previewUrl) ||
+        (mappedKind === "pdf" && previewUrl)
+      );
       return {
         id: key,
         artifact_key: key,
         kind: mappedKind,
+        lang: rawType === "svg" ? "svg" : String(metaObj.lang || mappedKind),
         saved_raw_type: rawType,
         saved_kind_label: rawType.toUpperCase(),
         title: String(rec.title || key),
-        thread_id: String(rec.session_id || ""),
-        session_id: String(rec.session_id || ""),
+        thread_id: String(rec.thread_id || rec.session_id || ""),
+        session_id: String(rec.session_id || rec.thread_id || ""),
         project_id: String(rec.project_id || ""),
-        project_name: String(metaObj.project_name || ""),
-        thread_title: String(metaObj.thread_title || ""),
-        file_path: String(rec.path || ""),
-        preview_url: String(metaObj.preview_url || ""),
-        summary: String(metaObj.summary || ""),
-        created_at: rec.saved_at || "",
+        project_name: String(rec.project_name || metaObj.project_name || ""),
+        thread_title: String(rec.thread_title || metaObj.thread_title || ""),
+        agent_name: String(rec.agent_name || ""),
+        file_path: origPath,
+        resolved_file_path: resolvedPath,
+        path_fallback_used: Boolean(rec.path_fallback_used),
+        repo_rel_path: String(rec.repo_rel_path || ""),
+        file_name: pathBasename(effectivePath),
+        mime_type: String(rec.mime_type || ""),
+        preview_url: previewUrl,
+        html_content: previewHtml,
+        preview_html: previewHtml,
+        markdown_content: markdownText,
+        markdown: markdownText,
+        content: contentText,
+        summary: String(rec.summary || metaObj.summary || ""),
+        created_at: rec.source_ts || rec.saved_at || "",
+        saved_at: rec.saved_at || "",
         reviewed: true,
         curated: true,
         saved: true,
-        savedOnlyStub: true,
+        savedOnlyStub: !hasPreview,
+        fromSavedSnapshot: hasPreview,
       };
+    }
+    function countFavoritesForProject(projectId) {
+      const pid = String(projectId || "").trim();
+      const sui = getSavedUI();
+      const seen = new Set();
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (!it || !isItemSaved(it)) continue;
+        if (pid && String(it.project_id || "").trim() !== pid) continue;
+        const k = String(it.artifact_key || it.id || "").trim();
+        if (k) seen.add(k);
+      }
+      if (sui && typeof sui.getSavedRecords === "function") {
+        const recs = sui.getSavedRecords({ projectId: pid });
+        for (let j = 0; j < recs.length; j += 1) {
+          const rk = String((recs[j] && recs[j].artifact_key) || "").trim();
+          if (rk) seen.add(rk);
+        }
+      }
+      return seen.size;
+    }
+    function syncFavoritesCount(st) {
+      const stateObj = st && typeof st === "object" ? st : getState();
+      const count = countFavoritesForProject(stateObj.inboxProjectId || "");
+      const countEl = els.inboxFavoritesCount
+        || (els.inboxTypeFilters && typeof els.inboxTypeFilters.querySelector === "function" ? els.inboxTypeFilters.querySelector("#inboxFavoritesCount") : null)
+        || (typeof document !== "undefined" && typeof document.getElementById === "function" ? document.getElementById("inboxFavoritesCount") : null);
+      if (countEl) {
+        countEl.textContent = "(" + count + ")";
+      }
+      const chipEl = (els.inboxTypeFilters && typeof els.inboxTypeFilters.querySelector === "function" ? els.inboxTypeFilters.querySelector('[data-inbox-type="saved"]') : null)
+        || (countEl && countEl.parentElement && typeof countEl.parentElement.setAttribute === "function" ? countEl.parentElement : null);
+      if (chipEl && typeof chipEl.setAttribute === "function") {
+        chipEl.setAttribute("aria-label", "Favorites (" + count + ")");
+      }
+      return count;
     }
     function getVisibleItems(st) {
       const stateObj = st && typeof st === "object" ? st : getState();
@@ -452,10 +519,11 @@
         return items;
       }
       const sui = getSavedUI();
+      const pid = String(stateObj.inboxProjectId || "").trim();
       const matched = filterInboxItems(items, {
         savedOnly: true,
-        unreadOnly: Boolean(stateObj.inboxUnreadOnly),
-        projectId: String(stateObj.inboxProjectId || "").trim(),
+        unreadOnly: false,
+        projectId: pid,
         search: String(stateObj.inboxSearch || "").trim(),
         isSaved: function (it) { return isItemSaved(it); },
       });
@@ -465,8 +533,8 @@
         if (mk) seenKeys.add(mk);
       }
       const stubs = [];
-      if (sui && typeof sui.getSavedRecords === "function" && !stateObj.inboxUnreadOnly) {
-        const recs = sui.getSavedRecords({ projectId: String(stateObj.inboxProjectId || "").trim() });
+      if (sui && typeof sui.getSavedRecords === "function") {
+        const recs = sui.getSavedRecords({ projectId: pid });
         for (let j = 0; j < recs.length; j += 1) {
           const stub = buildSavedStubItem(recs[j]);
           if (!stub || seenKeys.has(stub.artifact_key)) continue;
@@ -477,7 +545,8 @@
       savedStubItems = stubs.length
         ? filterInboxItems(stubs, {
           savedOnly: false,
-          projectId: String(stateObj.inboxProjectId || "").trim(),
+          unreadOnly: false,
+          projectId: pid,
           search: String(stateObj.inboxSearch || "").trim(),
         })
         : [];
@@ -576,7 +645,7 @@
       const isSavedView = rawKind === "saved";
       const kind = isSavedView ? "all" : rawKind;
       params.push("kind=" + encodeURIComponent(kind));
-      params.push("status=" + encodeURIComponent(st.inboxUnreadOnly ? "unread" : "all"));
+      params.push("status=" + encodeURIComponent((st.inboxUnreadOnly && !isSavedView) ? "unread" : "all"));
       const pid = String(st.inboxProjectId || "").trim();
       if (pid) params.push("project_id=" + encodeURIComponent(pid));
       const search = String(st.inboxSearch || "").trim();
@@ -627,10 +696,11 @@
       if (!item) return "";
       const direct = sanitizeUrl(item.preview_url || item.url || "", allowDataImage);
       if (direct) return direct;
-      if (item.file_path) {
+      const fp = item.resolved_file_path || item.file_path;
+      if (fp) {
         const k = String(item.kind || "").trim().toLowerCase();
         const ep = k === "pdf" ? "/api/local-pdf" : (k === "image" ? "/api/local-image" : "/api/local-file");
-        return ep + "?path=" + encodeURIComponent(String(item.file_path));
+        return ep + "?path=" + encodeURIComponent(String(fp));
       }
       return "";
     }
@@ -645,12 +715,12 @@
         const filtered = hasActiveFilters(st);
         const hasHiddenRoutine = !filtered && !includeAll && filteredOutCount > 0;
         const title = isSavedView
-          ? "No saved items yet"
+          ? "No favorite items yet"
           : (filtered
             ? "No matching outputs"
             : (hasHiddenRoutine ? "Only routine status cards" : "Your output queue is calm"));
         const msg = isSavedView
-          ? "Star any artifact or document in Inbox or a thread's Artifacts panel to pin it here across shifts and devices."
+          ? "Star any artifact or document in Inbox or a thread's Artifacts panel to pin it in Favorites across shifts and devices."
           : (filtered
             ? "Adjust or clear your filters to see other deliverables in the Inbox."
             : (hasHiddenRoutine
@@ -688,7 +758,7 @@
               '<div class="inbox-card-top">' +
                 '<span class="inbox-card-badges">' +
                   '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(badgeLabel) + "</span>" +
-                  (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Saved</span>' : "") +
+                  (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Favorite</span>' : "") +
                   (item.curated === false ? '<span class="inbox-status-pill">Status</span>' : "") +
                   (unread ? '<span class="inbox-unread-dot" aria-label="Unread"></span>' : "") +
                 "</span>" +
@@ -760,7 +830,8 @@
       const proj = String(item.project_name || item.project_id || "").trim();
       const threadTitle = String(item.thread_title || "").trim();
       const agentInfo = [item.agent_name, item.role].filter(Boolean).join(" / ");
-      const fileLabel = String(item.file_name || item.filename || pathBasename(item.file_path) || "").trim();
+      const effectiveFilePath = String(item.resolved_file_path || item.file_path || "").trim();
+      const fileLabel = String(item.file_name || item.filename || pathBasename(effectiveFilePath) || "").trim();
       const hasThread = Boolean(item.thread_id);
 
       const metaChips = [];
@@ -795,7 +866,7 @@
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Expand</button>';
       } else if (kind === "pdf") {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Open</button>';
-      } else if (item.file_path) {
+      } else if (effectiveFilePath) {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Open</button>';
       }
 
@@ -803,9 +874,9 @@
       if (item.savedOnlyStub) {
         stageBodyHtml =
           '<div class="inbox-saved-doc-card">' +
-            "<div><strong>" + escapeHtml(item.title || "Saved Artifact") + "</strong></div>" +
-            (item.summary ? ("<p>" + escapeHtml(item.summary) + "</p>") : "<p>Saved from a thread's Artifacts panel. Jump to the thread or open the file to inspect the full deliverable.</p>") +
-            (item.file_path ? ('<div class="inbox-saved-doc-path">' + escapeHtml(item.file_path) + "</div>") : "") +
+            "<div><strong>" + escapeHtml(item.title || "Favorite Artifact") + "</strong></div>" +
+            (item.summary ? ("<p>" + escapeHtml(item.summary) + "</p>") : "<p>Saved to Favorites from a thread's Artifacts panel. Jump to the thread or open the file to inspect the full deliverable.</p>") +
+            (effectiveFilePath ? ('<div class="inbox-saved-doc-path">' + escapeHtml(effectiveFilePath) + "</div>") : "") +
           "</div>";
       } else if (kind === "html") {
         const rawHtml = String(item.html_content || "");
@@ -870,7 +941,7 @@
               '<div class="inbox-viewer-title-row">' +
                 '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(badgeLabel) + "</span>" +
                 '<h2 class="inbox-viewer-title">' + escapeHtml(item.title || meta.fullLabel) + "</h2>" +
-                (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Saved</span>' : "") +
+                (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Favorite</span>' : "") +
                 (item.curated === false ? '<span class="inbox-status-pill">Routine status</span>' : "") +
                 (unread ? '<span class="inbox-viewer-unread-pill">Unread</span>' : "") +
               "</div>" +
@@ -1091,10 +1162,12 @@
           }
           syncCuratedUi(st);
           syncChrome(peek);
+          syncFavoritesCount(st);
           if (summaryOnly) return;
 
           const nextItems = Array.isArray(data.items) ? data.items : [];
           items = nextItems;
+          syncFavoritesCount(st);
 
           let autoReviewTarget = "";
           if (pendingOutputId && findItemById(pendingOutputId)) {
@@ -1372,8 +1445,9 @@
               window.open(pdfUrl, "_blank", "noopener,noreferrer");
             }
           } else if (kind === "markdown") {
-            if (item.file_path && typeof h.openLocalFileModal === "function") {
-              h.openLocalFileModal(String(item.file_path));
+            const targetPath = item.resolved_file_path || item.file_path;
+            if (targetPath && typeof h.openLocalFileModal === "function") {
+              h.openLocalFileModal(String(targetPath));
             }
           }
         }
@@ -1386,11 +1460,30 @@
       });
     }
 
+    if (els.inboxTypeFilters && typeof els.inboxTypeFilters.addEventListener === "function") {
+      els.inboxTypeFilters.addEventListener("click", function (ev) {
+        const chip = ev.target && ev.target.closest ? ev.target.closest("[data-inbox-type]") : null;
+        if (!chip || chip.getAttribute("data-inbox-type") !== "saved") return;
+        const st = getState();
+        if (st) st.inboxUnreadOnly = false;
+        if (els.inboxUnreadToggle && typeof els.inboxUnreadToggle.querySelectorAll === "function") {
+          const btns = els.inboxUnreadToggle.querySelectorAll("[data-inbox-read]");
+          for (let i = 0; i < btns.length; i += 1) {
+            const on = btns[i].getAttribute("data-inbox-read") === "all";
+            if (btns[i].classList && typeof btns[i].classList.toggle === "function") btns[i].classList.toggle("active", on);
+            if (typeof btns[i].setAttribute === "function") btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+          }
+        }
+      });
+    }
+
     syncCuratedUi(getState());
+    syncFavoritesCount(getState());
     const initSavedUI = getSavedUI();
     if (initSavedUI && typeof initSavedUI.onSavedChange === "function") {
       unsubSaved = initSavedUI.onSavedChange(function () {
         const st = getState();
+        syncFavoritesCount(st);
         if (st.view === "inbox" || (els.inboxSidebarList && els.inboxSidebarList.innerHTML)) {
           renderSidebarList();
           renderViewer();
@@ -1410,6 +1503,8 @@
       markAllRead: markAllRead,
       clearFilters: clearFilters,
       closeLightbox: closeLightbox,
+      syncFavoritesCount: function () { return syncFavoritesCount(getState()); },
+      getFavoritesCount: function () { return countFavoritesForProject(getState().inboxProjectId || ""); },
       dispose: function () { if (unsubSaved) { unsubSaved(); unsubSaved = null; } },
       getLatestUnreadId: function () { return latestUnreadId; },
       getSelectedId: function () { return selectedId; },
