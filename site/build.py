@@ -3245,7 +3245,7 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
         <div class="section-header">
           <div>
             <p class="section-kicker">Constitutional Red Lines</p>
-            <h2 id="charter-articles-heading" class="section-title">Five Draft Articles That Cannot Be Sold Out</h2>
+            <h2 id="charter-articles-heading" class="section-title">Six Draft Articles That Cannot Be Sold Out</h2>
           </div>
         </div>
         <div class="creed-grid charter-articles-grid">
