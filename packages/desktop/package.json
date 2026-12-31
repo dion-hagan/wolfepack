@@ -11,10 +11,14 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/supervisor.test.js",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/supervisor.js && node --check src/splash.js",
+    "test": "node --test test/",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/supervisor.js && node --check src/splash.js && node --check src/platform.js",
     "pack:win": "electron-builder --win nsis --dir --publish never --config electron-builder.yml",
-    "dist:win": "electron-builder --win nsis --publish never --config electron-builder.yml"
+    "dist:win": "electron-builder --win nsis --publish never --config electron-builder.yml",
+    "pack:mac": "electron-builder --mac --dir --publish never --config electron-builder.yml",
+    "dist:mac": "electron-builder --mac --publish never --config electron-builder.yml",
+    "pack:linux": "electron-builder --linux --dir --publish never --config electron-builder.yml",
+    "dist:linux": "electron-builder --linux --publish never --config electron-builder.yml"
   },
   "devDependencies": {
     "electron": "^35.0.0",
