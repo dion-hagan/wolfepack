@@ -65,7 +65,7 @@ site_server = _load_module("wolfepack_site_server", SITE_DIR / "server.py")
 
 
 FORBIDDEN_GITHUB_RE = re.compile(
-    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    r"raw\.githubusercontent\.com|github\.com/dion-hagan/(?!wolfepack(?:/|$|[?#\"'\s<>\)\]]))",
     re.IGNORECASE,
 )
 EXTERNAL_CDN_RE = re.compile(
@@ -98,10 +98,11 @@ FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
     "the-agent-development-lifecycle-is-the-new-cicd/"
 )
-# External citation links permitted on the v2 editorial landing page (/).
+# External citation / repo links permitted on the v2 editorial landing page (/).
 LANDING_CITATION_URLS = (
     "https://morleymedia.dev",
     "https://grahammorley.dev",
+    "https://github.com/dion-hagan/wolfepack",
 )
 
 
@@ -115,7 +116,7 @@ def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     )
     assert len(result.posts) == EXPECTED_POST_COUNT
     assert len(result.docs) == 9
-    assert len(result.concepts) == 16
+    assert len(result.concepts) == 20
     assert len(result.assets) == EXPECTED_ASSET_COUNT
     return out_dir
 
@@ -201,11 +202,11 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
 
     assert manifest["counts"]["posts"] == EXPECTED_POST_COUNT
     assert manifest["counts"]["docs"] == 9
-    assert manifest["counts"]["concepts"] == 16
+    assert manifest["counts"]["concepts"] == 20
     assert manifest["counts"]["assets"] == EXPECTED_ASSET_COUNT
     assert len(manifest["posts"]) == EXPECTED_POST_COUNT
     assert len(manifest["docs"]) == 9
-    assert len(manifest["concepts"]) == 16
+    assert len(manifest["concepts"]) == 20
     assert len(manifest["assets"]) == EXPECTED_ASSET_COUNT
 
     # /founder and /docs/concepts are first-class published routes in the manifest
@@ -328,7 +329,7 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         "Confidence Over Babysitting",
         "Lego blocks",
         "solo developers",
-        "Hybrid <strong>$0 local compute</strong> (any VRAM or unified RAM you have)",
+        "Hybrid <strong>free local compute</strong> (any VRAM or unified RAM you have)",
         POST_13_ROUTE,
         'href="/#early-access"',
     ):
@@ -361,6 +362,7 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     ), "/founder must render locally vendored /static/founder-dion.jpg?v=<12-hex>"
     assert "avatars.githubusercontent.com" not in founder_html
     assert "github.com/dion-hagan" not in founder_html
+    assert "$0" not in founder_html, "Founder page must not use '$0' phrasing for local compute"
     assert re.search(r"\bstyle\s*=", founder_html, re.IGNORECASE) is None, (
         "/founder must contain zero inline style= attributes"
     )
@@ -569,9 +571,11 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
         "app.js must include a 12-char hex ?v= content hash"
     )
 
-    # wp-643.33: hardware-inclusive Runs On strip & homepage copy while keeping factual benchmark
-    assert "Whaddya got? ($0 local &middot; any VRAM, any RAM)" in landing_html
+    # wp-643.33 / wp-643.38: hardware-inclusive Runs On strip without '$0' phrasing
+    assert "Whaddya got? (free local &middot; any VRAM, any RAM)" in landing_html
     assert "$0 Local RTX 5090 / Mac Studio" not in landing_html
+    assert "$0" not in landing_html, "Landing page must not use '$0' or '$0.00' phrasing for local compute"
+    assert "$0.00" not in landing_html
     assert "63 RTX 5090 runs" in landing_html
     assert "ex-industry builders, indie hackers, and local pioneers" in landing_html
 
@@ -636,24 +640,69 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
     ):
         assert required_copy in landing_html, f"Missing expected / copy: {required_copy!r}"
 
-    # wp-643.35 + wp-643.36 + wp-643.37: dotted-amber .term tooltips (shell container + all 10 terms)
-    assert '<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>' in landing_html
-    expected_terms = (
-        "Runtime",
-        "sovereignty",
-        "frontier cloud",
-        "open-weight",
-        "tokens",
-        "harness",
-        "Agent OS",
-        "local silicon",
-        "decentralized federation",
-        "idle compute",
+    # wp-643.38: uniform arrow markers on all 9 Home toc-rail items
+    toc_rail_m = re.search(r'<aside class="toc-rail" aria-label="On this page">(.*?)</aside>', landing_html, re.S)
+    assert toc_rail_m is not None, "Missing .toc-rail on /"
+    toc_markers = re.findall(r'<span class="toc-num"[^>]*>(.*?)</span>', toc_rail_m.group(1), re.S)
+    assert len(toc_markers) == 9, f"Expected 9 toc-rail items, got {len(toc_markers)}"
+    assert all(m.strip() == "&rarr;" for m in toc_markers), (
+        f"All 9 toc-rail items must use '&rarr;' markers, got {toc_markers}"
     )
-    found_terms = set(re.findall(r'<button[^>]*class="term"[^>]*data-term="([^"]+)"', landing_html))
-    for term in expected_terms:
+
+    # wp-643.38: "What Comes Packaged" short list inside #s1 with all 6 bundled pieces
+    s1_start = landing_html.index('id="s1"')
+    s2_start = landing_html.index('id="s2"')
+    s1_html = landing_html[s1_start:s2_start]
+    assert "What Comes Packaged" in s1_html
+    for packaged_item in (
+        "WolfeDen Command Post",
+        "Multi-Provider Harness",
+        "Local-First Model Routing &amp; Frontier Failover",
+        "Beads Task DAG &amp; Zero-Wake Initiative Channels",
+        "Skills, Standing Rules &amp; 4-Zone Plugin System",
+        "Project Packs &amp; Cross-Project Bridge",
+    ):
+        assert packaged_item in s1_html, f"Missing packaged item under #s1: {packaged_item!r}"
+
+    # wp-643.38: #s3 narrative glue with Self-Improvement, Open-Source Repo & 4-Zone Plugin System
+    s3_start = landing_html.index('id="s3"')
+    arch_start = landing_html.index('id="architecture"')
+    s3_html = landing_html[s3_start:arch_start]
+    for s3_phrase in (
+        "Self-Improvement",
+        "/retro",
+        "https://github.com/dion-hagan/wolfepack",
+        "4-Zone Plugin System",
+        "without forking core",
+    ):
+        assert s3_phrase in s3_html, f"Missing #s3 narrative glue phrase: {s3_phrase!r}"
+
+    # wp-643.35 + wp-643.36 + wp-643.37 + wp-643.38: dotted-amber .term tooltips & dedicated concept targets
+    assert '<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>' in landing_html
+    expected_term_targets = {
+        "Runtime": "/docs/concepts/agent-os-runtime",
+        "sovereignty": "/docs/concepts/agent-os-runtime",
+        "frontier cloud": "/docs/concepts/frontier-cloud-tokens",
+        "open-weight": "/docs/concepts/local-silicon-open-weight",
+        "tokens": "/docs/concepts/frontier-cloud-tokens",
+        "harness": "/docs/concepts/agent-os-runtime",
+        "Agent OS": "/docs/concepts/agent-os-runtime",
+        "local silicon": "/docs/concepts/local-silicon-open-weight",
+        "decentralized federation": "/docs/concepts/decentralized-federation",
+        "idle compute": "/docs/concepts/decentralized-federation",
+    }
+    term_pairs = re.findall(
+        r'<button[^>]*class="term"[^>]*data-term="([^"]+)"[^>]*data-href="([^"]+)"',
+        landing_html,
+    )
+    found_terms = {t for t, _ in term_pairs}
+    for term, expected_href in expected_term_targets.items():
         assert term in found_terms, f"Missing .term tooltip button for {term!r}"
-    for term_href in re.findall(r'<button[^>]*class="term"[^>]*data-href="([^"]+)"', landing_html):
+        actual_hrefs = {h for t, h in term_pairs if t == term}
+        assert actual_hrefs == {expected_href}, (
+            f".term {term!r} expected data-href={expected_href!r}, got {actual_hrefs}"
+        )
+    for _term, term_href in term_pairs:
         target_file = built_dist / term_href.lstrip("/") / "index.html"
         assert target_file.is_file(), f"Broken .term data-href target: {term_href}"
 
@@ -822,7 +871,10 @@ def test_wolfeden_product_screenshots_embedded_and_theme_aware(
         "docs/concepts/index.html": ("tasks",),
         "founder/index.html": ("chat",),
     }
-    leak_re = re.compile(r"C:\\Users\\Dion|C:/Users/Dion|dion-hagan", re.IGNORECASE)
+    leak_re = re.compile(
+        r"C:\\Users\\Dion|C:/Users/Dion|github\.com/dion-hagan/(?!wolfepack(?:/|$|[?#\"'\s<>\)\]]))",
+        re.IGNORECASE,
+    )
 
     for rel_path, expected_stems in page_expectations.items():
         page_html = (built_dist / rel_path).read_text(encoding="utf-8")
@@ -862,7 +914,7 @@ def test_wolfeden_product_screenshots_embedded_and_theme_aware(
     for label in (
         "FIG 01 // COMMAND &amp; NESTED PUPS",
         "FIG 02 // TASKS &amp; BEADS COCKPIT",
-        "FIG 03 // LIVE QUOTAS &amp; $0 SAVINGS",
+        "FIG 03 // LIVE QUOTAS &amp; ZERO API FEES",
         "FIG 04 // IPAD &amp; IPHONE",
     ):
         assert label in landing_html, f"Missing figure label on /: {label!r}"

@@ -4,7 +4,7 @@
       "key": "pack-hierarchy",
       "title": "Pack Hierarchy",
       "kicker": "Chain of Command",
-      "description": "Four distinct agent roles—from portfolio-wide chief of staff down to $0 local workers—so frontier intelligence steers strategy while fast workers grind code."
+      "description": "Four distinct agent roles—from portfolio-wide chief of staff down to free local workers—so frontier intelligence steers strategy while fast workers grind code."
     },
     {
       "key": "workspaces",
@@ -23,6 +23,12 @@
       "title": "Companion Core Concepts",
       "kicker": "Isolation, Safety & Craft",
       "description": "Write-fenced repositories, 3-tier permission walls, synced cross-provider playbooks, and zero-clone peer reviews."
+    },
+    {
+      "key": "foundations",
+      "title": "Foundations & Sovereignty",
+      "kicker": "Why Local-First",
+      "description": "Own your runtime, compute on your own silicon with zero API fees, understand cloud token economics, and pool idle hardware into a people-owned network."
     }
   ],
   "concepts": [
@@ -98,20 +104,20 @@
       "title": "Pup",
       "group_key": "pack-hierarchy",
       "group": "Pack Hierarchy",
-      "summary": "A bounded, single-task specialist contractor running on $0 local GPUs or low-cost cloud APIs that executes tight briefs and stops early if stuck.",
+      "summary": "A bounded, single-task specialist contractor running on free local GPUs or low-cost cloud APIs that executes tight briefs and stops early if stuck.",
       "visual_kind": "interactive",
       "visual_id": "pack-hierarchy",
       "visual_focus": "pup",
       "visual_label": "Pack Hierarchy Explorer",
       "glance": [
         {"label": "Role", "value": "Bounded Worker / Reviewer / Scout"},
-        {"label": "Cost", "value": "$0 local GPU or low-cost Flash"},
+        {"label": "Cost", "value": "Zero API fees locally, or low-cost Flash"},
         {"label": "Safety Rule", "value": "2-strike STATUS: BLOCKED escalation"}
       ],
       "related_concepts": ["beta", "performance", "simulations", "permissions-guardrails"],
       "related_reading": [
         {"title": "Making Pups First-Class Citizens", "route": "/blog/making-pups-first-class-citizens-clean-rooms-calm-focus-and-fearless-archiving"},
-        {"title": "Teaching a $0 RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"}
+        {"title": "Teaching a Local RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"}
       ]
     },
     {
@@ -220,7 +226,7 @@
       ],
       "related_concepts": ["simulations", "pup", "pack-sprint", "command"],
       "related_reading": [
-        {"title": "Teaching a $0 RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"},
+        {"title": "Teaching a Local RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"},
         {"title": "Near-100% Uptime at Low Cost", "route": "/docs/near-100-uptime-at-low-cost"}
       ]
     },
@@ -376,6 +382,94 @@
       "related_reading": [
         {"title": "Killing Ghost-Clone Token Burn", "route": "/blog/killing-ghost-clone-token-burn-read-only-councils-and-live-mention-routing"},
         {"title": "Alphas and The Council", "route": "/docs/alphas-and-the-council"}
+      ]
+    },
+    {
+      "order": 17,
+      "slug": "decentralized-federation",
+      "title": "Decentralized Federation & Idle Compute",
+      "group_key": "foundations",
+      "group": "Foundations & Sovereignty",
+      "summary": "Pool already-manufactured idle GPUs, laptops, and home solar into a people-owned AI fabric—starting on your private LAN today and growing toward opt-in cooperative federation.",
+      "visual_kind": "diagram",
+      "visual_id": "decentralized-federation",
+      "visual_focus": "",
+      "visual_label": "Populist Data Center Architecture",
+      "glance": [
+        {"label": "Live Today", "value": "Private LAN / Tailscale PackGrid"},
+        {"label": "North Star", "value": "Opt-in cooperative PackWire fabric"},
+        {"label": "Thesis", "value": "Idle silicon beats mega-datacenters"}
+      ],
+      "related_concepts": ["local-silicon-open-weight", "frontier-cloud-tokens", "project-packs-bridge", "performance"],
+      "related_reading": [
+        {"title": "PackGrid: Pooling Every Idle Machine", "route": "/blog/packgrid-pooling-every-idle-machine-into-one-local-ai-studio"},
+        {"title": "PackWire: One AI Fabric", "route": "/blog/packwire-the-protocol-that-turns-idle-machines-into-one-ai-fabric"}
+      ]
+    },
+    {
+      "order": 18,
+      "slug": "local-silicon-open-weight",
+      "title": "Local Silicon & Open-Weight Models",
+      "group_key": "foundations",
+      "group": "Foundations & Sovereignty",
+      "summary": "Run downloadable open-weight models directly on the RAM and VRAM you already own—private, offline-capable, and free of per-token API fees.",
+      "visual_kind": "diagram",
+      "visual_id": "local-silicon-open-weight",
+      "visual_focus": "",
+      "visual_label": "Local Silicon & Open Weights",
+      "glance": [
+        {"label": "Hardware", "value": "Any RAM, any VRAM you already own"},
+        {"label": "API Fees", "value": "Zero per-token fees (power only)"},
+        {"label": "Privacy", "value": "Weights & code stay on your machine"}
+      ],
+      "related_concepts": ["decentralized-federation", "frontier-cloud-tokens", "performance", "pup"],
+      "related_reading": [
+        {"title": "Owning Your Own Engine", "route": "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"},
+        {"title": "Teaching a Local RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"}
+      ]
+    },
+    {
+      "order": 19,
+      "slug": "frontier-cloud-tokens",
+      "title": "Frontier Cloud & Token Economics",
+      "group_key": "foundations",
+      "group": "Foundations & Sovereignty",
+      "summary": "Treat cloud tokens like a metered power grid—keeping 80%+ of routine work on your own solar-like silicon while renting frontier brains for hard reasoning.",
+      "visual_kind": "diagram",
+      "visual_id": "frontier-cloud-tokens",
+      "visual_focus": "",
+      "visual_label": "Grid vs. Home Solar Economics",
+      "glance": [
+        {"label": "Core Analogy", "value": "Rooftop solar + battery + power grid"},
+        {"label": "Routing Goal", "value": "80%+ routine work local or Flash"},
+        {"label": "Cost Hygiene", "value": "Track plan % separately from cash $"}
+      ],
+      "related_concepts": ["local-silicon-open-weight", "simulations", "pup", "agent-os-runtime"],
+      "related_reading": [
+        {"title": "Near-100% Uptime at Low Cost", "route": "/docs/near-100-uptime-at-low-cost"},
+        {"title": "The Great De-Clauding", "route": "/blog/the-great-de-clauding"}
+      ]
+    },
+    {
+      "order": 20,
+      "slug": "agent-os-runtime",
+      "title": "Agent OS, Runtime & Harness Sovereignty",
+      "group_key": "foundations",
+      "group": "Foundations & Sovereignty",
+      "summary": "Own the deterministic execution harness around interchangeable models—complete with self-improvement loops and a 4-zone plugin architecture that keeps updates clean.",
+      "visual_kind": "diagram",
+      "visual_id": "agent-os-runtime",
+      "visual_focus": "",
+      "visual_label": "Harness-to-Agent-OS Stack",
+      "glance": [
+        {"label": "Ownership", "value": "Own the runtime, rent the models"},
+        {"label": "Safety Loop", "value": "Deterministic harness + Gate 0 fence"},
+        {"label": "Extensibility", "value": "4-zone isolated Plugin System"}
+      ],
+      "related_concepts": ["permissions-guardrails", "skills-standing-rules", "frontier-cloud-tokens", "decentralized-federation"],
+      "related_reading": [
+        {"title": "Harness Architecture", "route": "/docs/harness-architecture"},
+        {"title": "The WolfeDen Plugin System (Coming Soon)", "route": "/blog/the-wolfeden-plugin-system-coming-soon"}
       ]
     }
   ]

@@ -18,7 +18,7 @@ When you need **5–6 parallel local Pups** instead of 256k context—for exampl
 
 1. **Open `Command → Usage` or `Tasks & Beads Cockpit`** to view live `tok/s`, `Cache Hit %`, active local slot occupancy, and the segmented **Quality (Basalt) | Performance (vLLM)** toggle with its live transition badge (`Draining → ...` / `Swapping → ...`).
 2. **Watch for the `KV Thrash Risk` badge** before raising Basalt slot caps—stay within `<= 4` slots on Basalt, or swap cleanly to **Performance (vLLM)** when you need `5–6` concurrent local Pups on bounded (`<= 48k`) tasks.
-3. **Use tiered Reviewer routing (`--review-tier auto`).** Routine diffs (`<= 3` files, `<= 250` LOC, non-security) run on `$0` local Reviewers when a reviewer slot is open, while deep/security/P0–P1 diffs route to a frontier/cloud Reviewer.
+3. **Use tiered Reviewer routing (`--review-tier auto`).** Routine diffs (`<= 3` files, `<= 250` LOC, non-security) run on free local Reviewers when a reviewer slot is open, while deep/security/P0–P1 diffs route to a frontier/cloud Reviewer.
 4. **Keep prefill tiny with `source-index` and `codeexec`.** Reading a 60-line symbol index instead of a 40,000-line file shrinks prefill latency, avoids KV-cache bloat, and keeps vLLM Pups comfortably below the `48k` guardrail.
 
 ## Rules of Thumb
@@ -27,7 +27,7 @@ When you need **5–6 parallel local Pups** instead of 256k context—for exampl
 - **Never dual-load Basalt and vLLM.** Always swap through the Cockpit toggle or allowlisted `action-card` (`POST /api/fleet/engine-mode`) so `swap_hold` drains in-flight Pups and verifies VRAM before booting the target engine.
 - **Target `40–60+ tok/s` for interactive Alphas, `25–50 tok/s` for background Pups.** Speed feels effortless in those bands; anything dropping below `15 tok/s` is a red flag for KV thrash or CPU offload.
 - **Aim for `70–95%` Prompt Cache Hit % on warm threads.** High cache hits slash both time-to-first-token (TTFT) and cloud spend by 5–10×.
-- **Spill overflow to cloud Flash, never starve the GPU.** Queuing or spilling overflow Pups along `helium → qwen4 → deepseek → glm` protects local workers at `$0`.
+- **Spill overflow to cloud Flash, never starve the GPU.** Queuing or spilling overflow Pups along `helium → qwen4 → deepseek → glm` protects local workers with zero API fees.
 
 ## Related Concepts
 

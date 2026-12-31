@@ -44,6 +44,7 @@ EXPECTED_GROUPS: tuple[str, ...] = (
     "Workspaces",
     "Observability & Cadence",
     "Companion Core Concepts",
+    "Foundations & Sovereignty",
 )
 
 EXPECTED_CONCEPTS: tuple[tuple[str, str, str], ...] = (
@@ -63,6 +64,10 @@ EXPECTED_CONCEPTS: tuple[tuple[str, str, str], ...] = (
     ("permissions-guardrails", "Permissions & Guardrails", "Companion Core Concepts"),
     ("skills-standing-rules", "Skills & Standing Rules", "Companion Core Concepts"),
     ("council", "Council", "Companion Core Concepts"),
+    ("decentralized-federation", "Decentralized Federation & Idle Compute", "Foundations & Sovereignty"),
+    ("local-silicon-open-weight", "Local Silicon & Open-Weight Models", "Foundations & Sovereignty"),
+    ("frontier-cloud-tokens", "Frontier Cloud & Token Economics", "Foundations & Sovereignty"),
+    ("agent-os-runtime", "Agent OS, Runtime & Harness Sovereignty", "Foundations & Sovereignty"),
 )
 
 COMPANION_DIAGRAM_SLUGS: tuple[str, ...] = (
@@ -73,6 +78,10 @@ COMPANION_DIAGRAM_SLUGS: tuple[str, ...] = (
     "project-packs-bridge",
     "skills-standing-rules",
     "council",
+    "agent-os-runtime",
+    "frontier-cloud-tokens",
+    "local-silicon-open-weight",
+    "decentralized-federation",
 )
 
 # Per-page storytelling arcs. Most concept pages share the classic arc; permissions-
@@ -106,7 +115,7 @@ EXTERNAL_CDN_RE = re.compile(
     re.IGNORECASE,
 )
 FORBIDDEN_GITHUB_RE = re.compile(
-    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    r"raw\.githubusercontent\.com|github\.com/dion-hagan/(?!wolfepack(?:/|$|[?#\"'\s<>\)\]]))",
     re.IGNORECASE,
 )
 _FORBIDDEN_PRIVATE_RE = re.compile(
@@ -234,7 +243,7 @@ def concepts_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Pat
         concepts_dir=CONCEPTS_DIR,
         out_dir=out_dir,
     )
-    assert len(result.concepts) == 16
+    assert len(result.concepts) == 20
     return out_dir
 
 
@@ -254,8 +263,8 @@ def test_ia_spec_and_all_16_concepts_exact_titles_and_structure(
 
     manifest = json.loads((concepts_built_dist / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["routes"]["concepts"] == "/docs/concepts"
-    assert manifest["counts"]["concepts"] == 16
-    assert len(manifest["concepts"]) == 16
+    assert manifest["counts"]["concepts"] == 20
+    assert len(manifest["concepts"]) == 20
 
     actual = [(c["slug"], c["title"], c["group"]) for c in manifest["concepts"]]
     assert actual == list(EXPECTED_CONCEPTS), (
@@ -327,7 +336,7 @@ def test_ia_spec_and_all_16_concepts_exact_titles_and_structure(
                 "archive automatically on merge",
                 "Archive automatically on merge",
                 "Low-Spend Mode",
-                "$0",
+                "free local",
             ):
                 assert phrase in html_text, (
                     f"Hybrid Delegation copy phrase missing on /docs/concepts/beta: {phrase!r}"
@@ -612,7 +621,7 @@ def test_all_16_concepts_diagrams_simulators_csp_and_link_formatting(
             assert href in known_routes, f"{label} has broken internal link {href!r}"
 
     assert total_svgs == len(COMPANION_DIAGRAM_SLUGS)
-    assert total_sims == 16 - len(COMPANION_DIAGRAM_SLUGS)
+    assert total_sims == 20 - len(COMPANION_DIAGRAM_SLUGS)
 
     # 3. CSS checks for link-group spacing, simulator fallback, dark/light & mobile
     for selector in (
@@ -697,14 +706,14 @@ def test_playwright_concepts_hub_simulators_and_diagrams_dark_light_desktop_mobi
                     # A. /docs/concepts hub in Dark & Light
                     page.goto(f"{base}/docs/concepts", wait_until="networkidle")
                     assert page.locator("html").get_attribute("data-theme") == "dark"
-                    assert page.locator(".concept-card").count() == 16
+                    assert page.locator(".concept-card").count() == 20
                     _assert_no_overflow(page, f"{vp_name}-concepts-hub-dark")
 
-                    # Filter pill isolates 4 cards cleanly, then resets to 16
+                    # Filter pill isolates 4 cards cleanly, then resets to 20
                     page.locator('[data-filter-pill="pack-hierarchy"]').click()
                     assert page.locator(".concept-card:visible").count() == 4
                     page.locator('[data-filter-pill="all"]').click()
-                    assert page.locator(".concept-card:visible").count() == 16
+                    assert page.locator(".concept-card:visible").count() == 20
 
                     # Instant search finds KV Thrash concept with Concept badge
                     page.locator("[data-site-search]").fill("KV Thrash")
