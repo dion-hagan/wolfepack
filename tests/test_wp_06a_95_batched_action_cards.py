@@ -650,6 +650,173 @@ class TestBatchedActionCardsBehavior(unittest.TestCase):
         self.assertTrue(res["barAfterPartialRemoved"])
         self.assertTrue(res["c3StillPending"])
 
+    def test_f_non_throwing_send_failure_and_api_retry_skip(self) -> None:
+        res = run_node_scenario(r"""
+          const doc = new MockDocument();
+          const turn = doc.createElement("div");
+          turn.className = "msg";
+          const c1 = makeCard(doc, {
+            id: "r1",
+            title: "Run janitor",
+            options: [{
+              id: "run",
+              label: "Run",
+              api_action: { method: "POST", path: "/api/janitor/run", body: { dry_run: true } },
+            }],
+          });
+          const c2 = makeCard(doc, {
+            id: "r2",
+            title: "Follow up",
+            options: [{ id: "ok", label: "OK" }],
+          });
+          turn.appendChild(c1);
+          turn.appendChild(c2);
+
+          let apiCalls = 0;
+          const fetchImpl = async (url, init) => {
+            apiCalls += 1;
+            return { ok: true, status: 200, json: async () => ({ run: apiCalls }) };
+          };
+
+          batch.stageCardChoice(c1, { actionType: "option", optionId: "run" }, { document: doc });
+          batch.stageCardChoice(c2, { actionType: "option", optionId: "ok" }, { document: doc });
+
+          const failRes = await batch.submitBatch(turn, {
+            document: doc,
+            fetchImpl,
+            sendCombinedReply: async () => ({ ok: false, error: "Backend rejected reply" }),
+          });
+          const preservedAfterFail = batch.getStagedEntries(turn, { document: doc }).length;
+          const barErr = turn.querySelector(".action-card-batch-status").textContent;
+          const c1StillStaged = c1.classList.contains("is-batch-staged");
+
+          const retryRes = await batch.submitBatch(turn, {
+            document: doc,
+            fetchImpl,
+            sendCombinedReply: async () => ({ ok: true, queued: false }),
+          });
+
+          return {
+            failOk: failRes.ok,
+            failError: failRes.error,
+            preservedAfterFail,
+            barErr,
+            c1StillStaged,
+            apiCallsAfterRetry: apiCalls,
+            retryOk: retryRes.ok,
+            retrySubmitted: retryRes.submittedCount,
+            c1Decided: c1.classList.contains("is-decided"),
+          };
+        """)
+        self.assertFalse(res["failOk"])
+        self.assertEqual(res["failError"], "Backend rejected reply")
+        self.assertEqual(res["preservedAfterFail"], 2)
+        self.assertEqual(res["barErr"], "Backend rejected reply")
+        self.assertTrue(res["c1StillStaged"])
+        self.assertEqual(res["apiCallsAfterRetry"], 1)
+        self.assertTrue(res["retryOk"])
+        self.assertEqual(res["retrySubmitted"], 2)
+        self.assertTrue(res["c1Decided"])
+
+    def test_f_default_host_deps_adapter(self) -> None:
+        res = run_node_scenario(r"""
+          const doc = new MockDocument();
+          const turn = doc.createElement("div");
+          turn.className = "msg";
+          const card1 = { id: "h1", title: "First", options: [{ id: "a", label: "A" }] };
+          const card2 = { id: "h2", title: "Second", options: [{ id: "b", label: "B" }] };
+          const c1 = makeCard(doc, card1);
+          const c2 = makeCard(doc, card2);
+          c1.setAttribute("data-action-thread-id", "sess-123");
+          c2.setAttribute("data-action-thread-id", "sess-123");
+          turn.appendChild(c1);
+          turn.appendChild(c2);
+
+          const reg = new Map([
+            ["h1", { card: card1, threadId: "sess-123" }],
+            ["h2", { card: card2, threadId: "sess-123" }],
+          ]);
+          const states = new Map();
+          const synced = [];
+          const fetched = [];
+          const queued = [];
+
+          // 1) POST /api/sessions/<tid>/reply with decision_meta
+          const depsPost = batch.createDefaultHostDeps({
+            cardEl: c1,
+            actionCardRegistry: reg,
+            getActionCardState: (k) => states.get(k) || null,
+            setActionCardState: (k, st) => states.set(k, st),
+            applyActionCardConfirmedDom: (el, st) => el.classList.add(st.status === "dismissed" ? "is-dismissed" : "is-decided"),
+            syncActionCardTwins: (k, st) => synced.push({ k, status: st.status }),
+            getActionCardThreadId: (tid) => tid || "fallback-tid",
+            validateActionCardApiAction: (a) => ({ ok: true, method: a.method, path: a.path, body: a.body || {}, label: a.method + " " + a.path }),
+            buildActionCardReplyText: (c, opts, note) => c.title + ": " + opts.map(o => o.label).join(","),
+            buildActionCardDecisionMeta: (c, opts, note, txt) => ({ card_id: c.id, reply: txt }),
+            isTargetBusy: () => false,
+            enqueueReply: (tid, msg, meta) => { queued.push({ tid, msg, meta }); return { queueKey: "session:" + tid, position: 1 }; },
+            readReplyResponse: async (r) => ({ ok: r.ok, status: r.status, error: r.ok ? "" : "boom", data: null }),
+            isBusyResponse: () => false,
+            isShiftRotatedResponse: () => false,
+            inFlight: new Set(),
+            options: {
+              fetchImpl: async (url, init) => {
+                fetched.push({ url, method: init.method, body: JSON.parse(init.body) });
+                return { ok: true, status: 200 };
+              },
+            },
+          });
+          batch.maybeHandleAction(c1, "select", "a", {}, Object.assign({ document: doc }, depsPost));
+          batch.maybeHandleAction(c2, "select", "b", {}, Object.assign({ document: doc }, depsPost));
+          const postRes = await batch.submitBatch(turn, Object.assign({ document: doc }, depsPost));
+
+          // 2) Busy target queues via enqueueReply
+          const c3 = makeCard(doc, { id: "h3", title: "Third", options: [{ id: "x", label: "X" }] });
+          const c4 = makeCard(doc, { id: "h4", title: "Fourth", options: [{ id: "y", label: "Y" }] });
+          c3.setAttribute("data-action-thread-id", "sess-busy");
+          c4.setAttribute("data-action-thread-id", "sess-busy");
+          const turn2 = doc.createElement("div");
+          turn2.className = "msg";
+          turn2.appendChild(c3);
+          turn2.appendChild(c4);
+          const depsBusy = batch.createDefaultHostDeps({
+            cardEl: c3,
+            actionCardRegistry: new Map(),
+            getActionCardThreadId: (tid) => tid,
+            isTargetBusy: () => true,
+            enqueueReply: (tid, msg, meta) => { queued.push({ tid, msg, meta }); return { queueKey: "session:" + tid, position: 2 }; },
+            options: {},
+          });
+          batch.maybeHandleAction(c3, "select", "x", {}, Object.assign({ document: doc }, depsBusy));
+          batch.maybeHandleAction(c4, "select", "y", {}, Object.assign({ document: doc }, depsBusy));
+          const busyRes = await batch.submitBatch(turn2, Object.assign({ document: doc }, depsBusy));
+
+          return {
+            postOk: postRes.ok,
+            fetched,
+            synced,
+            statesCount: states.size,
+            busyOk: busyRes.ok,
+            busyQueued: busyRes.sendResult && busyRes.sendResult.queued,
+            queuedCount: queued.length,
+            queuedTid: queued[0] ? queued[0].tid : "",
+            queuedHasBatchMeta: Boolean(queued[0] && queued[0].meta && queued[0].meta.decisionMeta && queued[0].meta.decisionMeta.batch),
+          };
+        """)
+        self.assertTrue(res["postOk"])
+        self.assertEqual(len(res["fetched"]), 1)
+        self.assertEqual(res["fetched"][0]["url"], "/api/sessions/sess-123/reply")
+        self.assertEqual(res["fetched"][0]["method"], "POST")
+        self.assertTrue(res["fetched"][0]["body"]["decision_meta"]["batch"])
+        self.assertEqual(res["fetched"][0]["body"]["decision_meta"]["count"], 2)
+        self.assertEqual(res["statesCount"], 2)
+        self.assertEqual(len(res["synced"]), 2)
+        self.assertTrue(res["busyOk"])
+        self.assertTrue(res["busyQueued"])
+        self.assertEqual(res["queuedCount"], 1)
+        self.assertEqual(res["queuedTid"], "sess-busy")
+        self.assertTrue(res["queuedHasBatchMeta"])
+
 
 class TestBatchedActionCardsStaticHygiene(unittest.TestCase):
     def test_g_lf_no_bom_and_no_html_sinks(self) -> None:
@@ -684,7 +851,29 @@ class TestBatchedActionCardsStaticHygiene(unittest.TestCase):
             self.assertIn(cls, css, f"Missing required class {cls}")
         self.assertRegex(css, r"min-height:\s*44px")
 
-    def test_g_monolith_files_untouched(self) -> None:
+    def test_g_index_html_batch_hook_and_monolith_freeze(self) -> None:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        css_tier3 = '<link rel="stylesheet" href="/css/action-card-tier3.css">'
+        css_batch = '<link rel="stylesheet" href="/css/action-card-batch.css">'
+        js_tier3 = '<script src="/js/action-card-tier3.js"></script>'
+        js_batch = '<script src="/js/action-card-batch.js"></script>'
+        self.assertIn(css_batch, html)
+        self.assertIn(js_batch, html)
+        self.assertLess(html.index(css_tier3), html.index(css_batch))
+        self.assertLess(html.index(js_tier3), html.index(js_batch))
+
+        # Verify handleActionCardAction delegates to WolfeDenActionCardBatch.maybeHandleAction
+        # with safe guards so extracted-chunk Node tests (no window) and bypassBatch/autoSelected pass through.
+        fn_start = html.index("async function handleActionCardAction(")
+        fn_slice = html[fn_start : fn_start + 2500]
+        self.assertIn("options.bypassBatch !== true", fn_slice)
+        self.assertIn("options.autoSelected !== true", fn_slice)
+        self.assertIn('typeof window !== "undefined"', fn_slice)
+        self.assertIn("window.WolfeDenActionCardBatch.maybeHandleAction", fn_slice)
+        self.assertIn("window.WolfeDenActionCardBatch.createDefaultHostDeps", fn_slice)
+        self.assertIn("if (batchRes && batchRes.handled) return batchRes;", fn_slice)
+
+        # server.py must stay untouched, and index.html diff must satisfy the tight <= +20 budget.
         proc = subprocess.run(
             ["git", "diff", "--name-only", "HEAD"],
             cwd=ROOT,
@@ -694,8 +883,27 @@ class TestBatchedActionCardsStaticHygiene(unittest.TestCase):
             check=True,
         )
         changed = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-        self.assertNotIn("packages/wolfeden/index.html", changed)
         self.assertNotIn("packages/wolfeden/server.py", changed)
+
+        freeze = subprocess.run(
+            [
+                "python",
+                str(ROOT / "scripts" / "check-monolith-freeze.py"),
+                "--strict",
+                "--json",
+                "--max-index-html-net",
+                "20",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(freeze.returncode, 0, freeze.stdout + "\n" + freeze.stderr)
+        report = json.loads(freeze.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["counts"]["violations"], 0)
 
 
 if __name__ == "__main__":

@@ -918,9 +918,15 @@
   }
 
   async function executeEntryApiActions(entry, cfg, fetchImpl) {
-    entry.apiResults = [];
+    var priorOk = Array.isArray(entry.apiResults)
+      ? entry.apiResults.filter(function (r) { return r && r.ok === true; })
+      : [];
+    var carriedResults = [];
     entry.apiErrors = [];
-    if (entry.dismissed) return { ok: true, results: [], errors: [] };
+    if (entry.dismissed) {
+      entry.apiResults = [];
+      return { ok: true, results: [], errors: [] };
+    }
 
     var opts = Array.isArray(entry.selectedOptions) ? entry.selectedOptions : [];
     var validated = [];
@@ -930,23 +936,40 @@
       var v = validateApiAction(opt.api_action, cfg);
       if (!v || !v.ok) {
         var blockMsg = (v && v.error) ? v.error : "Blocked invalid API action";
+        entry.apiResults = priorOk.slice();
         entry.apiErrors.push(blockMsg);
         setCardErrorText(entry.cardEl, blockMsg);
-        return { ok: false, blocked: true, results: [], errors: entry.apiErrors.slice() };
+        return { ok: false, blocked: true, results: priorOk.slice(), errors: entry.apiErrors.slice() };
       }
       validated.push(v);
     }
 
-    if (!validated.length) return { ok: true, results: [], errors: [] };
+    if (!validated.length) {
+      entry.apiResults = [];
+      return { ok: true, results: [], errors: [] };
+    }
     if (!fetchImpl) {
       var noFetchMsg = "API action unavailable (fetch is missing)";
+      entry.apiResults = priorOk.slice();
       entry.apiErrors.push(noFetchMsg);
       setCardErrorText(entry.cardEl, noFetchMsg);
-      return { ok: false, results: [], errors: entry.apiErrors.slice() };
+      return { ok: false, results: priorOk.slice(), errors: entry.apiErrors.slice() };
     }
 
+    entry.apiResults = carriedResults;
     for (var j = 0; j < validated.length; j++) {
       var act = validated[j];
+      var keptIdx = -1;
+      for (var p = 0; p < priorOk.length; p++) {
+        if (priorOk[p] && priorOk[p].method === act.method && priorOk[p].path === act.path) {
+          keptIdx = p;
+          break;
+        }
+      }
+      if (keptIdx !== -1) {
+        carriedResults.push(priorOk.splice(keptIdx, 1)[0]);
+        continue;
+      }
       try {
         var res = await fetchImpl(act.path, {
           method: act.method,
@@ -1096,6 +1119,21 @@
       };
     }
 
+    if (sendResult && typeof sendResult === "object" && sendResult.ok === false) {
+      st.submitting = false;
+      st.lastError = sendResult.error
+        ? String(sendResult.error)
+        : "Failed to send combined decisions.";
+      renderOrUpdateBatchBar(turnEl, cfg);
+      return {
+        ok: false,
+        error: st.lastError,
+        sendResult: sendResult,
+        apiResults: allApiResults,
+        apiErrors: allApiErrors,
+      };
+    }
+
     for (var s = 0; s < deliverable.length; s++) {
       var doneEntry = deliverable[s];
       var optionIds = doneEntry.selectedOptions.map(function (o) { return String(o.id || ""); });
@@ -1179,6 +1217,120 @@
     return Object.assign({ handled: true, batched: true }, result);
   }
 
+  function createDefaultHostDeps(host) {
+    var h = (host && typeof host === "object") ? host : {};
+    var opts = (h.options && typeof h.options === "object") ? h.options : {};
+    var reg = h.actionCardRegistry;
+    var fetchImpl = opts.fetchImpl || h.fetchImpl || (typeof fetch === "function" ? fetch : null);
+    function getThreadId(cardEl) {
+      var ref = cardEl || h.cardEl || opts.cardEl || null;
+      var key = ref ? getCardKey(ref) : "";
+      var regEntry = (reg && typeof reg.get === "function" && key) ? reg.get(key) : null;
+      var rawTid = (regEntry && typeof regEntry.threadId === "string" && regEntry.threadId)
+        || (ref ? getAttr(ref, "data-action-thread-id") : "")
+        || "";
+      return (typeof h.getActionCardThreadId === "function")
+        ? h.getActionCardThreadId(rawTid)
+        : safeStr(rawTid);
+    }
+    return {
+      fetchImpl: fetchImpl,
+      getCard: function (key) {
+        var regEntry = (reg && typeof reg.get === "function" && key) ? reg.get(key) : null;
+        return (regEntry && regEntry.card && typeof regEntry.card === "object") ? regEntry.card : null;
+      },
+      getCardState: typeof h.getActionCardState === "function" ? h.getActionCardState : undefined,
+      isCardPending: function (cardEl) {
+        if (!h.inFlight || typeof h.inFlight.has !== "function") return true;
+        var key = getCardKey(cardEl);
+        return !key || !h.inFlight.has(key);
+      },
+      validateActionCardApiAction: typeof h.validateActionCardApiAction === "function"
+        ? h.validateActionCardApiAction
+        : undefined,
+      buildActionCardReplyText: typeof h.buildActionCardReplyText === "function"
+        ? h.buildActionCardReplyText
+        : undefined,
+      buildActionCardDecisionMeta: typeof h.buildActionCardDecisionMeta === "function"
+        ? h.buildActionCardDecisionMeta
+        : undefined,
+      markCardConfirmed: function (cardEl, stateObj, entry) {
+        var key = (entry && entry.cardKey) || getCardKey(cardEl);
+        if (typeof h.setActionCardState === "function" && key) {
+          h.setActionCardState(key, stateObj);
+        }
+        if (typeof h.applyActionCardConfirmedDom === "function") {
+          h.applyActionCardConfirmedDom(cardEl, stateObj);
+        } else {
+          applyFallbackConfirmedDom(cardEl, stateObj);
+        }
+      },
+      syncTwins: typeof h.syncActionCardTwins === "function" ? h.syncActionCardTwins : undefined,
+      sendCombinedReply: async function (replyText, combinedMeta) {
+        if (typeof opts.sendReplyImpl === "function") {
+          await opts.sendReplyImpl(replyText, combinedMeta);
+          return { ok: true, queued: false };
+        }
+        var decisions = (combinedMeta && Array.isArray(combinedMeta.decisions)) ? combinedMeta.decisions : [];
+        var first = decisions[0] || {};
+        var replyThreadId = getThreadId(h.cardEl || opts.cardEl || null);
+        if (!replyThreadId) {
+          return { ok: false, error: "No active thread to send decision reply" };
+        }
+        var metaArg = {
+          cardKey: first.card_key || "",
+          cardId: first.card_id || "",
+          decisionMeta: combinedMeta,
+        };
+        if (typeof h.isTargetBusy === "function" && h.isTargetBusy(replyThreadId, opts)) {
+          var qBusy = typeof h.enqueueReply === "function"
+            ? h.enqueueReply(replyThreadId, replyText, metaArg, opts)
+            : null;
+          if (!qBusy) return { ok: false, error: "Message queue unavailable" };
+          return { ok: true, queued: true, queueKey: qBusy.queueKey, queuePosition: qBusy.position };
+        }
+        if (!fetchImpl) return { ok: false, error: "fetch is unavailable" };
+        var replyBody = { message: replyText, decision_meta: combinedMeta };
+        var replyRes = await fetchImpl("/api/sessions/" + encodeURIComponent(replyThreadId) + "/reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(replyBody),
+        });
+        var parsed;
+        if (typeof h.readReplyResponse === "function") {
+          parsed = await h.readReplyResponse(replyRes);
+        } else {
+          var errText = await readErrorResponse(replyRes);
+          parsed = { ok: !errText, status: replyRes ? Number(replyRes.status || 0) : 0, error: errText, data: null };
+        }
+        if (parsed && parsed.ok) {
+          if (typeof h.pollActive === "function") {
+            try { h.pollActive(true); } catch (_) {}
+          }
+          return { ok: true, queued: false };
+        }
+        if (typeof h.isBusyResponse === "function" && h.isBusyResponse(parsed.status, parsed.data, parsed.error)) {
+          var qConflict = typeof h.enqueueReply === "function"
+            ? h.enqueueReply(replyThreadId, replyText, metaArg, opts)
+            : null;
+          if (!qConflict) return { ok: false, error: parsed.error || "Message queue unavailable" };
+          return { ok: true, queued: true, queueKey: qConflict.queueKey, queuePosition: qConflict.position };
+        }
+        if (typeof h.isShiftRotatedResponse === "function" && h.isShiftRotatedResponse(parsed.status, parsed.data)) {
+          var liveTarget = safeStr((parsed.data && (parsed.data.live_target_id || parsed.data.rotated_to)) || "");
+          if (liveTarget && liveTarget !== replyThreadId) {
+            var qRot = typeof h.enqueueReply === "function"
+              ? h.enqueueReply(liveTarget, replyText, metaArg, opts)
+              : null;
+            if (!qRot) return { ok: false, error: parsed.error || "Message queue unavailable" };
+            return { ok: true, queued: true, queueKey: qRot.queueKey, queuePosition: qRot.position };
+          }
+        }
+        return { ok: false, error: (parsed && parsed.error) ? parsed.error : "Failed to send combined decisions." };
+      },
+    };
+  }
+
   function configure(deps) {
     defaultDeps = mergeDeps(deps);
     return api;
@@ -1206,6 +1358,7 @@
 
   var api = {
     configure: configure,
+    createDefaultHostDeps: createDefaultHostDeps,
     findTurnContainer: findTurnContainer,
     getPendingCards: getPendingCards,
     getStagedEntries: getStagedEntries,
