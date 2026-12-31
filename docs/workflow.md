@@ -43,6 +43,11 @@ short form of the rules is `CLAUDE.md`; the details are in the other docs here.
 9. **Report.** Wolfe ends the message with the status table and, when new agents started, the cost
    section (`templates/status-report.md`).
 
+**Watch the loop move.** The same end-to-end flow runs inside WolfeDen as a live interactive
+circle-node execution tree: [http://127.0.0.1:4100/about#assembly-line](http://127.0.0.1:4100/about#assembly-line)
+and the Start Here page of [http://127.0.0.1:4100/guide](http://127.0.0.1:4100/guide). GitHub
+strips `<script>` tags in Markdown, so the animated tree runs inside the app only.
+
 ## When an agent needs <MANAGER_NAME> (Fast Escalation)
 
 For **Pups**, WolfePack uses the automated **Fast Escalation (`STATUS: BLOCKED`)** protocol: after

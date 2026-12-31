@@ -153,6 +153,8 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
 - **Pups** (`agents/worker-brief.md` or `packrun`) each take one Bead or bounded task in an isolated git worktree, open a PR, and finish cleanly.
 - **Reviewers** are read-only agents. Risky changes (migrations, billing, auth, security) get two reviewers plus a top-tier security reviewer.
 
+**Watch the whole loop move.** WolfeDen hosts a live, interactive circle-node execution tree — a real feature ("Team Billing Export & Slack Spend Alerts") flowing from CEO prompt through Beads, Bridge, Beta worktree, $0 Pups, Gate-0 fence, reviews, CI and the Tier-3 CEO card to merge — at [http://127.0.0.1:4100/about#assembly-line](http://127.0.0.1:4100/about#assembly-line) and on the Start Here page of [http://127.0.0.1:4100/guide](http://127.0.0.1:4100/guide). GitHub strips `<script>` tags in Markdown, so the animated tree runs inside WolfeDen only.
+
 | Tier / Role | Who | Reads | Writes |
 | --- | --- | --- | --- |
 | Human Owner | `<MANAGER_NAME>` | status tables, the Beads board | their own Beads, answers in chat |
