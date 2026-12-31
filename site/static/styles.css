@@ -6137,6 +6137,23 @@ button.term:focus-visible,
   box-shadow: 0 0 0 2px var(--amber-border);
 }
 
+.ed-hero h1 em button.term,
+.ed-hero h1 em .term {
+  color: inherit;
+  font-style: inherit;
+  border-bottom: 2.5px dotted var(--amber);
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.ed-hero h1 em button.term:hover,
+.ed-hero h1 em button.term:focus-visible,
+.ed-hero h1 em .term:hover,
+.ed-hero h1 em .term:focus-visible {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .term-popover {
   position: fixed;
   z-index: 1000;

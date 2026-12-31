@@ -2087,14 +2087,26 @@ def _render_landing_page(
         extra_class="product-shot-figure--mobile",
     )
 
+    term_runtime = _term_button(
+        "Runtime",
+        term="Runtime",
+        definition="The engine on your own computer that runs your AI models, files, tools, and guardrails. Own it, and you can swap models anytime without handing control to a cloud company.",
+        href="/docs/concepts/command",
+    )
     term_sovereignty = _term_button(
         "sovereignty",
         term="sovereignty",
         definition="Keeping your AI helpers, files, habits, and history under your own roof — so no cloud company can raise prices, change the rules, or lock you out.",
         href="/docs/concepts/permissions-guardrails",
     )
-    term_frontier_cloud = _term_button(
-        "frontier cloud",
+    term_sovereign = _term_button(
+        "sovereign",
+        term="sovereignty",
+        definition="Keeping your AI helpers, files, habits, and history under your own roof — so no cloud company can raise prices, change the rules, or lock you out.",
+        href="/docs/concepts/permissions-guardrails",
+    )
+    term_frontier_cloud_cap = _term_button(
+        "Frontier cloud",
         term="frontier cloud",
         definition="Big, rented AI brains (like Claude, Gemini, or GPT) that live in corporate data centers and charge you by usage. Great for hard problems, pricey for everyday chores.",
         href="/docs/concepts/performance",
@@ -2111,6 +2123,12 @@ def _render_landing_page(
         definition="The tiny pieces of words AI reads and writes. Cloud companies bill you for every token — like paying a utility meter for each sentence.",
         href="/docs/concepts/performance",
     )
+    term_token = _term_button(
+        "token",
+        term="tokens",
+        definition="The tiny pieces of words AI reads and writes. Cloud companies bill you for every token — like paying a utility meter for each sentence.",
+        href="/docs/concepts/performance",
+    )
     term_harness = _term_button(
         "harness",
         term="harness",
@@ -2120,7 +2138,7 @@ def _render_landing_page(
     term_agent_os = _term_button(
         "Agent OS",
         term="Agent OS",
-        definition="A calm home base that coordinates multiple AI helpers across your projects — tracking tasks, memory, costs, and human approvals in one place.",
+        definition="A local-first command post that coordinates multiple AI helpers across your projects — tracking tasks, memory, costs, and human approvals in one place.",
         href="/docs/concepts/command",
     )
     term_local_silicon = _term_button(
@@ -2135,17 +2153,17 @@ def _render_landing_page(
       <div class="container">
         <div class="masthead-dateline">
           <span class="masthead-rule" aria-hidden="true"></span>
-          <span>Local-First AI &middot; What, Why &amp; How &middot; Early Access</span>
+          <span>Open-Weight Sovereignty &middot; What, Why &amp; How &middot; Early Access</span>
         </div>
-        <h1>Use AI on <em>Your Terms</em> &mdash; Not on a Big Tech Leash.</h1>
+        <h1>AI Is Power. <em>Own the {term_runtime}.</em> Build on Your Own Iron.</h1>
         <p class="ed-hero-deck">
-          AI can help you write, plan, organize, and build software right on your own computer &mdash; for free, without sending your private work to a giant cloud company. Today, three big labs want you renting every thought by the word and locking your habits inside their apps. WolfePack lets everyday AI run on hardware you already own, and only calls in paid {term_frontier_cloud} power when a hard job truly needs it.
+          {term_frontier_cloud_cap} labs want you renting intelligence by the {term_token} inside walled browser boxes &mdash; and lobbying to lock local {term_open_weight} models out of everyday hands. Independent builders are going the other way: running {term_sovereign}, provider-agnostic agent systems on hardware nobody can revoke.
         </p>
 
         <div class="meta-ledger">
           <div class="meta-row">
             <span class="meta-key">Overview</span>
-            <span><strong>What, Why &amp; How</strong> <span class="meta-sep">&middot;</span> Plain-English guide first, real multi-agent engineering underneath &mdash; {term_open_weight} models, deterministic rails, and an {term_agent_os} <span class="meta-sep">&middot;</span> 6 min read</span>
+            <span><strong>What, Why &amp; How</strong> <span class="meta-sep">&middot;</span> Built from daily multi-agent engineering &mdash; {term_open_weight} models, deterministic rails, and an {term_agent_os} <span class="meta-sep">&middot;</span> 6 min read</span>
           </div>
           <div class="meta-row">
             <span class="meta-key">Runs On</span>
@@ -2182,12 +2200,12 @@ def _render_landing_page(
 
         <article class="essay measure">
           <p class="sec-kicker" id="s1">01 // What WolfePack Is</p>
-          <h2>A Calm Home Office for AI Helpers That Live on Your Computer</h2>
+          <h2>Local Silicon, Deterministic Rails, and Software You Actually Own</h2>
           <p>
-            Think of WolfePack as a private, plain-English workspace for AI helpers that live on your own machine and follow your rules. Instead of juggling ten browser chat tabs or copying files back and forth every morning, you work from one clear command post &mdash; <strong>WolfeDen</strong> &mdash; while your notes, code, and history stay on your hard drive.
+            Most writing about AI comes from two extremes: frontier-lab marketing telling you to surrender your entire workflow to a single hosted API, or breathless hype threads treating a chat box like magic. Neither helps an actual builder who wants speed, rigor, and control.
           </p>
           <p>
-            Under the hood, WolfePack pairs free {term_open_weight} models running on {term_local_silicon} with a durable {term_harness}: explicit file contracts, git-native task graphs, and human-owned approval gates. Cloud APIs earn their keep when a gnarly problem genuinely calls for frontier reasoning; they should never own your factory floor.
+            WolfePack grew out of running real shipping sprints on our own hardware &mdash; pairing free {term_open_weight} models on {term_local_silicon} with a durable {term_harness}: explicit file contracts, git-native task graphs, and human-owned governance gates. Cloud APIs earn their keep when a hard problem genuinely calls for frontier reasoning; they should never own your factory floor.
           </p>
 
           <aside class="dossier-note kindred-note" aria-label="Kindred reading">
@@ -2202,9 +2220,9 @@ def _render_landing_page(
 
           <hr>
           <p class="sec-kicker" id="s2">02 // Why Local-First Matters</p>
-          <h2>Why Rent Every Thought When You Already Own the Computer?</h2>
+          <h2>AI Is a Weapon as Much as a Tool &mdash; Don&rsquo;t Hand the Keys to Three Cloud Companies</h2>
           <p>
-            If your own computer can already handle everyday AI jobs privately and for free, paying a giant cloud company every time you ask a simple question stops making sense. This isn&rsquo;t just a tech preference &mdash; it is about who controls the tools we all depend on next.
+            Let&rsquo;s say out loud what polite industry blogs tiptoe around: <strong>frontier AI isn&rsquo;t just software. It is asymmetric economic and political power.</strong> In the hands of a solo developer or a five-person studio, it levels the playing field against billion-dollar incumbents overnight.
           </p>
 
           <div class="electricity-callout" role="region" aria-labelledby="electricity-question">
@@ -2232,10 +2250,7 @@ def _render_landing_page(
           </div>
 
           <p>
-            Say out loud what polite tech blogs tiptoe around: <strong>frontier AI isn&rsquo;t just software &mdash; it is huge economic and political power.</strong> In the hands of an everyday builder, a freelancer, or a five-person studio, it levels the playing field against billion-dollar incumbents overnight.
-          </p>
-          <p>
-            The big cloud companies know it. That is why the same labs collecting per-{term_tokens} rent lobby for licensing moats and <strong>restrictions or outright bans on local open-weight models</strong>. Wrap it in safety theater all you want &mdash; the result is the same: meter every thought, throttle your access, change the rules overnight, or turn off the switch.
+            And the frontier cloud companies know it. That is why the same labs collecting per-{term_tokens} rent suddenly lobby for compute thresholds, licensing moats, and <strong>restrictions or outright bans on local open-weight models</strong> in the US and abroad. Wrap it in safety theater all you want &mdash; the effect is identical: concentrate intelligence inside three corporate data centers, meter every thought, reserve the right to throttle your quota, change the rules overnight, or cut off access altogether.
           </p>
 
           <blockquote class="pullquote">
@@ -2243,16 +2258,17 @@ def _render_landing_page(
               &ldquo;If your ability to build depends on an API key someone else can rate-limit, reprice, or outlaw, you don&rsquo;t have a studio &mdash; you have a lease.&rdquo;
             </p>
             <p class="pullquote-sub">
-              Running open-weight models on your own machine isn&rsquo;t a hobbyist quirk. Keeping your skills, memory, task graphs, and workflows provider-agnostic is how <strong>independent builders</strong> protect their {term_sovereignty}.
+              Running open-weight models on your own GPU isn&rsquo;t a hobbyist quirk. Keeping your skills, memory, task graphs, and execution loops provider-agnostic isn&rsquo;t premature optimization. <strong>It is how independent builders defend their {term_sovereignty}.</strong> Rent frontier models like electricity when you need heavy reasoning &mdash; never let them own your factory floor.
             </p>
           </blockquote>
 
+          <p>
+            You are not fighting this alone. Across garages, home labs, and small indie studios, a growing community of builders is proving that <strong>local silicon + deterministic harnesses + shared open workflows</strong> can out-ship bloated teams while keeping 80%+ of token volume off metered frontier clouds.
+          </p>
+
           <hr>
           <p class="sec-kicker" id="s3">03 // How WolfePack Works</p>
-          <h2>Four Simple Ideas That Make AI Actually Useful</h2>
-          <p>
-            Most AI apps feel forgetful and expensive because they trap you in a blank chat box that starts from zero every day. Here is how WolfePack fixes that in four practical steps &mdash; easy to grasp for a newcomer, and rock-solid under the hood for seasoned engineers.
-          </p>
+          <h2>Four Principles That Cut Through the Frontier-Cloud Spell</h2>
 
           <div class="index-ledger">
             <div class="index-row">
@@ -2261,9 +2277,9 @@ def _render_landing_page(
                 <span class="index-src">Environment</span>
               </div>
               <div class="index-body">
-                <h4>Let AI Work in Your Folder &mdash; Not a Sealed Chat Box</h4>
+                <h4>Escape the Sandbox &mdash; Let It Work on Your Computer</h4>
                 <p>
-                  Instead of copy-pasting back and forth, your helper works right inside the project folder you choose. <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> (<a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a>) Shared files, saved skills, and repeatable scripts mean you stop re-explaining your rules every morning.
+                  <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> (<a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a>) Real leverage starts when agents share files on disk, run deterministic scripts for exact work, and load persistent skills instead of making you re-explain your standards every session. <strong>The setup is the point.</strong>
                 </p>
               </div>
             </div>
@@ -2274,9 +2290,9 @@ def _render_landing_page(
                 <span class="index-src">Economics</span>
               </div>
               <div class="index-body">
-                <h4>Send Small Jobs to Free Local Power First</h4>
+                <h4>Local Inference Wins Whenever Control Matters</h4>
                 <p>
-                  Paying frontier prices to summarize a note or rename a variable wastes money. Local open-weight models deliver near-zero cost, privacy, and offline independence &mdash; while automatic routing saves your paid cloud quota for the rare hard problems that actually deserve it.
+                  Frontier APIs trade your data, your unit economics, and your autonomy for convenience. Local open-weight models win on <strong>sovereignty, near-zero marginal cost at volume, and offline independence</strong> &mdash; and you don&rsquo;t have to pick one. Smart architectures route every task to the cheapest model capable of doing it cleanly.
                 </p>
               </div>
             </div>
@@ -2287,9 +2303,9 @@ def _render_landing_page(
                 <span class="index-src">Governance</span>
               </div>
               <div class="index-body">
-                <h4>Keep Humans in Charge of Every Sensitive Button</h4>
+                <h4>Own the Runtime, Rent the Model</h4>
                 <p>
-                  Models are interchangeable tools; you must own the guardrails around them. Local credentials never leave your box, every change leaves a clear paper trail, and sensitive actions like passwords, billing, or publishing stay hard-locked to your explicit approval.
+                  Models are interchangeable commodities. What you must own is the deterministic harness around them: file-layer contracts, local credentials that never leave your box, explicit human approval gates, and immutable audit trails so non-deterministic models never act unchecked.
                 </p>
               </div>
             </div>
@@ -2300,9 +2316,9 @@ def _render_landing_page(
                 <span class="index-src">Craft</span>
               </div>
               <div class="index-body">
-                <h4>Check the Work &mdash; Don&rsquo;t Blindly Trust Fast Typing</h4>
+                <h4>Typing Gets Free &mdash; Architecture &amp; Verification Win</h4>
                 <p>
-                  Getting a fast draft is now easy; knowing what is actually right takes judgment. <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> (<a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a>) WolfePack pairs focused helpers with independent read-only reviewers and real tests so bad guesses get caught before they ship.
+                  <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> (<a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a>) When scaffolding, migrations, and codebase tracing collapse from hours to minutes, the real game becomes context discipline, sharp diffs, and independent review &mdash; not blindly spraying unverified code.
                 </p>
               </div>
             </div>
@@ -2311,12 +2327,12 @@ def _render_landing_page(
           <hr>
           <section id="architecture" class="essay-anchor" aria-labelledby="s4-heading">
             <p class="sec-kicker" id="s4">04 // From Local Harness to Agent OS</p>
-            <h2 id="s4-heading">A Single Helper Is Step One. Running Real Projects Takes an <em>Agent OS</em>.</h2>
+            <h2 id="s4-heading">A Single Harness Is Step One. Running a Real Operation Takes an <em>Agent OS</em>.</h2>
             <p>
-              Getting one AI helper working on your computer feels like magic &mdash; right until you have three projects going at once and forget what finished, what broke, or who spent your budget. That is where a single chat tool hits its ceiling, and where an Agent OS takes over.
+              Moving from a browser chat box to a local harness is the first big leap. Once you live inside that workflow across multiple repos, models, and overnight sprints, a deeper problem hits: <em>one agent in one terminal doesn&rsquo;t scale when you&rsquo;re shipping real products.</em> You hit context bloat, silent dropped tasks on compaction, GPU contention, quota burnouts, and cross-repo chaos.
             </p>
             <p>
-              We built <strong>WolfePack &amp; WolfeDen</strong> from 8 years of Airbnb production infrastructure lessons (<em>&ldquo;we provide the Lego blocks, you build the castle&rdquo;</em>) so every helper shares clean tasks, saved memory, safe boundaries, and live cost tracking on your own machine.
+              That is why we built <strong>WolfePack &amp; WolfeDen</strong> &mdash; not another chat wrapper, and not a cloud vendor trap, but a local-first, multi-provider <strong>Agent OS</strong> engineered from 8 years of Airbnb production infrastructure lessons (<em>&ldquo;we provide the Lego blocks, you build the castle&rdquo;</em>).
             </p>
 
             <div class="ledger-table-wrap">
@@ -2363,7 +2379,7 @@ def _render_landing_page(
           <p class="sec-kicker" id="s5">05 // Updated Architecture &amp; Beta Nuances</p>
           <h2>Hybrid Delegation: Right-Sized Command Without Middle-Management Bloat</h2>
           <p>
-            You do not need a whole floor of AI managers just to fix a typo. Our workflow evolved into <strong>Hybrid Delegation</strong> &mdash; saving sharp reasoning brains for planning and review while sending everyday building straight to <strong>$0 local silicon</strong>:
+            Early multi-agent setups made a classic mistake: forcing every tiny 2-line fix through layers of manager agents that burned frontier tokens talking to each other. Our production workflow evolved into <strong>Hybrid Delegation</strong> &mdash; keeping frontier brains on strategy and review while routing execution straight to <strong>$0 local silicon</strong>:
           </p>
 
           <div class="command-spine">
@@ -2582,7 +2598,7 @@ def _render_landing_page(
             <p class="sec-kicker">06 // Proof Over Hype</p>
             <h2 id="benchmarks-heading">Verified Production Benchmarks</h2>
           </div>
-          <p>Real numbers from our own daily shipping sprints &mdash; proving organized tools and free local hardware beat blind cloud spending.</p>
+          <p>Real numbers from our own daily shipping sprints &mdash; proving deterministic tools + local silicon beat blind cloud burn.</p>
         </div>
 
         <div class="telemetry-strip">
@@ -2621,7 +2637,7 @@ def _render_landing_page(
           <p class="sec-kicker">07 // Join the Sovereign Builder Community</p>
           <h2 id="waitlist-heading" class="community-title">Keep the Keys. Share the Playbook. Build Without Permission.</h2>
           <p class="community-copy">
-            Join a growing group of people who want AI working for them &mdash; not the other way around. We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves, whether you&rsquo;re running a laptop GPU, a Mac Studio, an RTX 5090, or juggling multi-provider quotas across Claude, Gemini, and Codex.
+            We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves. Whether you&rsquo;re running a laptop GPU, a Mac Studio, an RTX 5090, or juggling multi-provider quotas across Claude, Gemini, and Codex &mdash; come help shape an open, sovereign Agent OS.
           </p>
 
           <div class="reading-index">
@@ -2690,10 +2706,10 @@ def _render_landing_page(
     """
 
     return _render_shell(
-        title="WolfePack — Use AI on Your Terms | Sovereign Agent OS (Early Access)",
+        title="WolfePack — Sovereign Agent OS & Multi-Provider Command Post (Early Access)",
         description=(
-            "Use AI right on your own computer — for free, without locking your work into one big cloud company. "
-            "Command Claude Code, Gemini/Antigravity, Codex, OpenRouter, and $0 local models on whatever RAM or VRAM you have."
+            "Own the runtime and build on your own iron. Command Claude Code, Gemini/Antigravity, "
+            "Codex, OpenRouter, and $0 local models on whatever RAM or VRAM you have from one sovereign Agent OS."
         ),
         body_html=body,
         active_nav="home",
