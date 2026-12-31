@@ -1,0 +1,38 @@
+# Canonical PackWire RFC-002 §4.1 opt-in manifest for multi-user OSS intake (wp-4y0.74).
+schema: wolfepack-coop.v1
+repo: dion-hagan/wolfepack
+default_branch: main
+accept_external_agents: true
+
+intake:
+  required_labels:
+    - "agent-ready"
+  excluded_labels:
+    - "claimed:agent"
+    - "needs-human-decision"
+    - "security"
+    - "auth"
+    - "billing"
+    - "p0"
+  max_open_prs_per_contributor: 2
+  lease_ttl_hours: 12
+
+fences:
+  banned_paths:
+    - "hooks/**"
+    - "packages/wolfeden/permissions.py"
+    - "packages/wolfeden/pulse.py"
+    - "packages/wolfeden/update_tx.py"
+    - "scripts/update.py"
+    - ".github/workflows/**"
+    - ".wolfepack/coop.yaml"
+    - ".beads/**"
+  plugin_contrib_root: "plugins/"
+
+verification:
+  required_local_checks:
+    - "python scripts/check-generic-copy.py --strict"
+    - "python scripts/check-monolith-freeze.py --strict --base upstream/main"
+    - "python -m pytest tests/test_plugin_contracts.py tests/test_plugin_zone_fence_and_export.py tests/test_oss_adlc_rails.py"
+  require_local_reviewer_pup: true
+  require_plugin_export_scrubber: true

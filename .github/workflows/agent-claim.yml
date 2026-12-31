@@ -1,0 +1,221 @@
+# Safe optimistic 12h issue claim lease bot for external contributors (wp-4y0.74).
+# Zero repository checkout: runs strictly trusted actions/github-script@v7 API calls.
+name: Agent Claim Lease Bot
+
+on:
+  issue_comment:
+    types:
+      - created
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: agent-claim-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  handle-claim:
+    name: handle-claim
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.issue.pull_request }}
+    steps:
+      - name: Process /claim-agent or /release-claim
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            if (!issue || issue.pull_request) {
+              return;
+            }
+            const comment = context.payload.comment;
+            const body = (comment && comment.body ? comment.body : '').trim();
+            const firstToken = body.split(/\s+/)[0] || '';
+            if (firstToken !== '/claim-agent' && firstToken !== '/release-claim') {
+              return;
+            }
+
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issueNumber = issue.number;
+            const commenter = comment?.user?.login || '';
+            if (!commenter) {
+              return;
+            }
+            const association = comment.author_association || '';
+            const isMaintainer = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association);
+
+            const LEASE_MARKER = '<!-- wolfepack-lease/v1 -->';
+            const CLAIM_LABEL = 'claimed:agent';
+            const REQUIRED_LABEL = 'agent-ready';
+            const EXCLUDED_LABELS = [
+              'needs-human-decision',
+              'security',
+              'auth',
+              'billing',
+              'p0',
+            ];
+            const MAX_OPEN_PRS = 2;
+            const DEFAULT_LEASE_HOURS = 12;
+
+            const labels = (issue.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+
+            const parseLatestLease = async () => {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: issueNumber,
+                per_page: 100,
+              });
+              for (let i = comments.length - 1; i >= 0; i -= 1) {
+                const c = comments[i];
+                if (!c.user || c.user.login !== 'github-actions[bot]') continue;
+                if (!c.body || !c.body.includes(LEASE_MARKER)) continue;
+                const match = c.body.match(/```json\s*([\s\S]*?)```/);
+                if (!match) continue;
+                try {
+                  const data = JSON.parse(match[1]);
+                  if (data && data.schema === 'wolfepack-lease/v1') {
+                    return data;
+                  }
+                } catch (_err) {
+                  // Ignore malformed historical lease comments.
+                }
+              }
+              return null;
+            };
+
+            const postComment = async (text) => {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body: text,
+              });
+            };
+
+            if (firstToken === '/release-claim') {
+              if (!labels.includes(CLAIM_LABEL)) {
+                return;
+              }
+              const latest = await parseLatestLease();
+              const isClaimer = latest && latest.claimer === commenter;
+              if (!isClaimer && !isMaintainer) {
+                await postComment(
+                  `Cannot release claim on #${issueNumber}: only @${latest ? latest.claimer : 'the original claimer'} or a maintainer may run \`/release-claim\`.`
+                );
+                return;
+              }
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  name: CLAIM_LABEL,
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+              await postComment(
+                `Claim released on #${issueNumber} by @${commenter}. This issue is back in the \`${REQUIRED_LABEL}\` queue.`
+              );
+              return;
+            }
+
+            // Handle /claim-agent
+            if (issue.state !== 'open') {
+              await postComment(`Claim rejected: #${issueNumber} is closed.`);
+              return;
+            }
+            if (!labels.includes(REQUIRED_LABEL)) {
+              await postComment(
+                `Claim rejected: #${issueNumber} is missing the required \`${REQUIRED_LABEL}\` label.`
+              );
+              return;
+            }
+            const blocked = labels.filter((l) => EXCLUDED_LABELS.includes(l));
+            if (blocked.length > 0) {
+              await postComment(
+                `Claim rejected: #${issueNumber} carries excluded label(s): ${blocked.map((l) => `\`${l}\``).join(', ')}.`
+              );
+              return;
+            }
+            if (labels.includes(CLAIM_LABEL)) {
+              const latest = await parseLatestLease();
+              const holder = latest && latest.claimer ? `@${latest.claimer}` : 'another contributor';
+              const expiry = latest && latest.expires_at ? latest.expires_at : 'unknown expiry';
+              await postComment(
+                `Claim rejected: #${issueNumber} is already claimed by ${holder} (expires \`${expiry}\`).`
+              );
+              return;
+            }
+
+            // Rate limit: fewer than 2 open PRs per contributor.
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const authorOpenPrs = openPrs.filter((pr) => pr.user && pr.user.login === commenter);
+            if (authorOpenPrs.length >= MAX_OPEN_PRS) {
+              await postComment(
+                `Claim rejected: @${commenter} currently has ${authorOpenPrs.length} open PR(s) (limit is \`< ${MAX_OPEN_PRS}\`). Please close or merge one before claiming another issue.`
+              );
+              return;
+            }
+
+            // Parse optional JSON metadata block after /claim-agent.
+            let leaseHours = DEFAULT_LEASE_HOURS;
+            let model = 'unspecified';
+            let forkBranch = '';
+            const jsonMatch = body.match(/```json\s*([\s\S]*?)```/);
+            if (jsonMatch) {
+              try {
+                const meta = JSON.parse(jsonMatch[1]);
+                if (typeof meta.lease_hours === 'number' && Number.isFinite(meta.lease_hours)) {
+                  leaseHours = Math.max(1, Math.min(DEFAULT_LEASE_HOURS, Math.floor(meta.lease_hours)));
+                }
+                if (typeof meta.model === 'string' && meta.model.trim()) {
+                  model = meta.model.trim().replace(/`/g, '').replace(/[\r\n]/g, ' ').slice(0, 80) || 'unspecified';
+                }
+                if (typeof meta.fork_branch === 'string' && meta.fork_branch.trim()) {
+                  forkBranch = meta.fork_branch.trim().replace(/`/g, '').replace(/[\r\n]/g, ' ').slice(0, 120);
+                }
+              } catch (_err) {
+                // Keep safe defaults when optional metadata cannot be parsed.
+              }
+            }
+
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + leaseHours * 3600 * 1000).toISOString();
+            const lease = {
+              schema: 'wolfepack-lease/v1',
+              issue: issueNumber,
+              claimer: commenter,
+              claimed_at: now.toISOString(),
+              expires_at: expiresAt,
+              lease_hours: leaseHours,
+              model,
+              fork_branch: forkBranch,
+            };
+
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              labels: [CLAIM_LABEL],
+            });
+
+            await postComment(
+              [
+                LEASE_MARKER,
+                `Claim accepted for @${commenter} — \`${CLAIM_LABEL}\` applied.`,
+                `Lease expires at \`${expiresAt}\` (UTC). Comment \`/release-claim\` to release early.`,
+                '',
+                '```json',
+                JSON.stringify(lease, null, 2),
+                '```',
+              ].join('\n')
+            );
