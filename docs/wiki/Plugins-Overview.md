@@ -20,6 +20,7 @@ Everything below is a plugin contribution — no tracked core file is ever edite
 | Serve your own endpoints or subscribe to live events | Plugin routes · Event bus | L3 |
 | Register a local/LAN compute or model node | Compute providers | L3 |
 | Add desktop tray items or mobile companion cards | Companion cards | L2 |
+| Declare durable background jobs executed by Core | Async jobs (`jobs.async`) | L3 |
 
 Deep core overrides exist too (L4 anchored patches), but they are the deliberate escape hatch — time-limited, human-approved, and banned on security paths. See [Building & Upstreaming Plugins](Building-and-Upstreaming-Plugins) for the full authoring walkthrough.
 
@@ -101,7 +102,7 @@ The transaction record persists in `~/.wolfepack/local/update-tx.json`, so even 
 
 ---
 
-## Contract Catalog: All 18 Registered Contracts
+## Contract Catalog: All 19 Registered Contracts
 
 Every plugin declares the contract versions it uses in `plugin.json`; preflight compares them against the core registry in `packages/wolfeden/core-contracts.json` (core contract version **1.3.0**). Additive changes bump the minor version; breaking changes bump major with a ≥2-minor-release deprecation window.
 
@@ -115,18 +116,48 @@ Every plugin declares the contract versions it uses in `plugin.json`; preflight 
 | `skills.manifest` | 1.0.0 | L1 | Registry-mediated | Namespaced `<plugin_id>:<name>` skills via `scripts/sync-skills.py` | `plugins/local.hue-alerts/plugin.json` — `local.hue-alerts:set-lights` |
 | `hooks.runtime` | 1.0.0 | L1 | Registry-mediated lifecycle hooks | Non-security hooks only; Gate-0 hooks immutable at Priority 0 | `plugin_contracts.py` static validator + spec §4 (L1) |
 | `backend.sdk` | 1.0.0 | L3 | Subprocess RPC (stdio JSON-RPC 2.0) | Worker runtime (`plugin_host.py`) | `plugins/local.hue-alerts/plugin.json` — `subprocess_rpc` runtime block |
-| `ui.chat_cards` | 1.0.0 | L2 | Declarative + sandboxed cards | `GET /api/plugins/chat-cards` + `thread.card` slot (`plugin_chat_cards.py`) | `plugin_chat_cards.py` (Wave 1A) |
-| `schedules.declarative` | 1.0.0 | L1 | Declarative cron | `GET /api/plugins/schedules` + scheduler engine (`plugin_schedules.py`) | `plugin_schedules.py` (Wave 1B) |
-| `notifier.v1` | 1.0.0 | L1 | Declarative alert sinks | `GET /api/plugins/notifiers` (`plugin_notifiers.py`) | `plugin_notifiers.py` |
-| `ui.saved_views` | 1.0.0 | L0 | Declarative board presets | `GET /api/plugins/saved-views` (`plugin_saved_views.py`) | `plugin_saved_views.py` (Wave 1D) |
-| `ui.cockpit_widgets` | 1.0.0 | L2 | Declarative + sandboxed widgets | `GET /api/plugins/cockpit-widgets` + `cockpit.widget` slot (`plugin_cockpit_widgets.py`) | `plugin_cockpit_widgets.py` (Wave 2A) |
-| `ui.composer_actions` | 1.0.0 | L2 | Declarative actions & slash commands | `GET /api/plugins/composer-actions` + `composer.action` slot (`plugin_composer_actions.py`) | `plugin_composer_actions.py` (Wave 2B) |
-| `ui.personas` | 1.0.0 | L0 | Declarative personas & avatars | `GET /api/plugins/personas` (`plugin_personas.py`) | `plugin_personas.py` (Wave 2C) |
-| `compute.provider` | 1.0.0 | L3 | Declarative adapter, SSRF-checked base URLs | `GET /api/plugins/compute-providers` + `compute.provider` slot (`plugin_compute_providers.py`) | `plugin_compute_providers.py` (Wave 3A) |
-| `ui.guide_extensions` | 1.0.0 | L0 | Declarative guide / glossary / FAQ / onboarding sections | `GET /api/plugins/guide-extensions` + `guide.section` / `onboarding.steps` slots (`plugin_guide_extensions.py`) | `plugin_guide_extensions.py` (Wave 3B) |
-| `ui.companion_cards` | 1.0.0 | L2 | Declarative tray & mobile cards | `GET /api/plugins/companion-cards` + `desktop.trayItem` / `mobile.card` slots (`plugin_companion_cards.py`) | `plugin_companion_cards.py` (Wave 3C) |
+| `ui.chat_cards` | 1.0.0 | L2 | Declarative + sandboxed cards | `GET /api/plugins/chat-cards` + `thread.card` slot (`plugin_chat_cards.py`) | `plugins/examples/community.wolfepack.chat-cards/` (`plugin_chat_cards.py`) |
+| `schedules.declarative` | 1.0.0 | L1 | Declarative cron | `GET /api/plugins/schedules` + scheduler engine (`plugin_schedules.py`) | `plugins/examples/community.wolfepack.declarative-schedules/` (`plugin_schedules.py`) |
+| `notifier.v1` | 1.0.0 | L1 | Declarative alert sinks | `GET /api/plugins/notifiers` (`plugin_notifiers.py`) | `plugins/examples/community.wolfepack.alert-notifiers/` (`plugin_notifiers.py`) |
+| `ui.saved_views` | 1.0.0 | L0 | Declarative board presets | `GET /api/plugins/saved-views` (`plugin_saved_views.py`) | `plugins/examples/community.wolfepack.saved-views/` (`plugin_saved_views.py`) |
+| `ui.cockpit_widgets` | 1.0.0 | L2 | Declarative + sandboxed widgets | `GET /api/plugins/cockpit-widgets` + `cockpit.widget` slot (`plugin_cockpit_widgets.py`) | `plugins/examples/community.wolfepack.cockpit-widgets/` (`plugin_cockpit_widgets.py`) |
+| `ui.composer_actions` | 1.0.0 | L2 | Declarative actions & slash commands | `GET /api/plugins/composer-actions` + `composer.action` slot (`plugin_composer_actions.py`) | `plugins/examples/community.wolfepack.composer-actions/` (`plugin_composer_actions.py`) |
+| `ui.personas` | 1.0.0 | L0 | Declarative personas & avatars | `GET /api/plugins/personas` (`plugin_personas.py`) | `plugins/examples/community.wolfepack.persona-pack/` (`plugin_personas.py`) |
+| `compute.provider` | 1.0.0 | L3 | Declarative adapter, SSRF-checked base URLs | `GET /api/plugins/compute-providers` + `compute.provider` slot (`plugin_compute_providers.py`) | `plugins/examples/community.wolfepack.compute-provider/` (`plugin_compute_providers.py`) |
+| `ui.guide_extensions` | 1.0.0 | L0 | Declarative guide / glossary / FAQ / onboarding sections | `GET /api/plugins/guide-extensions` + `guide.section` / `onboarding.steps` slots (`plugin_guide_extensions.py`) | `plugins/examples/community.wolfepack.guide-extensions/` (`plugin_guide_extensions.py`) |
+| `ui.companion_cards` | 1.0.0 | L2 | Declarative tray & mobile cards | `GET /api/plugins/companion-cards` + `desktop.trayItem` / `mobile.card` slots (`plugin_companion_cards.py`) | `plugins/examples/community.wolfepack.companion-cards/` (`plugin_companion_cards.py`) |
+| `jobs.async` | 1.0.0 | L3 | Subprocess RPC (`contributes.jobs`), Core-owned queue | `GET /api/plugins/jobs` (`plugin_jobs.py`), `plugin:<id>:<job_id>` kinds, `standby_degraded` quarantine | `plugins/examples/community.wolfepack.async-jobs/` — `export-digest`, `cache-prune` |
 
-> **Templates & living examples.** Reference templates for each contract surface ship under `plugins/examples/` (the `community.wolfepack.<slug>/` pattern) as they land in your checkout. Today the two bundled first-party plugins are the working references: `plugins/local.wolfepack-dev-theme/` (pure L0 declarative — one manifest, zero code) and `plugins/local.hue-alerts/` (full-stack L1–L3 — worker runtime, fenced routes, slot pill, skill). The `plugin_*.py` modules listed above are the core-side reference implementations every plugin author reads first.
+> **Templates & living examples.** All **12 reference examples** ship under `plugins/examples/` (the `community.wolfepack.<slug>/` pattern, covering every contract and UI slot without being auto-loaded on boot), alongside the two bundled first-party plugins: `plugins/local.wolfepack-dev-theme/` (pure L0 declarative — one manifest, zero code) and `plugins/local.hue-alerts/` (full-stack L1–L3 — worker runtime, fenced routes, slot pill, skill). Copy any example into `~/.wolfepack/plugins/` to try it live.
+
+---
+
+## Core SQLite WAL Async Job Runner
+
+Long-running work — plugin RPC calls, media generation/transcodes, and large file sweeps — runs inside the **Core Async Job Runner** (`packages/wolfeden/job_runner.py`, exposed via `packages/wolfeden/job_routes.py` under `/api/jobs`, `/api/jobs/stream`, `/api/jobs/<id>`, `/api/jobs/<id>/stream`, `/cancel`, and `/retry`).
+
+- **Zone C persistence:** jobs persist in `~/.wolfepack/local/jobs.db` (overridable via `WOLFEPACK_JOBS_DB_PATH`) using Python's stdlib `sqlite3` in **WAL mode** (`PRAGMA journal_mode=WAL`).
+- **Per-lane concurrency locks:** default lane caps are `gpu: 1`, `media: 1`, `io: 4`, `default: 4` (unknown lanes default to `2`). Occupancy is queried directly from the database — never an in-memory counter — so a crashed worker can never leak a slot.
+- **Exponential backoff & dead-lettering:** transient failures retry with `delay = min(backoff_max_s, backoff_base_s * 2 ** (attempt - 1))` (default base `0.5s`, cap `60s`). Raising `PermanentJobError` fails immediately without retry; exhausted jobs move to `dead_letter`.
+- **Startup crash recovery:** on boot, `recover_crashed_jobs()` reconciles rows left `running` by an unclean exit — finishing cancel-requested jobs as `cancelled`, requeuing retryable jobs, and dead-lettering exhausted ones.
+- **Bounded SSE progress:** live job events stream over SSE (`MAX_SUBSCRIBERS = 64`, `MAX_SUBSCRIBER_QUEUE = 256`) with secret-redacted error text so slow clients never block workers.
+- **Plugin containment via `jobs.async@1.0.0`:** plugins declare `contributes.jobs` in `plugin.json` (`lane`, `timeoutSec`, `maxRetries`, `concurrency`, `action: "rpc:<method>"`). `PluginJobBridge` (`plugin_jobs.py`) registers the `plugin:` prefix handler on the Core runner and executes each dispatch as one scoped subprocess-RPC call. If a plugin is in `standby_degraded` or `quarantined`, dispatched jobs fail fast with `PermanentJobError` — no retry storm, no circuit-breaker trip, no subprocess spawn.
+
+**Why SQLite WAL instead of Postgres or Redis?** WolfeDen targets local-first desktop and Electron packaging. Embedded SQLite WAL delivers **zero external daemon**, **zero ops overhead**, and **single-file crash safety** with stdlib-only Python — no background service to install, supervise, secure, or migrate just to run reliable async jobs.
+
+---
+
+## Core-vs-Plugin Decision Tree (3-Gate Model)
+
+Before writing code for any customization or new capability, route it through three sequential gates so Core stays small and upgrades stay conflict-free:
+
+| Gate | Name | What it enforces | Outcome |
+| --- | --- | --- | --- |
+| **Gate 1** | **Agent Pre-Build Pushback & Steer** | Before coding, classify the change: **Core** (Zone A/C shared infrastructure: job queues, auth/permissions, 4-Zone fence, lifecycle, contract registry) vs **Plugin** (Zone B: themes, saved views, personas, guide extensions, skills, schedules, notifiers, chat cards, cockpit widgets, composer actions, compute providers, companion cards, async job workers). | If an extension point exists, agents push back on Core edits and steer the work into a Zone B plugin. |
+| **Gate 2** | **Local Preflight Hard-Block** | Automated static validation (`plugin_contracts.py`), `scripts/check-monolith-freeze.py --strict`, and the 4-Zone fence check every manifest, diff, and export. | Hard-blocks 4-Zone violations, unsafe CSS/scripts, reserved route prefix shadowing, banned L4 paths, Zone C/D leaks, and Core secret/auth mutations. |
+| **Gate 3** | **Upstream PR Maintainer Call + `GRADUATION_PENDING`** | When a real capability needs a new Core contract or graduates from a local plugin into upstream Core, submit it via an OSS PR. | Preflight classifies absorbed capabilities with verdict `GRADUATION_PENDING` (human-gated between `AUTO_MIGRATABLE` and `BLOCKED`) so maintainers decide cleanly without breaking user upgrades. |
+
+See the canonical cross-provider checklist in `skills/core-vs-plugin/SKILL.md` (`core-vs-plugin`).
 
 ---
 

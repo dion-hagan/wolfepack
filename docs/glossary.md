@@ -447,6 +447,26 @@
 - **Rule of thumb:** If it asks you to type a name, the delete is permanent — copy the name from the dialog rather than retyping it. If the confirmation never appears, the extracted module failed to load and the action is blocked (fail closed): reload WolfeDen instead of hunting for a bypass.
 - **Don't confuse with:** the Graceful Engine Swap transition badge (progress UI, not confirmation) or the fleet-apply diff panel (shows *what* changes; the impact confirmation asks *whether* to proceed).
 
+### Async Job Runner (SQLite WAL)
+- **Plain English:** WolfeDen's embedded Core background job queue (`packages/wolfeden/job_runner.py`, Zone C `~/.wolfepack/local/jobs.db`) powered by stdlib Python `sqlite3` in WAL mode instead of Redis or Postgres — giving local-first desktop/Electron packaging **zero external daemon**, **zero ops overhead**, and **single-file crash safety**.
+- **Where you see it:** `GET`/`POST /api/jobs`, live SSE streams `/api/jobs/stream` and `/api/jobs/<job_id>/stream` (`packages/wolfeden/job_routes.py`), and plugin jobs bridged through `plugin_jobs.py`.
+- **Why it matters:** Per-lane concurrency locks (`gpu: 1`, `media: 1`, `io: 4`, `default: 4`) are read straight from SQLite so crashed workers never leak slots; transient failures retry with exponential backoff (`dead_letter` when exhausted); `recover_crashed_jobs()` reconciles stale `running` rows on startup; SSE errors are secret-redacted and bounded so slow clients never block workers.
+
+### `jobs.async@1.0.0`
+- **Plain English:** The plugin contract that lets a Zone B plugin declare background jobs (`contributes.jobs` in `plugin.json`) while Core's SQLite WAL Async Job Runner owns the queue, lanes, retries, cancellation, timeouts, and SSE progress.
+- **Where you see it:** `GET /api/plugins/jobs` (`packages/wolfeden/plugin_jobs.py`), `packages/wolfeden/core-contracts.json`, and the reference pack `plugins/examples/community.wolfepack.async-jobs/`.
+- **Why it matters:** Each dispatch runs as one isolated subprocess-RPC call (`plugin:<plugin_id>:<job_id>`). Plugins marked `standby_degraded` or `quarantined` fail fast with `PermanentJobError` — no retry storms, no circuit-breaker trips, and no subprocess spawns.
+
+### 3-Gate Core-vs-Plugin Decision Tree
+- **Plain English:** The standing workflow every change passes before touching tracked Core files: **Gate 1 (Agent Pre-Build Pushback & Steer)** classifies Core (Zone A/C shared infrastructure) vs Plugin (Zone B extension) and steers work into a plugin whenever an extension point exists; **Gate 2 (Local Preflight Hard-Block)** enforces `plugin_contracts.py`, `check-monolith-freeze.py --strict`, and the 4-Zone fence to block unsafe CSS/scripts, zone leaks, or Core secret/auth mutations; **Gate 3 (Upstream PR Maintainer Call + `GRADUATION_PENDING`)** routes genuinely new Core contracts or local-to-Core graduations through an OSS PR for maintainer sign-off.
+- **Where you see it:** Standing Rule #16 (`skills/core-vs-plugin/SKILL.md`), `/guide` → **Plugins**, and `docs/wiki/Plugins-Overview.md`.
+- **Rule of thumb:** Reach for the lowest-risk plugin layer (L0 declarative → L3 subprocess RPC) first; edit Zone A only when the capability is shared Core infrastructure or passes Gate 3.
+
+### `GRADUATION_PENDING`
+- **Plain English:** A preflight verdict emitted by `packages/wolfeden/plugin_contracts.py` (ranked between `AUTO_MIGRATABLE` and `BLOCKED`) when a plugin's capability has been absorbed into upstream Core or awaits a Gate 3 maintainer decision to graduate from a local plugin into Core.
+- **Where you see it:** Plugin Update Readiness Gate cards, `preflight_plugin()` output, and Gate 3 upstream PR reviews.
+- **Why it matters:** Instead of silently overwriting or breaking a user's customized plugin during an upgrade, WolfeDen pauses cleanly behind a human-gated choice so maintainers and users graduate state deliberately.
+
 ---
 
 ## 6. Interface & Responsive Shell

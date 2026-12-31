@@ -2815,7 +2815,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="page-head">
         <div class="page-head-row">
           <span class="eyebrow">Feature 11 &middot; Extensions &amp; Customization</span>
-          <span class="tag tag-violet">18 Contracts &middot; 14 Slots</span>
+          <span class="tag tag-violet">19 Contracts &middot; 14 Slots</span>
         </div>
         <h1>Plugins: Customize Everything Without Touching Core</h1>
         <p class="sec-summary">Add themes, widgets, slash commands, personas, schedules, notifiers, compute nodes and companion cards as self-contained packs in their own folder&mdash;never by editing a tracked core file&mdash;then share them upstream through the 3-Gate Export Scrubber with zero merge conflicts.</p>
@@ -2894,7 +2894,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       </div>
 
       <div class="feat-block">
-        <h2 class="feat-block-head"><span class="part-num">4</span> Contract Catalog: All 18 Registered Contracts</h2>
+        <h2 class="feat-block-head"><span class="part-num">4</span> Contract Catalog: All 19 Registered Contracts</h2>
         <p>Every <code>plugin.json</code> declares the contract versions it uses; preflight compares them against the core registry (<code>core-contracts.json</code>, core version 1.3.0) before executing a single line of plugin code.</p>
         <div class="table-wrap">
           <table class="param-table">
@@ -2908,16 +2908,48 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td><code>skills.manifest</code></td><td>1.0.0</td><td>L1</td><td><code>&lt;plugin_id&gt;:&lt;name&gt;</code> skills via sync-skills registry</td><td><code>local.hue-alerts:set-lights</code></td></tr>
               <tr><td><code>hooks.runtime</code></td><td>1.0.0</td><td>L1</td><td>Non-security lifecycle hooks only</td><td><code>plugin_contracts.py</code> validator</td></tr>
               <tr><td><code>backend.sdk</code></td><td>1.0.0</td><td>L3</td><td>Subprocess worker runtime (stdio JSON-RPC 2.0)</td><td><code>local.hue-alerts</code> runtime block</td></tr>
-              <tr><td><code>ui.chat_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/chat-cards</code> + <code>thread.card</code></td><td><code>plugin_chat_cards.py</code> (Wave 1A)</td></tr>
-              <tr><td><code>schedules.declarative</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/schedules</code> + scheduler engine</td><td><code>plugin_schedules.py</code> (Wave 1B)</td></tr>
-              <tr><td><code>notifier.v1</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/notifiers</code></td><td><code>plugin_notifiers.py</code></td></tr>
-              <tr><td><code>ui.saved_views</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/saved-views</code></td><td><code>plugin_saved_views.py</code> (Wave 1D)</td></tr>
-              <tr><td><code>ui.cockpit_widgets</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/cockpit-widgets</code> + <code>cockpit.widget</code></td><td><code>plugin_cockpit_widgets.py</code> (Wave 2A)</td></tr>
-              <tr><td><code>ui.composer_actions</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/composer-actions</code> + <code>composer.action</code></td><td><code>plugin_composer_actions.py</code> (Wave 2B)</td></tr>
-              <tr><td><code>ui.personas</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/personas</code></td><td><code>plugin_personas.py</code> (Wave 2C)</td></tr>
-              <tr><td><code>compute.provider</code></td><td>1.0.0</td><td>L3</td><td><code>GET /api/plugins/compute-providers</code> + SSRF-checked URLs</td><td><code>plugin_compute_providers.py</code> (Wave 3A)</td></tr>
-              <tr><td><code>ui.guide_extensions</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/guide-extensions</code> + <code>guide.section</code></td><td><code>plugin_guide_extensions.py</code> (Wave 3B)</td></tr>
-              <tr><td><code>ui.companion_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/companion-cards</code> + tray/mobile slots</td><td><code>plugin_companion_cards.py</code> (Wave 3C)</td></tr>
+              <tr><td><code>ui.chat_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/chat-cards</code> + <code>thread.card</code></td><td><code>community.wolfepack.chat-cards</code></td></tr>
+              <tr><td><code>schedules.declarative</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/schedules</code> + scheduler engine</td><td><code>community.wolfepack.declarative-schedules</code></td></tr>
+              <tr><td><code>notifier.v1</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/notifiers</code></td><td><code>community.wolfepack.alert-notifiers</code></td></tr>
+              <tr><td><code>ui.saved_views</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/saved-views</code></td><td><code>community.wolfepack.saved-views</code></td></tr>
+              <tr><td><code>ui.cockpit_widgets</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/cockpit-widgets</code> + <code>cockpit.widget</code></td><td><code>community.wolfepack.cockpit-widgets</code></td></tr>
+              <tr><td><code>ui.composer_actions</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/composer-actions</code> + <code>composer.action</code></td><td><code>community.wolfepack.composer-actions</code></td></tr>
+              <tr><td><code>ui.personas</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/personas</code></td><td><code>community.wolfepack.persona-pack</code></td></tr>
+              <tr><td><code>compute.provider</code></td><td>1.0.0</td><td>L3</td><td><code>GET /api/plugins/compute-providers</code> + SSRF-checked URLs</td><td><code>community.wolfepack.compute-provider</code></td></tr>
+              <tr><td><code>ui.guide_extensions</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/guide-extensions</code> + <code>guide.section</code></td><td><code>community.wolfepack.guide-extensions</code></td></tr>
+              <tr><td><code>ui.companion_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/companion-cards</code> + tray/mobile slots</td><td><code>community.wolfepack.companion-cards</code></td></tr>
+              <tr><td><code>jobs.async</code></td><td>1.0.0</td><td>L3</td><td><code>GET /api/plugins/jobs</code> + <code>contributes.jobs</code> + <code>standby_degraded</code> quarantine</td><td><code>community.wolfepack.async-jobs</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">4b</span> Core SQLite WAL Async Job Runner</h2>
+        <p>Long-running work&mdash;plugin RPC calls, media transcodes, and file sweeps&mdash;runs in <code>packages/wolfeden/job_runner.py</code> (Zone C <code>~/.wolfepack/local/jobs.db</code>, stdlib <code>sqlite3</code> in WAL mode) rather than Postgres or Redis. For local-first desktop/Electron packaging, embedded SQLite WAL gives <strong>zero external daemon</strong>, <strong>zero ops overhead</strong>, and <strong>single-file crash safety</strong>.</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Capability</th><th>How Core enforces it</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Per-lane locks</strong></td><td><code>gpu: 1</code>, <code>media: 1</code>, <code>io: 4</code>, <code>default: 4</code>; occupancy is queried from SQLite so crashed workers never leak slots</td></tr>
+              <tr><td><strong>Backoff &amp; recovery</strong></td><td>Exponential backoff retries (<code>backoff_base_s</code> &times; 2<sup>attempt&minus;1</sup>), dead-lettering when exhausted, and startup <code>recover_crashed_jobs()</code> reconciling stale <code>running</code> rows</td></tr>
+              <tr><td><strong>SSE progress</strong></td><td>Live bounded streams at <code>/api/jobs/stream</code> &amp; <code>/api/jobs/&lt;id&gt;/stream</code> with secret-redacted errors</td></tr>
+              <tr><td><strong>Plugin containment</strong></td><td><code>jobs.async@1.0.0</code> executes <code>contributes.jobs</code> as scoped subprocess-RPC calls; <code>standby_degraded</code> / <code>quarantined</code> plugins fail fast without retrying or spawning</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">4c</span> Core-vs-Plugin Decision Tree (3-Gate Model)</h2>
+        <p>Every new customization passes three gates before it touches tracked Core files:</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Gate</th><th>Rule</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Gate 1 &middot; Pushback &amp; Steer</strong></td><td>Before coding, classify Core (Zone A/C shared infrastructure: queues, auth, 4-Zone fence, lifecycle) vs Plugin (Zone B: themes, cards, schedules, notifiers, views, widgets, composer actions, personas, compute, guide, companion, async jobs). Push back and steer toward a plugin whenever an extension point exists.</td></tr>
+              <tr><td><strong>Gate 2 &middot; Preflight Hard-Block</strong></td><td><code>plugin_contracts.py</code>, <code>check-monolith-freeze.py</code>, and the 4-Zone fence hard-block zone violations, unsafe CSS/scripts, reserved prefix shadowing, banned L4 paths, and Core secret/auth mutations.</td></tr>
+              <tr><td><strong>Gate 3 &middot; Upstream Call + <code>GRADUATION_PENDING</code></strong></td><td>New Core contracts or local-to-Core graduations ship via OSS PR. Preflight emits <code>GRADUATION_PENDING</code> for absorbed capabilities so maintainers decide cleanly without breaking user upgrades.</td></tr>
             </tbody>
           </table>
         </div>
