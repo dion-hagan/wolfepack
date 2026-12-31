@@ -8983,13 +8983,14 @@ body.light .queued-fail-tag {
   visibility: visible;
   pointer-events: auto;
   transition:
-    max-height 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding-top 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-width 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    height 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-width 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .main.chat-chrome-hidden .header,
 .main.chat-chrome-hidden .thread-routing-banner {
@@ -9026,7 +9027,7 @@ body.light .queued-fail-tag {
   z-index: 12;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .chat-chrome-hover-top {
   top: 0;
@@ -9057,7 +9058,7 @@ body.light .queued-fail-tag {
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, 14px) scale(0.96);
-  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1), transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .main.chat-chrome-hidden .chat-chrome-pill {
   opacity: 1;
@@ -25342,6 +25343,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 <script src="/js/composer-send-mode.js"></script>
 <script src="/js/ui-polish-wave1.js"></script>
 <script src="/js/ui-polish-wave2.js"></script>
+<script src="/js/chat-chrome-autohide.js"></script>
 <script src="/js/ui-polish-wave3.js"></script>
 <script src="/js/hue-lights-panel.js"></script>
 <script src="/js/lan-compute-nodes.js"></script>
@@ -33066,8 +33068,8 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
   const CHAT_CHROME_AUTOHIDE_LS_KEY = "wolfeden_chat_chrome_autohide";
   const CHAT_CHROME_AUTOHIDE_DEFAULTS = Object.freeze({
     minOverflowPx: 160,
-    hideDownPx: 85,
-    revealUpPx: 38,
+    // Intentional scroll in either direction (px) that collapses the chrome (wp-06a.96).
+    hideScrollPx: 20,
     pauseResetMs: 600,
     cooldownMs: 400,
     topEdgePx: 40,
@@ -33166,6 +33168,18 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         next.hidden = false;
         next.lastTransitionMs = nowMs;
         next.lastReason = event.reason || "manual-reveal";
+      }
+      return next;
+    }
+
+    // Idle restore (wp-06a.96): 2s of scroll-idle fades hidden chrome back.
+    if (event.type === "idle-restore") {
+      next.downAccum = 0;
+      next.upAccum = 0;
+      if (next.hidden) {
+        next.hidden = false;
+        next.lastTransitionMs = nowMs;
+        next.lastReason = "idle-restore";
       }
       return next;
     }
@@ -33283,13 +33297,15 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       }
 
       if (!next.hidden) {
-        // Never hide while at the top or bottom edge of the thread.
-        if (scrollTop > opts.topEdgePx && distFromBottom > opts.bottomEdgePx && next.downAccum >= opts.hideDownPx) {
+        // Never hide while at the top or bottom edge. Any deliberate scroll
+        // either direction past hideScrollPx collapses the chrome (wp-06a.96).
+        if (scrollTop > opts.topEdgePx && distFromBottom > opts.bottomEdgePx &&
+            (next.downAccum >= opts.hideScrollPx || next.upAccum >= opts.hideScrollPx)) {
           next.hidden = true;
+          next.lastReason = next.upAccum >= opts.hideScrollPx ? "scroll-up" : "scroll-down";
           next.downAccum = 0;
           next.upAccum = 0;
           next.lastTransitionMs = nowMs;
-          next.lastReason = "scroll-down";
         }
       } else {
         if (scrollTop <= opts.topEdgePx) {
@@ -33304,12 +33320,6 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           next.upAccum = 0;
           next.lastTransitionMs = nowMs;
           next.lastReason = "bottom-edge";
-        } else if (next.upAccum >= opts.revealUpPx) {
-          next.hidden = false;
-          next.downAccum = 0;
-          next.upAccum = 0;
-          next.lastTransitionMs = nowMs;
-          next.lastReason = "scroll-up";
         }
       }
       return next;
@@ -33344,6 +33354,16 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     let lastChromeHeight = 0;
     let inited = false;
 
+    // Idle restore (wp-06a.96): every scroll re-arms a 2s timer; firing fades
+    // hidden chrome back. No-op fallback when the companion module is absent.
+    const idleMod = typeof window !== "undefined" ? window.WolfeDenChatChromeAutoHide : null;
+    const idleRestore = (idleMod && idleMod.createIdleRestoreTimer)
+      ? idleMod.createIdleRestoreTimer({
+        delayMs: idleMod.IDLE_RESTORE_MS,
+        onFire: function () { if (canAutoHide()) { autoState = stepChatChromeAutoHide(autoState, { type: "idle-restore", nowMs: nowMs() }); reconcile(false); } },
+      })
+      : { schedule: function () {}, clear: function () {}, isActive: function () { return false; } };
+
     function nowMs() {
       return Date.now();
     }
@@ -33361,6 +33381,8 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       if (el.threadHeader) list.push(el.threadHeader);
       if (el.threadRoutingBanner && el.threadRoutingBanner.classList.contains("show")) list.push(el.threadRoutingBanner);
       if (el.composerWrap) list.push(el.composerWrap);
+      const strip = (typeof document !== "undefined" && typeof document.getElementById === "function") ? document.getElementById("cockpitHealthStrip") : null;
+      if (strip && strip.classList.contains("is-health-expanded")) list.push(strip); // expanded tray joins the collapse (wp-06a.96)
       return list;
     }
 
@@ -33408,6 +33430,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       lockedNodes = visibleChromeEls().filter(function (n) { return (n.offsetHeight || 0) > 0; });
       for (const node of lockedNodes) {
         node.style.maxHeight = node.offsetHeight + "px";
+        node.style.height = node.offsetHeight + "px";
         node.style.overflow = "hidden";
       }
       locksActive = lockedNodes.length > 0;
@@ -33416,6 +33439,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     function unlockChromeHeights() {
       for (const node of lockedNodes) {
         node.style.maxHeight = "";
+        node.style.height = "";
         node.style.overflow = "";
       }
       lockedNodes = [];
@@ -33527,6 +33551,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     }
 
     function reconcile(instant) {
+      if (!autoState.hidden) idleRestore.clear();
       if (autoState.hidden && !domHidden) {
         hideChromeAnimated();
       } else if (!autoState.hidden && domHidden) {
@@ -33566,6 +33591,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         }
         return;
       }
+      idleRestore.schedule(); // re-arms the 2s idle-restore countdown (wp-06a.96)
       const st = el.threadScroll;
       const measured = measureChromeHeight();
       if (measured > 0) lastChromeHeight = measured;
@@ -33597,6 +33623,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       if (el.threadScroll) {
         el.threadScroll.addEventListener("scroll", onThreadScroll, { passive: true });
       }
+      if (idleMod && idleMod.attachIdleActivityListeners) idleMod.attachIdleActivityListeners(document, { isHidden: () => autoState.hidden, onActivity: () => { if (autoState.hidden && canAutoHide()) idleRestore.schedule(); } }); // brg_72eb3fd44d
       if (el.hdrChromeAutoHideBtn) {
         el.hdrChromeAutoHideBtn.addEventListener("click", function () {
           const nextEnabled = !autoState.enabled;
@@ -33639,6 +33666,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     const api = {
       init: init,
       reset: function (reason) {
+        idleRestore.clear();
         autoState = stepChatChromeAutoHide(autoState, {
           type: "reset",
           scrollTop: el.threadScroll ? el.threadScroll.scrollTop : null,

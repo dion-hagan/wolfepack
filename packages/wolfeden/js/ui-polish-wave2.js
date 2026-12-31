@@ -254,6 +254,58 @@
     return { label: "Recovery · Healthy", tone: "ok", atRisk: 0 };
   }
 
+  /* wp-06a.96: the single unified header health pill. Pure — normalizes
+   * pack-health, zero-drop recovery and pulse-phase inputs into the
+   * { tone, label } shown by #tdHeaderHealthPill. Rules:
+   *  - both sides healthy (recovery unknown/loading counts as healthy)
+   *    -> "Healthy", suffixed with an active pulse phase when there is one;
+   *  - exactly one side alerting -> that side's severity and label;
+   *  - both alerting -> worst tone (danger > warn), concise dual label.
+   * "Healthy" is never stacked with a recovery alert label. */
+  function computeUnifiedHealthPill(packState, recoveryState, pulseState) {
+    const pack = packState && typeof packState === "object" ? packState : {};
+    const rec = recoveryState && typeof recoveryState === "object" ? recoveryState : {};
+    const pulse = pulseState && typeof pulseState === "object" ? pulseState : {};
+    const packRaw = String(pack.status || pack.tone || "healthy").toLowerCase();
+    const packTone = packRaw === "critical" ? "danger"
+      : (packRaw === "degraded" || packRaw === "attention" || packRaw === "warn") ? "warn"
+      : "healthy";
+    const packFallback = { critical: "Critical", degraded: "Degraded", attention: "Attention", warn: "Degraded" };
+    const packLabel = String(pack.label || "").trim() || packFallback[packRaw] || "Pack health";
+    const packAlert = packTone !== "healthy";
+
+    let recTone;
+    let recLabel = "";
+    if (rec.tone) {
+      recTone = String(rec.tone).toLowerCase();
+      recLabel = String(rec.label || "").trim();
+    } else {
+      const parsed = formatRecoveryPill(rec.text, { severity: rec.severity });
+      recTone = parsed.tone;
+      recLabel = parsed.label;
+    }
+    const recAlert = recTone === "warn" || recTone === "danger";
+
+    const phase = String(pulse.phase || "").toLowerCase();
+    const pulseSuffix = phase === "wind_down" ? " · Pulse wind-down"
+      : (phase === "lock_drain" || phase === "lock") ? " · Pulse lock"
+      : "";
+
+    let tone = "healthy";
+    let label = "Healthy" + pulseSuffix;
+    if (packAlert && recAlert) {
+      tone = (packTone === "danger" || recTone === "danger") ? "danger" : "warn";
+      label = packLabel + " · Recovery alert";
+    } else if (packAlert) {
+      tone = packTone;
+      label = packLabel;
+    } else if (recAlert) {
+      tone = recTone;
+      label = recLabel || "Recovery alert";
+    }
+    return { tone: tone, label: label };
+  }
+
   function formatOverBudgetLabel(pctText) {
     const raw = String(pctText == null ? "" : pctText).trim();
     const m = raw.match(OVER_PCT_RE);
@@ -942,6 +994,78 @@
     _guard.setTextIfNeeded(pill, spec.label);
   }
 
+  /* --- 2j. Unified Header Health Pill (wp-06a.96) ------------------------- */
+
+  function readUnifiedPillInputs() {
+    const badge = document.getElementById("cockpitHealthBadge");
+    const zd = document.getElementById("cockpitZeroDropPill");
+    const pulse = document.getElementById("pulsePillBtn");
+    const badgeCls = badge ? String(badge.className || "") : "";
+    const status = /critical/i.test(badgeCls) ? "critical"
+      : /degraded/i.test(badgeCls) ? "degraded"
+      : /attention/i.test(badgeCls) ? "attention"
+      : "healthy";
+    const pulseCls = pulse ? String(pulse.className || "") : "";
+    const phase = /phase-wind_down/.test(pulseCls) ? "wind_down"
+      : /phase-lock_drain/.test(pulseCls) ? "lock_drain"
+      : "sprint";
+    const zdCls = zd ? String(zd.className || "") : "";
+    return {
+      pack: {
+        status: status,
+        label: badge ? String(badge.textContent || "").trim() : "",
+      },
+      recovery: {
+        text: zd ? String(zd.textContent || "").trim() : "",
+        severity: /state-danger/.test(zdCls) ? "danger"
+          : /state-warn/.test(zdCls) ? "warn"
+          : /state-ok/.test(zdCls) ? "ok"
+          : "unknown",
+      },
+      pulse: { phase: phase },
+    };
+  }
+
+  function syncUnifiedHealthPill() {
+    const pill = document.getElementById("tdHeaderHealthPill");
+    if (!pill) return;
+    const strip = document.getElementById("cockpitHealthStrip");
+    const mainEl = (typeof document.querySelector === "function") ? document.querySelector("main.main") : null;
+    // A chat-chrome hide collapses the expanded tray (class + aria stay in sync).
+    if (strip && mainEl && mainEl.classList.contains("chat-chrome-hidden") && strip.classList.contains("is-health-expanded")) {
+      strip.classList.remove("is-health-expanded");
+      pill.setAttribute("aria-expanded", "false");
+    }
+    const inputs = readUnifiedPillInputs();
+    const spec = computeUnifiedHealthPill(inputs.pack, inputs.recovery, inputs.pulse);
+    _guard.setAttrIfNeeded(pill, "data-tone", spec.tone);
+    _guard.setTextIfNeeded(document.getElementById("tdHeaderHealthLabel"), spec.label);
+  }
+
+  function setupUnifiedPillToggle() {
+    const pill = document.getElementById("tdHeaderHealthPill");
+    if (!pill || pill.getAttribute("data-w2-unified-wired") === "1") return;
+    pill.setAttribute("data-w2-unified-wired", "1");
+    pill.addEventListener("click", function () {
+      const strip = document.getElementById("cockpitHealthStrip");
+      if (!strip) return;
+      const expanded = strip.classList.toggle("is-health-expanded");
+      pill.setAttribute("aria-expanded", expanded ? "true" : "false");
+      if (expanded) {
+        const badge = document.getElementById("cockpitHealthBadge");
+        if (badge && typeof badge.focus === "function") badge.focus();
+      }
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      const strip = document.getElementById("cockpitHealthStrip");
+      if (!strip || !strip.classList.contains("is-health-expanded")) return;
+      strip.classList.remove("is-health-expanded");
+      pill.setAttribute("aria-expanded", "false");
+      pill.focus();
+    });
+  }
+
   function setupUnifiedSearchScope() {
     const searchInput = document.getElementById("searchInput");
     const recallBtn = document.getElementById("openRecallBtn");
@@ -1251,6 +1375,7 @@
       syncActiveH1(activeView);
       syncAlertsStrip();
       syncRecoveryPill();
+      syncUnifiedHealthPill();
       applyJargonDisclosures();
       syncEmptyStatePickers();
       syncChangesTabState();
@@ -1309,6 +1434,21 @@
       });
     }
 
+    // wp-06a.96: live inputs of the unified header pill, plus the chat-chrome
+    // class on <main> so a chrome hide collapses the expanded health tray.
+    const healthBadge = document.getElementById("cockpitHealthBadge");
+    if (healthBadge) {
+      obs.observe(healthBadge, { childList: true, characterData: true, attributes: true, attributeFilter: ["class"] });
+    }
+    const pulsePill = document.getElementById("pulsePillBtn");
+    if (pulsePill) {
+      obs.observe(pulsePill, { attributes: true, attributeFilter: ["class"] });
+    }
+    const mainPaneEl = (typeof document.querySelector === "function") ? document.querySelector("main.main") : null;
+    if (mainPaneEl) {
+      obs.observe(mainPaneEl, { attributes: true, attributeFilter: ["class"] });
+    }
+
     // 4. Lanes bar, legacy tasks banner, Comms Tree state, Changes badge/body
     const lanesBar = document.getElementById("beadsLanesBar");
     if (lanesBar) obs.observe(lanesBar, { childList: true });
@@ -1337,6 +1477,7 @@
     setupUnifiedSearchScope();
     setupProjectScopingSync();
     setupHashHistoryRouting();
+    setupUnifiedPillToggle();
     if (typeof window !== "undefined" && window.location && window.location.hash) {
       applyRouteFromHash();
       _lastKnownView = detectActiveView();
@@ -1363,6 +1504,7 @@
     sanitizeHashOnViewChange: sanitizeHashOnViewChange,
     computeActiveH1View: computeActiveH1View,
     formatRecoveryPill: formatRecoveryPill,
+    computeUnifiedHealthPill: computeUnifiedHealthPill,
     formatOverBudgetLabel: formatOverBudgetLabel,
     translateJargon: translateJargon,
     resolveSyncedProjectId: resolveSyncedProjectId,
