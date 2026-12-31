@@ -30,6 +30,14 @@ All prompt derivation, provider guarding, caching and rate limiting live in
   carries a different ``alpha_handle`` is refused). Demo mode -> 403.
 * ``POST /api/alphas/avatars/regenerate-all`` is Human-only (demo mode -> 403)
   and triggers one gentle rate-limited backfill sweep (``max_batch=2``).
+* Every regenerate endpoint also answers an **async** request (wp-4y0.76):
+  ``POST .../regenerate-async``, ``POST .../regenerate-all-async``, or the
+  original path with ``?async=1`` / a ``{"async": true}`` body. The work is
+  enqueued on the Core job runner (``avatar_jobs.py``, wp-4y0.75) on the serial
+  ``media`` lane and the call answers ``202`` immediately with
+  ``{ok, accepted, job_id, job, stream_url}``; progress lands on
+  ``GET /api/jobs/<job_id>/stream``. The default (no flag) stays the
+  synchronous render, byte-for-byte as before.
 
 The forbidden-provider guard surfaces as ``400 openrouter_image_gen_forbidden``:
 ``avatar_pipeline`` raises it whenever a generator reached for anything other
@@ -39,10 +47,14 @@ than Antigravity Nano Banana, and the message is passed through verbatim.
 from __future__ import annotations
 
 import base64
+import json
+import math
 import re
 import urllib.parse
 
+import avatar_jobs as _aj
 import avatar_pipeline as _ap
+import job_runner as _job_runner
 
 __all__ = [
     "handle_delete_avatar",
@@ -58,9 +70,15 @@ _AVATAR_CACHE_CONTROL = "public, max-age=3600"
 
 _CONFIG_SEGMENT = "avatar-config"
 _REGENERATE_ALL_SEGMENT = "regenerate-all"
+_REGENERATE_ASYNC_SEGMENT = "regenerate-async"
+_REGENERATE_ALL_ASYNC_SEGMENT = "regenerate-all-async"
 _DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
 _MAX_UPLOAD_JSON_BYTES = 8_000_000
 _MAX_CONFIG_PATCH_BYTES = 700_000
+#: Roster records are embedded in a backfill job payload only while the
+#: serialized JSON stays comfortably under the runner's 256 KiB cap; a bigger
+#: roster is passed as bare handles and the handler resolves records itself.
+_JOB_ALPHAS_BUDGET_BYTES = 150_000
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +95,28 @@ def _q1(query, key: str, default: str = "") -> str:
 def _flag(query, key: str) -> bool:
     """True when query *key* is one of the usual truthy spellings."""
     return _q1(query, key).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _body_async(payload) -> bool:
+    """True when a JSON body opted into async execution (``"async": true``).
+
+    Mirrors :func:`_flag`'s truthy spellings, so ``?async=1`` and
+    ``{"async": "1"}`` behave the same. Non-finite floats (``NaN`` / ``inf``,
+    which Python's JSON decoder accepts) never count as an opt-in: they are
+    truthy in Python but carry no meaning as a flag (wp-4y0.76 review).
+    """
+    if not isinstance(payload, dict):
+        return False
+    raw = payload.get("async")
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int):
+        return bool(raw)
+    if isinstance(raw, float):
+        return math.isfinite(raw) and bool(raw)
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return False
 
 
 def _seg(parts, index: int) -> str:
@@ -124,6 +164,26 @@ def _is_regenerate_all_shape(parts) -> bool:
         and [str(p) for p in parts[:2]] == ["api", "alphas"]
         and str(parts[2]) == "avatars"
         and str(parts[3]) == _REGENERATE_ALL_SEGMENT
+    )
+
+
+def _is_regenerate_async_shape(parts) -> bool:
+    """True for exactly ``api/alphas/<handle>/avatar/regenerate-async`` (len 5)."""
+    return (
+        len(parts) == 5
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and str(parts[3]) == "avatar"
+        and str(parts[4]) == _REGENERATE_ASYNC_SEGMENT
+    )
+
+
+def _is_regenerate_all_async_shape(parts) -> bool:
+    """True for exactly ``api/alphas/avatars/regenerate-all-async`` (len 4)."""
+    return (
+        len(parts) == 4
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and str(parts[2]) == "avatars"
+        and str(parts[3]) == _REGENERATE_ALL_ASYNC_SEGMENT
     )
 
 
@@ -643,7 +703,7 @@ def _handle_human_upload(handler, srv) -> None:
     handler._json(200, {"ok": True, **outcome})
 
 
-def _handle_human_regenerate(handler, srv) -> None:
+def _handle_human_regenerate(handler, srv, *, force_async: bool = False) -> None:
     if _demo_mode(srv):
         handler._drain_unread_body()
         handler._json(403, {"ok": False, "error": "Avatar generation is disabled in demo mode"})
@@ -663,6 +723,9 @@ def _handle_human_regenerate(handler, srv) -> None:
         handler._json(400, style_err)
         return
     prompt = str(payload.get("prompt") or "")
+    if force_async or _body_async(payload):
+        _enqueue_human_avatar_job(handler, payload, style_words)
+        return
     try:
         outcome = _ap.generate_human_avatar(prompt, style_words=style_words)
     except _ap.AvatarProviderForbiddenError as exc:
@@ -694,6 +757,112 @@ def _handle_human_reset(handler, srv) -> None:
     handler._json(200, {"ok": True, **outcome})
 
 
+# ---------------------------------------------------------------------------
+# Async job enqueue helpers (wp-4y0.76)
+# ---------------------------------------------------------------------------
+
+
+def _send_job_accepted(handler, job) -> None:
+    """``202`` for an enqueued portrait job, with the SSE stream URL."""
+    job_id = str((job or {}).get("id") or "")
+    handler._json(202, {
+        "ok": True,
+        "accepted": True,
+        "job_id": job_id,
+        "job": job,
+        "stream_url": "/api/jobs/%s/stream" % job_id,
+    })
+
+
+def _send_job_enqueue_error(handler, exc: BaseException) -> None:
+    """Map a job-enqueue failure onto HTTP: runner errors carry their own
+    status and stable code; anything unexpected is a 500."""
+    if isinstance(exc, _job_runner.JobError):
+        handler._json(exc.status, {"ok": False, **exc.to_body()})
+        return
+    handler._json(500, {
+        "ok": False,
+        "error": str(exc) or "job enqueue failed",
+        "code": "job_enqueue_failed",
+    })
+
+
+def _job_payload_alphas(alphas_recs: list) -> list | None:
+    """Roster records to embed in a backfill job payload, or ``None`` when the
+    roster is too big for the runner's payload cap (the handler then resolves
+    records itself via ``council.find_alpha``)."""
+    if not alphas_recs:
+        return None
+    try:
+        blob = json.dumps(alphas_recs, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    return alphas_recs if len(blob.encode("utf-8")) <= _JOB_ALPHAS_BUDGET_BYTES else None
+
+
+def _enqueue_human_avatar_job(handler, payload, style_words) -> None:
+    """Enqueue the Human-owner portrait render (async human regenerate)."""
+    job_payload: dict = {"human": True, "prompt": str(payload.get("prompt") or "")}
+    if style_words is not None:
+        job_payload["style_words"] = style_words
+    try:
+        job = _aj.enqueue_pfp_generate(_ap.HUMAN_AVATAR_HANDLE, payload=job_payload)
+    except Exception as exc:
+        _send_job_enqueue_error(handler, exc)
+        return
+    _send_job_accepted(handler, job)
+
+
+def _enqueue_generate_job(handler, srv, handle: str, style_words, custom_prompt) -> None:
+    """Enqueue one Alpha's portrait render (async per-handle regenerate)."""
+    job_payload: dict = {"alpha_rec": _find_alpha(srv, handle)}
+    if style_words is not None:
+        job_payload["style_words"] = style_words
+    if custom_prompt is not None:
+        job_payload["custom_prompt"] = custom_prompt
+    try:
+        job = _aj.enqueue_pfp_generate(handle, payload=job_payload)
+    except Exception as exc:
+        _send_job_enqueue_error(handler, exc)
+        return
+    _send_job_accepted(handler, job)
+
+
+def _enqueue_backfill_job(
+    handler,
+    srv,
+    *,
+    force: bool,
+    handles_filter,
+    skip_handles,
+    style_words,
+    only_stale_style: bool,
+) -> None:
+    """Enqueue a roster-wide portrait sweep (async regenerate-all)."""
+    alphas_recs = _resolve_alphas(srv)
+    if handles_filter is None:
+        handles = [
+            str(rec.get("handle") or "").strip().lstrip("@").lower()
+            for rec in alphas_recs
+            if isinstance(rec, dict) and str(rec.get("handle") or "").strip()
+        ]
+    else:
+        handles = [str(h).strip() for h in handles_filter if str(h or "").strip()]
+    try:
+        job = _aj.enqueue_pfp_backfill(
+            handles,
+            force=force,
+            alphas=_job_payload_alphas(alphas_recs),
+            style_words=style_words,
+            only_stale_style=only_stale_style,
+            skip_handles=skip_handles,
+        )
+    except Exception as exc:
+        _send_job_enqueue_error(handler, exc)
+        return
+    _send_job_accepted(handler, job)
+
+
 def handle_delete_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
     """Handle ``DELETE /api/alphas/human/avatar`` (Human-only)."""
     if not _is_human_avatar_shape(parts):
@@ -709,28 +878,46 @@ def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> b
     meaningful with an empty body), so this handler reads the JSON itself.
     ``do_POST`` has already run ``_enforce_mutation_auth``, which requires an
     authenticated Human or agent caller before any branch runs.
+
+    Async variants (wp-4y0.76): the ``regenerate-async`` / ``regenerate-all-async``
+    paths, ``?async=1``, or ``{"async": true}`` in the body enqueue the render on
+    the Core job runner (``avatar_jobs.py``) and answer ``202``; every other
+    request keeps the synchronous path byte-for-byte.
     """
     if _is_human_action_shape(parts, "upload"):
         _handle_human_upload(handler, srv)
         return True
-    if _is_human_action_shape(parts, "regenerate"):
-        _handle_human_regenerate(handler, srv)
+    if _is_human_action_shape(parts, "regenerate") or _is_human_action_shape(parts, "regenerate-async"):
+        # ``?async=1`` opts the Human regenerate into the job runner too, as
+        # documented for every other regenerate endpoint (wp-4y0.76 review).
+        _handle_human_regenerate(
+            handler,
+            srv,
+            force_async=(
+                _is_human_action_shape(parts, "regenerate-async") or _flag(query, "async")
+            ),
+        )
         return True
     if _is_human_action_shape(parts, "reset"):
         _handle_human_reset(handler, srv)
         return True
 
     is_one = _is_regenerate_shape(parts)
+    is_one_async = _is_regenerate_async_shape(parts)
     is_all = _is_regenerate_all_shape(parts)
-    if not is_one and not is_all:
+    is_all_async = _is_regenerate_all_async_shape(parts)
+    if not (is_one or is_one_async or is_all or is_all_async):
         return False
+    # Async is strictly opt-in: a dedicated ``-async`` path, ``?async=1``, or
+    # ``{"async": true}`` in the body. The default stays the synchronous render.
+    wants_async = is_one_async or is_all_async or _flag(query, "async")
 
     if _demo_mode(srv):
         handler._drain_unread_body()
         handler._json(403, {"ok": False, "error": "Avatar generation is disabled in demo mode"})
         return True
 
-    if is_all:
+    if is_all or is_all_async:
         caller = handler._require_human_caller(
             agent_code="human_approval_required",
             agent_msg="Regenerating every Alpha avatar is restricted to Human/CEO",
@@ -751,11 +938,24 @@ def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> b
         handles_filter = raw_handles if isinstance(raw_handles, list) else None
         raw_skip = payload.get("skip_handles")
         skip_handles = raw_skip if isinstance(raw_skip, list) else None
+        force = bool(payload.get("force", False))
+        only_stale = bool(payload.get("only_stale_style", False))
+        if wants_async or _body_async(payload):
+            _enqueue_backfill_job(
+                handler,
+                srv,
+                force=force,
+                handles_filter=handles_filter,
+                skip_handles=skip_handles,
+                style_words=style_words,
+                only_stale_style=only_stale,
+            )
+            return True
         outcome = _ap.run_rate_limited_backfill(
             _resolve_alphas(srv),
             max_batch=max_batch,
-            force=bool(payload.get("force", False)),
-            only_stale_style=bool(payload.get("only_stale_style", False)),
+            force=force,
+            only_stale_style=only_stale,
             handles=handles_filter,
             skip_handles=skip_handles,
             style_words=style_words,
@@ -798,6 +998,9 @@ def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> b
     custom_prompt = None
     if isinstance(payload, dict) and "prompt" in payload:
         custom_prompt = str(payload.get("prompt") or "")
+    if wants_async or _body_async(payload):
+        _enqueue_generate_job(handler, srv, handle, style_words, custom_prompt)
+        return True
     try:
         outcome = _ap.generate_alpha_avatar(
             _find_alpha(srv, handle),

@@ -158,14 +158,25 @@ DEFAULT_JANITOR_CONFIG: dict[str, Any] = {
     "phase_budget_s": 10.0,
     "prune_merged_worktrees": False,
     "prune_non_user_projects": True,
+    # Alpha self-PFP avatar cache hygiene (wp-4y0.76): prune orphaned handle
+    # files and crash-leftover temp renders from the avatars directory.
+    "prune_orphan_avatars": True,
+    "min_avatar_tmp_age_hours": 1.0,
 }
 
-_BOOL_KEYS = ("enabled", "dry_run_default", "prune_merged_worktrees", "prune_non_user_projects")
+_BOOL_KEYS = (
+    "enabled",
+    "dry_run_default",
+    "prune_merged_worktrees",
+    "prune_non_user_projects",
+    "prune_orphan_avatars",
+)
 _FLOAT_HOUR_KEYS = (
     "min_idle_hours",
     "min_surface_age_hours",
     "min_artifact_age_hours",
     "min_worktree_age_hours",
+    "min_avatar_tmp_age_hours",
 )
 _MAX_HOURS = 8760.0
 _MAX_BEAD_DAYS = 3650.0
@@ -770,6 +781,39 @@ def _extract_projects(state: Any) -> list[tuple[str, dict]]:
     return out
 
 
+def _project_seat_handles(prec: dict) -> set[str]:
+    """Every Alpha handle bound to one project record (wp-4y0.76 review).
+
+    Covers the top-level lead/alpha seats plus every Pack's lead/alpha/default
+    handle and its Domain-Alpha seats, so a pack or domain Alpha is never
+    classified as an orphan just because it holds no top-level seat.
+    """
+    found: set[str] = set()
+
+    def _add(value: Any) -> None:
+        text = str(value or "").strip().lower()
+        if text:
+            found.add(text)
+
+    def _add_seats(seats: Any) -> None:
+        for seat in seats if isinstance(seats, (list, tuple)) else ():
+            if isinstance(seat, dict):
+                _add(seat.get("handle"))
+
+    _add(prec.get("lead_alpha_handle"))
+    _add(prec.get("alpha_handle"))
+    _add_seats(prec.get("domain_alphas"))
+    packs = prec.get("packs")
+    for pack in packs if isinstance(packs, (list, tuple)) else ():
+        if not isinstance(pack, dict):
+            continue
+        _add(pack.get("lead_alpha_handle"))
+        _add(pack.get("alpha_handle"))
+        _add(pack.get("default_alpha"))
+        _add_seats(pack.get("domain_alphas"))
+    return found
+
+
 def _iter_surface_records(data: Any, _depth: int = 0) -> Iterator[tuple[str, dict]]:
     """Yield ``(record_id, record)`` for council/task records in a JSON surface."""
     if _depth > 3:
@@ -978,6 +1022,31 @@ class _Tick:
             "truncated": False,
             "truncated_reason": None,
             "errors": [],
+        }
+        # Alpha avatar cache sweep (wp-4y0.76). ``orphan_avatars_found`` /
+        # ``orphan_avatars_deleted`` / ``stale_avatar_temps_deleted`` / ``items``
+        # are the bead contract; the remaining counters break the totals down by
+        # category (orphan handle files, dangling sidecars, stale temps).
+        self.orphan_avatars_report: dict[str, Any] = {
+            "enabled": True,
+            "dry_run": dry_run,
+            "scanned": 0,
+            "roster_resolved": False,
+            "active_handles": [],
+            "orphan_avatars_found": 0,
+            "orphan_avatars_deleted": 0,
+            "orphan_avatars_would_delete": 0,
+            "dangling_meta_found": 0,
+            "dangling_meta_deleted": 0,
+            "dangling_meta_would_delete": 0,
+            "stale_avatar_temps_found": 0,
+            "stale_avatar_temps_deleted": 0,
+            "stale_avatar_temps_would_delete": 0,
+            "skipped_symlinks": 0,
+            "errors": [],
+            "truncated": False,
+            "truncated_reason": None,
+            "items": [],
         }
 
 
@@ -1741,6 +1810,7 @@ class JanitorService:
                 ("initiatives", self._phase_initiatives),
                 ("agy_orphan_reaper", self._phase_agy_orphan_reaper),
                 ("leaked_projects", self._phase_leaked_projects),
+                ("orphan_avatars", self._phase_orphan_avatars),
             ):
                 try:
                     phase(tick)
@@ -1762,13 +1832,18 @@ class JanitorService:
             }
             agy_reaper_report: dict[str, Any] = dict(tick.agy_orphan_reaper_report)
             leaked_report: dict[str, Any] = dict(tick.leaked_projects_report)
+            orphan_report: dict[str, Any] = dict(tick.orphan_avatars_report)
             phases_payload: dict[str, Any] = {
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
                 "leaked_projects": leaked_report,
+                "orphan_avatars": orphan_report,
             }
             any_truncated = bool(
-                tick.budget.truncated or wt_scan["truncated"] or leaked_report.get("truncated")
+                tick.budget.truncated
+                or wt_scan["truncated"]
+                or leaked_report.get("truncated")
+                or orphan_report.get("truncated")
             )
             summary: dict[str, Any] = {
                 "actions": len(tick.actions),
@@ -1790,6 +1865,12 @@ class JanitorService:
                 "leaked_projects_checked": int(leaked_report.get("checked", 0)),
                 "leaked_projects_pruned": int(leaked_report.get("pruned", 0)),
                 "leaked_projects_would_prune": int(leaked_report.get("would_prune", 0)),
+                "orphan_avatars": orphan_report,
+                "orphan_avatars_found": int(orphan_report.get("orphan_avatars_found", 0)),
+                "orphan_avatars_deleted": int(orphan_report.get("orphan_avatars_deleted", 0)),
+                "stale_avatar_temps_deleted": int(
+                    orphan_report.get("stale_avatar_temps_deleted", 0)
+                ),
                 "budget_used": tick.budget.used,
                 "truncated": any_truncated,
                 "dry_run": effective_dry_run,
@@ -1823,6 +1904,7 @@ class JanitorService:
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
                 "leaked_projects": leaked_report,
+                "orphan_avatars": orphan_report,
                 "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "action_count": len(tick.actions),
@@ -1842,6 +1924,7 @@ class JanitorService:
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
                 "leaked_projects": leaked_report,
+                "orphan_avatars": orphan_report,
                 "truncated": any_truncated,
                 "actions": tick.actions,
                 "skipped": tick.skipped,
@@ -3233,9 +3316,360 @@ class JanitorService:
                 }
             )
 
+    # -- phase 9: orphan avatars (wp-4y0.76) -----------------------------------------
+
+    def _active_avatar_handles(self, ap_mod: Any) -> set[str] | None:
+        """Handles whose avatars must never be pruned, or ``None`` when the
+        roster cannot be resolved (the phase then skips ALL handle-based rules).
+
+        Active = the Human owner handle + every council roster Alpha + every
+        project lead/pack/domain seat found in the projects state (best effort:
+        the adapter may be absent).
+
+        The roster is read STRICTLY READ-ONLY from ``council.ALPHAS_PATH``:
+        ``council.list_alphas()`` must never be called here because it seeds and
+        rewrites ``wolfeden-alphas.json`` when the file is missing — a janitor
+        tick must never create or overwrite live roster state (wp-4y0.76
+        review). A missing, empty, symlinked or unparseable roster file, or a
+        roster yielding zero valid handles, yields ``None`` so a transient read
+        error (or a roster that collapsed to just the Human handle) can never
+        wipe valid Alpha avatars.
+        """
+        handles: set[str] = {str(ap_mod.HUMAN_AVATAR_HANDLE).strip().lower()}
+        try:
+            import council as council_mod  # noqa: PLC0415 - lazy, mirrors avatar_routes
+        except ImportError:
+            return None
+        try:
+            alphas_path = pathlib.Path(str(council_mod.ALPHAS_PATH))
+        except Exception:
+            return None
+        try:
+            if not alphas_path.is_file() or alphas_path.is_symlink():
+                # Missing (never seed it!) or a link this sweep must not follow.
+                return None
+            raw = alphas_path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if not raw.strip():
+            return None  # empty file: fail safe, do not create the roster
+        try:
+            roster = json.loads(raw)
+        except ValueError:
+            return None  # malformed JSON: fail safe, leave the file untouched
+        if not isinstance(roster, list):
+            return None
+        extracted = 0
+        for rec in roster:
+            if isinstance(rec, dict):
+                handle = str(rec.get("handle") or "").strip().lower()
+                if handle:
+                    handles.add(handle)
+                    extracted += 1
+        if extracted == 0:
+            # Zero usable handles must not collapse the set to {"human"} and
+            # wipe every Alpha avatar (wp-4y0.76 review).
+            return None
+        # Project lead/pack/domain seats are best effort: no adapter -> no extras.
+        try:
+            state = self._safe_call(self._adapter("load_projects_state"), {})
+            for _pid, prec in _extract_projects(state):
+                handles.update(_project_seat_handles(prec))
+        except Exception:
+            pass
+        return handles
+
+    def _phase_orphan_avatars(self, tick: _Tick) -> None:
+        """Prune orphaned Alpha portraits and stale render temp files from the
+        avatars cache directory (wp-4y0.76).
+
+        The directory (``avatar_pipeline.get_avatars_dir()``, honouring
+        ``WOLFEPACK_AVATARS_DIR``) holds ``<handle>.webp`` + ``<handle>.meta.json``
+        pairs plus pipeline temp files (``.avatar-*.webp.tmp``,
+        ``.avatar-meta-*.json``). Three categories are cleaned:
+
+        1. **stale temps** — crash leftovers older than
+           ``min_avatar_tmp_age_hours`` (roster-independent, age-gated);
+        2. **orphaned handle files** — ``<handle>.webp`` / ``<handle>.meta.json``
+           whose handle belongs to no active Alpha (Human + council roster +
+           project lead/alpha seats);
+        3. **dangling sidecars** — an *active* handle's ``.meta.json`` with no
+           matching ``.webp`` (``delete_avatar`` unlinks the portrait first, so a
+           crash in between leaves the sidecar behind; the portrait is already
+           gone, so the sidecar is garbage).
+
+        Fail-safe rules — the pass never deletes on doubt:
+
+        1. When the roster cannot be resolved (council import failure, a
+           missing/empty/symlinked/unparseable ``wolfeden-alphas.json``, a
+           roster with zero valid handles, or a read exception) the
+           handle-based rules are skipped entirely: a valid avatar must never
+           be wiped because a read failed. The roster file is read strictly
+           read-only — this phase never creates or overwrites it. Stale temps
+           are still pruned (they are age-gated and roster-independent).
+        2. Active handles are never touched — neither their ``.webp`` nor their
+           paired sidecar. Files whose stem is not a valid handle slug are left
+           untouched as well.
+        3. Symlinks are counted and skipped, never followed or deleted: a
+           symlinked avatars directory refuses the whole pass, a symlinked
+           entry never has its paired sidecar classified as dangling, and
+           every file is re-checked for symlink status immediately before
+           unlink.
+        4. Every candidate is re-verified to live inside the avatars directory
+           immediately before unlink.
+        5. ``dry_run`` records planned deletions (``*_would_delete`` counters and
+           ``items``) and unlinks nothing.
+
+        ``orphan_avatars_found`` / ``orphan_avatars_deleted`` count category-2
+        files, ``dangling_meta_*`` category 3, ``stale_avatar_temps_*`` category
+        1. Deletion respects ``max_items_per_tick`` (``TickBudget.try_consume``
+        per item, in dry run too, mirroring the leaked-projects phase) and
+        ``phase_budget_s`` wall-clock truncation.
+        """
+        report = tick.orphan_avatars_report
+        cfg = tick.cfg
+        enabled = bool(
+            cfg.get("prune_orphan_avatars", DEFAULT_JANITOR_CONFIG["prune_orphan_avatars"])
+        )
+        report["enabled"] = enabled
+        if not enabled:
+            return
+        try:
+            import avatar_pipeline as ap_mod  # noqa: PLC0415 - lazy, keeps janitor import-light
+        except ImportError:
+            report["errors"].append("avatar_pipeline_unavailable")
+            return
+        try:
+            avatars_dir = ap_mod.get_avatars_dir()
+        except OSError as exc:
+            report["errors"].append(f"{type(exc).__name__}: {exc}")
+            return
+        # Refuse a symlinked avatars directory outright (mirrors
+        # avatar_pipeline._ensure_safe_avatar_target): the sweep must never
+        # follow a link out of the cache root and prune whatever it points at
+        # (wp-4y0.76 review).
+        try:
+            if avatars_dir.is_symlink():
+                report["errors"].append("avatars_dir_is_symlink: refusing to prune")
+                return
+        except OSError as exc:
+            report["errors"].append(f"avatars_dir_symlink_check: {type(exc).__name__}: {exc}")
+            return
+        try:
+            entries = sorted(avatars_dir.iterdir())
+        except FileNotFoundError:
+            return  # no avatars directory yet — nothing to clean
+        except OSError as exc:
+            report["errors"].append(f"{type(exc).__name__}: {exc}")
+            return
+
+        active = self._active_avatar_handles(ap_mod)
+        report["roster_resolved"] = active is not None
+        if active is not None:
+            report["active_handles"] = sorted(active)
+        min_age_s = float(
+            cfg.get(
+                "min_avatar_tmp_age_hours",
+                DEFAULT_JANITOR_CONFIG["min_avatar_tmp_age_hours"],
+            )
+        ) * 3600.0
+        budget_s = float(cfg.get("phase_budget_s", DEFAULT_JANITOR_CONFIG["phase_budget_s"]))
+        phase_start = time.monotonic()
+
+        # --- inventory -----------------------------------------------------------
+        # candidate rows: (path, kind, handle, reason, age_hours)
+        candidates: list[tuple[pathlib.Path, str, str | None, str, float]] = []
+        webp_by_handle: dict[str, pathlib.Path] = {}
+        meta_by_handle: dict[str, pathlib.Path] = {}
+        # Stems whose portrait or sidecar was skipped (symlink / unreadable):
+        # the paired sidecar must never be classified as dangling (wp-4y0.76
+        # review) — the "missing" portrait may simply be a link this sweep
+        # refused to touch, not a half-deleted leftover.
+        skipped_stems: set[str] = set()
+        for entry in entries:
+            name = entry.name
+            lowered_name = name.lower()
+            stem: str | None = None
+            if lowered_name.endswith(".webp"):
+                stem = name[: -len(".webp")]
+            elif lowered_name.endswith(".meta.json"):
+                stem = name[: -len(".meta.json")]
+            try:
+                if entry.is_symlink():
+                    report["skipped_symlinks"] += 1
+                    if stem:
+                        # Lowercased: a normalized handle is always the stem's
+                        # lowercased form, so the pairing stays exact.
+                        skipped_stems.add(stem.lower())
+                    continue
+                if not entry.is_file():
+                    continue
+                report["scanned"] += 1
+            except OSError:
+                if stem:
+                    skipped_stems.add(stem.lower())
+                continue
+            if name.lower() in PROTECTED_FILENAMES:
+                continue
+            if _is_avatar_tmp_name(name):
+                # Age-gated stale temp: roster-independent.
+                try:
+                    mtime = entry.stat().st_mtime
+                except OSError:
+                    continue
+                age_s = max(0.0, tick.now - mtime)
+                if age_s < min_age_s:
+                    continue
+                candidates.append((entry, "stale_temp", None, "stale_tmp_file", age_s / 3600.0))
+                continue
+            if stem is None:
+                continue  # not an avatar file shape — leave it untouched
+            try:
+                handle = ap_mod.normalize_handle(stem)
+            except Exception:
+                continue  # invalid handle slug — never classify, never delete
+            if lowered_name.endswith(".webp"):
+                webp_by_handle[handle] = entry
+            else:
+                meta_by_handle[handle] = entry
+
+        # --- handle-based rules (skipped entirely when the roster is unresolved) ---
+        if active is not None:
+            for handle, path in sorted(webp_by_handle.items()):
+                if handle in active:
+                    continue
+                candidates.append((path, "orphan_handle_file", handle, "orphan_handle_webp", 0.0))
+            for handle, path in sorted(meta_by_handle.items()):
+                if handle in active:
+                    if handle not in webp_by_handle and handle not in skipped_stems:
+                        # Active handle, sidecar without portrait: a half-deleted
+                        # leftover (category 3). The portrait is already gone.
+                        # A portrait skipped as a symlink/unreadable is NOT gone
+                        # — the sweep refused to touch it (wp-4y0.76 review), so
+                        # its sidecar must survive too.
+                        candidates.append(
+                            (path, "dangling_meta", handle, "dangling_meta_no_webp", 0.0)
+                        )
+                    continue
+                candidates.append((path, "orphan_handle_file", handle, "orphan_handle_meta", 0.0))
+
+        candidates.sort(key=lambda row: (_AVATAR_CLEANUP_KIND_ORDER.get(row[1], 9), row[0].name))
+
+        # --- act (or plan, in dry run) --------------------------------------------
+        for path, kind, handle, reason, age_hours in candidates:
+            if budget_s > 0 and (time.monotonic() - phase_start) >= budget_s:
+                report["truncated"] = True
+                report["truncated_reason"] = report["truncated_reason"] or "phase_budget_s"
+                tick.skipped.append(
+                    {
+                        "phase": "orphan_avatars",
+                        "target": path.name,
+                        "reason": "phase_budget_exceeded",
+                    }
+                )
+                break
+            if kind == "stale_temp":
+                report["stale_avatar_temps_found"] += 1
+            elif kind == "orphan_handle_file":
+                report["orphan_avatars_found"] += 1
+            else:
+                report["dangling_meta_found"] += 1
+            if not tick.budget.try_consume():
+                report["truncated"] = True
+                report["truncated_reason"] = report["truncated_reason"] or "max_items_per_tick"
+                tick.skipped.append(
+                    {
+                        "phase": "orphan_avatars",
+                        "target": path.name,
+                        "reason": "budget_exhausted",
+                    }
+                )
+                break
+            if not _is_within_root(path, avatars_dir):
+                report["errors"].append(f"{path.name}: containment_check_failed")
+                continue
+            item: dict[str, Any] = {
+                "phase": "orphan_avatars",
+                "name": path.name,
+                "kind": kind,
+                "handle": handle,
+                "reason": reason,
+                "age_hours": round(age_hours, 3),
+                "dry_run": tick.dry_run,
+            }
+            if tick.dry_run:
+                if kind == "stale_temp":
+                    report["stale_avatar_temps_would_delete"] += 1
+                elif kind == "orphan_handle_file":
+                    report["orphan_avatars_would_delete"] += 1
+                else:
+                    report["dangling_meta_would_delete"] += 1
+                tick.actions.append(
+                    {**item, "action": "would_delete_avatar_file", "target": str(path)}
+                )
+                if len(report["items"]) < MAX_INITIATIVE_AUDIT_SAMPLES:
+                    report["items"].append(dict(item))
+                continue
+            # Re-check immediately before unlink: the file may have been
+            # swapped for a symlink after the inventory scan (wp-4y0.76
+            # review). Never unlink through a link.
+            try:
+                if path.is_symlink():
+                    report["skipped_symlinks"] += 1
+                    tick.skipped.append(
+                        {
+                            "phase": "orphan_avatars",
+                            "target": path.name,
+                            "reason": "symlink_at_unlink",
+                        }
+                    )
+                    continue
+            except OSError as exc:
+                report["errors"].append(
+                    f"{path.name}: symlink_check_failed: {type(exc).__name__}: {exc}"
+                )
+                continue
+            try:
+                path.unlink()
+            except OSError as exc:
+                report["errors"].append(f"{path.name}: {type(exc).__name__}: {exc}")
+                continue
+            if kind == "stale_temp":
+                report["stale_avatar_temps_deleted"] += 1
+            elif kind == "orphan_handle_file":
+                report["orphan_avatars_deleted"] += 1
+            else:
+                report["dangling_meta_deleted"] += 1
+            tick.actions.append(
+                {**item, "action": "delete_avatar_file", "target": str(path)}
+            )
+            if len(report["items"]) < MAX_INITIATIVE_AUDIT_SAMPLES:
+                report["items"].append(dict(item))
+
 
 # Module-level helpers used by the initiatives & worktrees phases (defined
 # after the class so the class body stays readable; resolved at call time).
+
+# Deterministic audit ordering for the orphan-avatar sweep (wp-4y0.76): temps
+# first, then orphaned handle files, then dangling sidecars; ties by filename.
+_AVATAR_CLEANUP_KIND_ORDER = {"stale_temp": 0, "orphan_handle_file": 1, "dangling_meta": 2}
+
+
+def _is_avatar_tmp_name(name: str) -> bool:
+    """True when *name* is an avatar-pipeline temp or crash-leftover file.
+
+    The pipeline stages renders and sidecar writes through ``tempfile.mkstemp``
+    (``.avatar-*.webp.tmp`` / ``.avatar-meta-*.json``), and other tools may
+    leave ``*.tmp``, ``*.tmp.<n>`` or ``*.part`` beside them. A real avatar is
+    ``<handle>.webp`` / ``<handle>.meta.json`` and a handle slug can never
+    contain a dot, so these patterns cannot collide with a valid avatar file.
+    """
+    lowered = str(name or "").lower()
+    if lowered.startswith(".avatar-"):
+        return True
+    if lowered.endswith(".tmp") or lowered.endswith(".part"):
+        return True
+    return ".tmp." in lowered
 
 
 def _session_is_live_or_protected(sess: dict, safety) -> bool:
