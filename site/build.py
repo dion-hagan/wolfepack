@@ -4430,7 +4430,7 @@ def _read_repo_version() -> str:
             return raw
     except OSError:
         pass
-    return "1.5.0"
+    return "1.6.0"
 
 
 def _render_download_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:

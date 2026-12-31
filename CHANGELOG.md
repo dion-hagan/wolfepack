@@ -5,12 +5,20 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - Ready for v1.6.0 Cut
+## [Unreleased]
 
-> **Version-drift note (`wp-4y0.15`):** Git tags `v1.4.0` (`83fa66f`) and `v1.5.0` (`f99b22e`) already exist on `main`, and this draft covers the **89 commits on `main` through `393f87e`** (post-`v1.5.0`). Prior `[1.5.0]` and `[1.4.0]` sections below are preserved verbatim; CEO should confirm the final tag/version (`v1.6.0` recommended, or `v1.5.1`) before cutting a tag.
+## [1.6.0] - 2026-12-31
 
 ### Added
 
+- **Full WolfeDen Plugin System Expansion (19/19 Registered Contracts & 12 Reference Examples — `wp-3qi.8`–`wp-3qi.19`):**
+  - Declarative Theme Plugins (`wolfepack-dev` & `wolfepack-dev-light` dogfood plugin, dynamic Theme Picker with `Plugin` badge & smart dark/light pairing).
+  - Wave 1–3 Extension Surfaces: Custom Chat Cards, Declarative Schedules (`standby_degraded` quarantine), Alert/Notification Sinks (`notifier.v1`), Saved Task Views, Health Cockpit Widgets, Composer Actions & Slash Commands, Personas & Avatars, Compute & Model Node Adapters (with SSRF / `baseUrlPolicy` checks), Living Guide & Onboarding Extensions, Desktop Tray & Mobile Companion Cards, and `jobs.async@1.0.0` (`contributes.jobs` subprocess-RPC dispatcher with `standby_degraded` isolation).
+  - 12 CI-validated reference templates in `plugins/examples/community.wolfepack.*`, dedicated Plugins docs (`wolfepack.dev/docs` + `/guide#feature/plugins`), and the **3-Gate Core-vs-Plugin Decision Tree** (`skills/core-vs-plugin/SKILL.md` + repo-global Standing Rule #16).
+- **Core SQLite WAL Async Job Runner & Janitor PFP Cleanup (`wp-4y0.75`, `wp-4y0.76`):** Embedded stdlib SQLite WAL job runner (`packages/wolfeden/job_runner.py`, Zone C `jobs.db`) with per-lane concurrency locks (`gpu`/`media=1`), exponential backoff retries, startup crash recovery, cancellation, SSE progress (`/api/jobs`), async PFP generation/backfill (`avatar_jobs.py`), and dry-run-safe Janitor orphan avatar/temp sweep.
+- **Conversational First-Run Onboarding (`wp-gwn`, 4/4):** Wolfe Welcome Forge (pronoun->emoji mapping, 3–5 traits, 8 starter personas), Dependency Readiness API & pure-DOM Skip-Consequence Warning Modal, Den Lead Shift 1 guided prompt with `/skip-one` & `/skip` controls and Shift 2 rotation handoff, and non-blocking async Den Lead PFP generation with SSE live-swap and `#settings-pfp` success banner.
+- **Tier-3 Action Cards & Batched Multi-Card Submission (`wp-06a.94`, `wp-06a.95`):** Server-level hard-block (`403 tier3_autopick_forbidden`) preventing auto-pick on Tier-3 cards even with Auto Decision-Card Mode enabled, distinct Dark/Light `Tier-3 · Human Only` badge with zero countdown, and batched multi-action-card chat submission (instant 1-click for single cards; local staging + `Submit all decisions (X/N)` bar sending one combined reply for 2+ cards).
+- **OSS ADLC Workflow Rails (`wp-4y0.74`) & Cross-Platform Packaging Prep (`wp-kzl.3`, `wp-kzl.5`):** Fork-safe `.github/workflows/ci.yml`, `agent-claim.yml`, `lease-reaper.yml`, issue/PR templates, `.wolfepack/coop.yaml`, macOS Universal & Linux AppImage/deb packaging matrix + pure-stdlib Apple Silicon unified-memory inference advisor, and Mobile Companion M4 privacy manifest (`PrivacyInfo.xcprivacy`), TestFlight/App Review playbook, and self-service device unlink/revoke-all.
 - **Guided First-Run Onboarding (`wp-06a.35` Phase 2B):** Zero-dependency 4-step onboarding wizard (`Welcome` -> `Project` -> `First Task` -> `Ready`) rendered strictly with safe DOM APIs (`textContent` / `createElement`), paired with starter prompts and a dismissible **Resume Setup** pill when skipped (`packages/wolfeden/js/onboarding-wizard.js`, `css/onboarding-wizard.css`).
 - **Send Now / Send Later Delivery Queue (`wp-06a.43`):** Composer delivery-mode toggle, inline queue editor, and queue edit API (`PATCH`) allowing messages to be sent immediately or edited and queued cleanly (`packages/wolfeden/js/composer-send-mode.js`, `queue_triage.py`, `queue_triage_routes.py`).
 - **Windows Desktop Thin Shell & Branded Tray (`wp-kzl.2` Slices 3–6):**
@@ -35,10 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cooperative Parent-Wake & Session-Scan Quiesce (`wp-4y0.73`):** Made parent-wake callbacks and session scans cooperate cleanly with Pulse quiesce windows (`packages/wolfeden/callback_wiring.py`, `server.py`).
 - **Live Channels Click Starvation (`wp-m2a.8`):** Shared a single `/api/events` `EventSource` bridge in channels so clicking between channels never starves browser connection slots.
 - **Beads Flash-Close Regression (`wp-06a.91`):** Preserved `#bead=<id>` hash routing in `ui-polish-wave2.js` so Bead Show views stay open on the Tasks page.
+- **Den Lead Sidebar Card Wave 3 Parity (`wp-06a.93`) & Retired Team Den Controls Fix (`wp-06a.92`):** Harmonized `#denLeadCard` formatting and hover-hidden `.session-row-2` details with Alpha cards (zero DOM loss) and hid retired unstyled `.td-*` buttons in Classic mode.
 - **Consistent Alpha PFPs (`wp-06a.82`), Scheduled `reply_thread` Routing (`wp-4y0.69`), and Desktop Packaging Exit (`wp-kzl.10`):** Fixed Alpha avatars across rotated chats/headers/sidebar, routed scheduled `reply_thread` calls by provider (`agy`/`codex`/`claude`) with Den SLA watchdog fixes, and added `publish` owner/repo + `--publish never` so `pack:win` and `dist:win` exit cleanly.
+- **Plugin Zone Containment & Charter Heading Fixes (`wp-4y0.74`, `wp-643`):** Enforced POSIX case-folding zone containment and deterministic JSON nesting depth caps in plugin loading, and corrected the `/charter` heading from Five to Six Draft Articles.
 
 ### Docs & Site
 
+- **Founder Mode Inline Copy Editor & Markdown Quick-Edit Drawer (`wp-643.39`–`wp-643.41`) + `/download` Page:** Extracted 258 editable copy keys into `site/content/*.json`, added a zero-public-overhead lazy overlay (`?edit=1` / `Ctrl+Shift+E`) with hardened inline HTML sanitizer, Bearer-gated GitHub PR publisher, loopback-only `--local-edit`, Markdown slide-over drawer for `/blog/*`, `/docs/*`, `/concepts/*`, refreshed desktop screenshots, and `/download` page.
 - **`wolfepack.dev` Refresh (`wp-643.28`–`wp-643.38`):** Added live hacker commit ticker with HMAC webhook & SSE in WolfePack Amber, de-pilled v2 editorial redesign, 10 polished Dark/Light UI screenshots, What/Why/How populist pass with `.term` tooltips and user stories, first-person `/founder` voice (Dion Hagan + Hugo, Harvard CS), hardware-inclusive Runs On strip, **Decentralized Federation / Populist Data Center** section, 4 new Foundations concepts (`agent-os-runtime`, `decentralized-federation`, `frontier-cloud-tokens`, `local-silicon-open-weight`), newest-first `/blog` + RSS sorting, and unlisted `/charter` WIP page.
 
 ## [1.5.0] - 2026-12-29
