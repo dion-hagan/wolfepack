@@ -393,14 +393,31 @@ html[data-theme-bg-opacity="rich"],
   color: var(--accent);
   font-weight: 700;
 }
+.wd-theme-plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--text);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
 
-/* Green Home Day / Rainy Night inline sub-toggle */
-.wd-green-sub {
+/* Green Home Day / Rainy Night and paired plugin inline sub-toggles */
+.wd-green-sub,
+.wd-plugin-pair-sub {
   display: inline-flex;
   gap: 4px;
   margin: 2px 0 4px 32px;
 }
-.wd-green-sub button {
+.wd-green-sub button,
+.wd-plugin-pair-sub button {
   font: inherit;
   font-size: 10.5px;
   padding: 3px 9px;
@@ -410,11 +427,19 @@ html[data-theme-bg-opacity="rich"],
   color: var(--muted);
   cursor: pointer;
 }
-.wd-green-sub button:hover { background: var(--hover); }
-.wd-green-sub button[aria-pressed="true"] {
+.wd-green-sub button:hover,
+.wd-plugin-pair-sub button:hover { background: var(--hover); }
+.wd-green-sub button[aria-pressed="true"],
+.wd-plugin-pair-sub button[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
   background: var(--hover);
+}
+.wd-plugin-pair-sub button[aria-pressed="true"] {
+  color: var(--text);
+}
+.wd-opacity-wrap .wd-plugin-pair-sub {
+  margin: 0;
 }
 
 /* Wallpaper veil segmented control (Off / Subtle / Rich) */
@@ -489,6 +514,12 @@ html[data-theme-bg-opacity="rich"],
   min-width: 0;
   line-height: 1.3;
 }
+.wd-theme-card-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .wd-theme-card-label small {
   display: block;
   color: var(--dim);
@@ -517,7 +548,8 @@ html[data-theme-bg-opacity="rich"],
   .wd-theme-row { min-height: 44px; }
   .wd-seg-btn { min-height: 44px; }
   .wd-theme-card { min-height: 48px; }
-  .wd-green-sub button {
+  .wd-green-sub button,
+  .wd-plugin-pair-sub button {
     min-height: 44px;
     padding: 8px 14px;
     font-size: 11.5px;

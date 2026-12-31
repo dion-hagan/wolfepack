@@ -143,6 +143,70 @@
    * inline Day / Rainy Night sub-toggle, so green-night gets no own row. */
   const THEME_ORDER = ["default", "green-day", "green-night", "pink-room", "hacker", "christmas", "kanagawa"];
   const POPOVER_ORDER = ["default", "green-day", "pink-room", "hacker", "christmas", "kanagawa"];
+  const BUILTIN_IDS = new Set(Object.keys(THEMES));
+  const PLUGIN_THEME_IDS = [];
+  const PLUGIN_STYLE_ID = "wolfeden-plugin-themes";
+  const PLUGIN_THEMES_ENDPOINT = "/api/plugins/themes";
+  const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+  const RESERVED_THEME_IDS = new Set(["default", "constructor", "prototype", "tostring", "valueof"]);
+  const ALLOWED_CSS_VARS = new Set([
+    "--bg", "--sidebar", "--surface", "--surface-2", "--elevated", "--hover",
+    "--border", "--border-strong", "--text", "--muted", "--dim",
+    "--accent", "--claude", "--accent-2", "--ok", "--warn", "--danger",
+    "--zone-rail", "--zone-controls", "--zone-list", "--zone-canvas",
+    "--radius-sm", "--radius-md", "--radius-lg", "--theme-card-radius",
+    "--theme-bg-image",
+  ]);
+  const LENGTH_CSS_VARS = new Set(["--radius-sm", "--radius-md", "--radius-lg", "--theme-card-radius"]);
+  const TOKEN_TO_CSS_VAR = {
+    bg: "--bg",
+    sidebar: "--sidebar",
+    surface: "--surface",
+    surface2: "--surface-2",
+    elevated: "--elevated",
+    hover: "--hover",
+    border: "--border",
+    borderStrong: "--border-strong",
+    text: "--text",
+    muted: "--muted",
+    dim: "--dim",
+    accent: "--accent",
+    claude: "--claude",
+    accent2: "--accent-2",
+    ok: "--ok",
+    warn: "--warn",
+    danger: "--danger",
+  };
+  const CSS_VAR_TO_TOKEN = {
+    "--bg": "bg",
+    "--sidebar": "sidebar",
+    "--surface": "surface",
+    "--surface-2": "surface2",
+    "--elevated": "elevated",
+    "--hover": "hover",
+    "--border": "border",
+    "--border-strong": "borderStrong",
+    "--text": "text",
+    "--muted": "muted",
+    "--dim": "dim",
+    "--accent": "accent",
+    "--claude": "claude",
+    "--accent-2": "accent2",
+    "--ok": "ok",
+    "--warn": "warn",
+    "--danger": "danger",
+  };
+  const FORBIDDEN_CSS_SUBSTR_RE = /url\s*\(|expression\s*\(|@import|javascript:|data:|vbscript:|behavior\s*:|[;{}<>\\]|\/\*|\*\/|\r|\n/i;
+  const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+  const HEX6_COLOR_RE = /^#[0-9a-f]{6}$/i;
+  const FUNC_COLOR_RE = /^(?:rgba?|hsla?)\(\s*[0-9.,%\s\/+-]+\)$/i;
+  const COLOR_MIX_RE = /^color-mix\(\s*in\s+(?:srgb|oklch|oklab)\s*,\s*(?:var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8}|(?:rgba?|hsla?)\([0-9.,%\s\/+-]+\))(?:\s+[0-9.]+%)?\s*,\s*(?:var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8}|(?:rgba?|hsla?)\([0-9.,%\s\/+-]+\))(?:\s+[0-9.]+%)?\s*\)$/i;
+  const VAR_REF_RE = /^var\(--[a-z0-9-]+\)$/i;
+  const LENGTH_RE = /^(?:0|[0-9]{1,3}(?:\.[0-9]{1,2})?(?:px|rem|em))$/i;
+  const GRADIENT_RE = /^(?:linear|radial)-gradient\(\s*[a-z0-9#(),.%\s\/+-]+\)$/i;
+  const SAFE_GRADIENT_WORDS = new Set(["deg", "rad", "turn", "grad", "to", "top", "bottom", "left", "right", "at", "circle", "ellipse", "rgb", "rgba", "hsl", "hsla"]);
+  const BASE_SETTINGS_KEYWORDS =
+    "color theme wallpaper background palette custom green home day rainy night pink room hacker terminal christmas kanagawa great wave opacity subtle rich off";
 
   const BG_OPACITY_MODES = [
     { id: "off", label: "Off", hint: "No wallpaper veil" },
@@ -298,14 +362,433 @@
     };
   }
 
+  /* --- plugin theme sanitizer, CSS generator & registry -------------------- */
+
+  function stripControlChars(raw, maxLen) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, maxLen || 160);
+  }
+
+  function hasForbiddenCss(val) {
+    return typeof val !== "string" || FORBIDDEN_CSS_SUBSTR_RE.test(val);
+  }
+
+  function hasBalancedParens(val) {
+    let depth = 0;
+    for (let i = 0; i < val.length; i++) {
+      const ch = val.charAt(i);
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth < 0) return false;
+      }
+    }
+    return depth === 0;
+  }
+
+  function isSafeColorValue(val) {
+    if (typeof val !== "string") return false;
+    const s = val.trim();
+    if (!s || s.length > 160 || hasForbiddenCss(s)) return false;
+    if (HEX_COLOR_RE.test(s)) return true;
+    if (s === "transparent" || s.toLowerCase() === "currentcolor") return true;
+    if (FUNC_COLOR_RE.test(s) && hasBalancedParens(s)) return true;
+    if (COLOR_MIX_RE.test(s) && hasBalancedParens(s)) return true;
+    if (VAR_REF_RE.test(s)) return true;
+    return false;
+  }
+
+  function isSafeCssVarValue(name, val) {
+    if (typeof val !== "string") return false;
+    const s = val.trim();
+    if (!s || s.length > 180 || hasForbiddenCss(s)) return false;
+    if (name === "--theme-bg-image") return s.toLowerCase() === "none";
+    if (LENGTH_CSS_VARS.has(name)) return LENGTH_RE.test(s);
+    return isSafeColorValue(s);
+  }
+
+  function isSafeSwatch(val) {
+    if (typeof val !== "string") return false;
+    const s = val.trim();
+    if (!s || s.length > 240 || hasForbiddenCss(s)) return false;
+    if (isSafeColorValue(s)) return true;
+    if (!GRADIENT_RE.test(s) || !hasBalancedParens(s)) return false;
+    // Strip hex colors first so letters a-f inside #rrggbb are not treated as words.
+    const withoutHex = s.slice(s.indexOf("(") + 1, -1).replace(/#[0-9a-f]{3,8}/gi, "");
+    const words = withoutHex.match(/[a-z]+/gi) || [];
+    for (let i = 0; i < words.length; i++) {
+      if (!SAFE_GRADIENT_WORDS.has(words[i].toLowerCase())) return false;
+    }
+    return true;
+  }
+
+  function isValidPluginThemeId(id) {
+    if (typeof id !== "string") return false;
+    return THEME_ID_RE.test(id) && !BUILTIN_IDS.has(id) && !RESERVED_THEME_IDS.has(id);
+  }
+
+  function sanitizePluginTheme(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!isValidPluginThemeId(id)) return null;
+
+    const schemeRaw = typeof raw.scheme === "string" ? raw.scheme.trim().toLowerCase() : "";
+    if (schemeRaw !== "dark" && schemeRaw !== "light") return null;
+
+    const label = stripControlChars(raw.label, 80);
+    if (!label) return null;
+    const blurb = stripControlChars(raw.blurb, 160);
+    const pluginId = stripControlChars(raw.pluginId, 100);
+    const pluginName = stripControlChars(raw.pluginName, 80);
+    const pluginVersion = stripControlChars(raw.pluginVersion, 32);
+    const source = stripControlChars(raw.source, 32);
+
+    let pairId = null;
+    if (typeof raw.pairId === "string" && raw.pairId.trim()) {
+      const candidatePair = raw.pairId.trim();
+      if (candidatePair !== id && isValidPluginThemeId(candidatePair)) {
+        pairId = candidatePair;
+      }
+    }
+
+    const cleanCssVars = Object.create(null);
+    if (raw.cssVars !== undefined && raw.cssVars !== null) {
+      if (typeof raw.cssVars !== "object" || Array.isArray(raw.cssVars)) return null;
+      const keys = Object.keys(raw.cssVars);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = raw.cssVars[k];
+        if (typeof v !== "string" || hasForbiddenCss(v)) return null;
+        if (!ALLOWED_CSS_VARS.has(k)) continue;
+        if (!isSafeCssVarValue(k, v)) return null;
+        cleanCssVars[k] = v.trim();
+      }
+    }
+
+    const cleanTokens = Object.create(null);
+    if (raw.tokens !== undefined && raw.tokens !== null) {
+      if (typeof raw.tokens !== "object" || Array.isArray(raw.tokens)) return null;
+      const tKeys = Object.keys(raw.tokens);
+      for (let i = 0; i < tKeys.length; i++) {
+        const tk = tKeys[i];
+        const tv = raw.tokens[tk];
+        if (typeof tv !== "string" || hasForbiddenCss(tv)) return null;
+        if (!Object.prototype.hasOwnProperty.call(TOKEN_TO_CSS_VAR, tk)) continue;
+        if (!isSafeColorValue(tv)) return null;
+        cleanTokens[tk] = tv.trim();
+      }
+    }
+
+    // Backfill tokens from cssVars and vice versa so partial payloads stay consistent.
+    const cvKeys = Object.keys(CSS_VAR_TO_TOKEN);
+    for (let i = 0; i < cvKeys.length; i++) {
+      const cv = cvKeys[i];
+      const tk = CSS_VAR_TO_TOKEN[cv];
+      if (!cleanTokens[tk] && cleanCssVars[cv] && isSafeColorValue(cleanCssVars[cv])) {
+        cleanTokens[tk] = cleanCssVars[cv];
+      } else if (!cleanCssVars[cv] && cleanTokens[tk]) {
+        cleanCssVars[cv] = cleanTokens[tk];
+      }
+    }
+
+    if (!cleanTokens.bg || !cleanTokens.text || !cleanTokens.accent) return null;
+    cleanTokens.sidebar = cleanTokens.sidebar || cleanTokens.bg;
+    cleanTokens.surface = cleanTokens.surface || cleanTokens.sidebar;
+    cleanTokens.surface2 = cleanTokens.surface2 || cleanTokens.elevated || cleanTokens.surface;
+    cleanTokens.elevated = cleanTokens.elevated || cleanTokens.surface2;
+    cleanTokens.hover = cleanTokens.hover || cleanTokens.surface2;
+    cleanTokens.border = cleanTokens.border || cleanTokens.hover;
+    cleanTokens.borderStrong = cleanTokens.borderStrong || cleanTokens.border;
+    cleanTokens.muted = cleanTokens.muted || cleanTokens.text;
+    cleanTokens.dim = cleanTokens.dim || cleanTokens.muted;
+    cleanTokens.claude = cleanTokens.claude || cleanTokens.accent;
+    cleanTokens.accent2 = cleanTokens.accent2 || cleanTokens.accent;
+    cleanTokens.ok = cleanTokens.ok || cleanTokens.accent;
+    cleanTokens.warn = cleanTokens.warn || cleanTokens.accent;
+    cleanTokens.danger = cleanTokens.danger || cleanTokens.accent;
+
+    if (!cleanCssVars["--bg"]) cleanCssVars["--bg"] = cleanTokens.bg;
+    if (!cleanCssVars["--text"]) cleanCssVars["--text"] = cleanTokens.text;
+    if (!cleanCssVars["--accent"]) cleanCssVars["--accent"] = cleanTokens.accent;
+
+    let metaColor = null;
+    if (raw.metaColor !== undefined && raw.metaColor !== null && raw.metaColor !== "") {
+      if (typeof raw.metaColor !== "string" || hasForbiddenCss(raw.metaColor)) return null;
+      const mc = raw.metaColor.trim();
+      if (!HEX6_COLOR_RE.test(mc)) return null;
+      metaColor = mc;
+    } else if (HEX6_COLOR_RE.test(cleanTokens.bg)) {
+      metaColor = cleanTokens.bg;
+    }
+
+    let swatch = null;
+    if (raw.swatch !== undefined && raw.swatch !== null && raw.swatch !== "") {
+      if (typeof raw.swatch !== "string" || hasForbiddenCss(raw.swatch)) return null;
+      if (!isSafeSwatch(raw.swatch)) return null;
+      swatch = raw.swatch.trim();
+    } else {
+      swatch = "linear-gradient(135deg, " + cleanTokens.bg + " 0%, " + cleanTokens.surface + " 52%, " + cleanTokens.accent + " 100%)";
+    }
+
+    // Freeze plain copies (with Object prototype) for clean serialization/inspection.
+    const plainTokens = {};
+    const tokKeys = Object.keys(cleanTokens);
+    for (let i = 0; i < tokKeys.length; i++) plainTokens[tokKeys[i]] = cleanTokens[tokKeys[i]];
+    const plainCssVars = {};
+    const outVarKeys = Object.keys(cleanCssVars);
+    for (let i = 0; i < outVarKeys.length; i++) plainCssVars[outVarKeys[i]] = cleanCssVars[outVarKeys[i]];
+
+    return {
+      id: id,
+      label: label,
+      blurb: blurb,
+      scheme: schemeRaw,
+      metaColor: metaColor,
+      swatch: swatch,
+      bgAsset: null,
+      tokens: plainTokens,
+      cssVars: plainCssVars,
+      isPlugin: true,
+      pluginId: pluginId || null,
+      pluginName: pluginName || null,
+      pluginVersion: pluginVersion || null,
+      source: source || null,
+      pairId: pairId,
+    };
+  }
+
+  function buildPluginThemeCss(themesInput) {
+    const list = Array.isArray(themesInput)
+      ? themesInput
+      : (themesInput && typeof themesInput === "object" ? [themesInput] : getPluginThemes());
+    const blocks = [];
+    for (let i = 0; i < list.length; i++) {
+      const def = list[i];
+      if (!def || !isValidPluginThemeId(def.id) || (def.scheme !== "dark" && def.scheme !== "light")) continue;
+      const lines = ["  color-scheme: " + def.scheme + ";"];
+      const vars = def.cssVars && typeof def.cssVars === "object" ? def.cssVars : {};
+      const varNames = Object.keys(vars);
+      for (let j = 0; j < varNames.length; j++) {
+        const name = varNames[j];
+        if (!ALLOWED_CSS_VARS.has(name)) continue;
+        if (!isSafeCssVarValue(name, vars[name])) continue;
+        lines.push("  " + name + ": " + String(vars[name]).trim() + ";");
+      }
+      if (!Object.prototype.hasOwnProperty.call(vars, "--zone-rail")) {
+        const railMix = def.scheme === "light" ? "94%" : "82%";
+        const railBase = Object.prototype.hasOwnProperty.call(vars, "--sidebar") ? "var(--sidebar)" : "var(--bg)";
+        lines.push("  --zone-rail: color-mix(in srgb, " + railBase + " " + railMix + ", #000);");
+      }
+      if (!Object.prototype.hasOwnProperty.call(vars, "--zone-controls")) {
+        lines.push("  --zone-controls: var(--surface);");
+      }
+      if (!Object.prototype.hasOwnProperty.call(vars, "--zone-list")) {
+        lines.push("  --zone-list: var(--sidebar);");
+      }
+      if (!Object.prototype.hasOwnProperty.call(vars, "--zone-canvas")) {
+        lines.push("  --zone-canvas: var(--bg);");
+      }
+      if (!Object.prototype.hasOwnProperty.call(vars, "--theme-bg-image")) {
+        lines.push("  --theme-bg-image: none;");
+      }
+      blocks.push(
+        ':root[data-theme][data-color-theme="' + def.id + '"],\n' +
+        ':root[data-theme][data-color-theme="' + def.id + '"] body {\n' +
+        lines.join("\n") + "\n}"
+      );
+    }
+    return blocks.join("\n\n");
+  }
+
+  function injectPluginThemeStyles(cssText) {
+    try {
+      if (typeof document === "undefined" || !document || !document.head) return false;
+      let styleEl = document.getElementById(PLUGIN_STYLE_ID);
+      if (!cssText) {
+        if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+        return false;
+      }
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = PLUGIN_STYLE_ID;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = cssText;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getPluginThemes() {
+    const out = [];
+    for (let i = 0; i < PLUGIN_THEME_IDS.length; i++) {
+      const def = THEMES[PLUGIN_THEME_IDS[i]];
+      if (!def || !def.isPlugin) continue;
+      out.push({
+        id: def.id,
+        label: def.label,
+        blurb: def.blurb,
+        scheme: def.scheme,
+        metaColor: def.metaColor,
+        swatch: def.swatch,
+        bgAsset: def.bgAsset,
+        tokens: def.tokens ? Object.assign({}, def.tokens) : null,
+        cssVars: def.cssVars ? Object.assign({}, def.cssVars) : null,
+        isPlugin: true,
+        pluginId: def.pluginId,
+        pluginName: def.pluginName,
+        pluginVersion: def.pluginVersion,
+        source: def.source,
+        pairId: def.pairId,
+      });
+    }
+    return out;
+  }
+
+  function getPluginDisplayEntries() {
+    const entries = [];
+    const seen = new Set();
+    for (let i = 0; i < PLUGIN_THEME_IDS.length; i++) {
+      const id = PLUGIN_THEME_IDS[i];
+      if (seen.has(id)) continue;
+      const def = THEMES[id];
+      if (!def || !def.isPlugin) continue;
+      seen.add(id);
+      let pair = null;
+      if (def.pairId && Object.prototype.hasOwnProperty.call(THEMES, def.pairId)) {
+        const candidate = THEMES[def.pairId];
+        if (candidate && candidate.isPlugin && !seen.has(candidate.id)) {
+          pair = candidate;
+          seen.add(candidate.id);
+        }
+      }
+      entries.push({ primary: def, pair: pair });
+    }
+    return entries;
+  }
+
+  function pluginBaseLabel(label) {
+    if (typeof label !== "string") return "";
+    const sep = label.indexOf(" · ");
+    return (sep > 0 ? label.slice(0, sep) : label).trim();
+  }
+
+  function pluginPairButtonLabel(def, sibling) {
+    if (def.scheme && sibling && def.scheme !== sibling.scheme) {
+      return def.scheme === "light" ? "Light" : "Dark";
+    }
+    const sep = def.label ? def.label.indexOf(" · ") : -1;
+    if (sep > 0) return def.label.slice(sep + 3).trim();
+    return def.label || def.id;
+  }
+
+  function syncPopoverOrderForPlugins() {
+    // Keep all built-in entries intact, then append only the primary entry of each plugin group.
+    const builtinPop = POPOVER_ORDER.filter(function (id) { return BUILTIN_IDS.has(id); });
+    POPOVER_ORDER.length = 0;
+    for (let i = 0; i < builtinPop.length; i++) POPOVER_ORDER.push(builtinPop[i]);
+    const entries = getPluginDisplayEntries();
+    for (let i = 0; i < entries.length; i++) {
+      if (POPOVER_ORDER.indexOf(entries[i].primary.id) === -1) {
+        POPOVER_ORDER.push(entries[i].primary.id);
+      }
+    }
+  }
+
+  function registerPluginThemes(payloadOrArray, opts) {
+    opts = opts || {};
+    const list = Array.isArray(payloadOrArray)
+      ? payloadOrArray
+      : (payloadOrArray && Array.isArray(payloadOrArray.themes) ? payloadOrArray.themes : []);
+
+    if (opts.replace) {
+      for (let i = 0; i < PLUGIN_THEME_IDS.length; i++) {
+        const oldId = PLUGIN_THEME_IDS[i];
+        if (!BUILTIN_IDS.has(oldId)) delete THEMES[oldId];
+        const ordIdx = THEME_ORDER.indexOf(oldId);
+        if (ordIdx !== -1 && !BUILTIN_IDS.has(oldId)) THEME_ORDER.splice(ordIdx, 1);
+      }
+      PLUGIN_THEME_IDS.length = 0;
+    }
+
+    const registered = [];
+    const rejected = [];
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      const clean = sanitizePluginTheme(raw);
+      if (!clean) {
+        rejected.push({
+          id: raw && typeof raw.id === "string" ? raw.id : null,
+          reason: "invalid_or_unsafe_plugin_theme",
+        });
+        continue;
+      }
+      THEMES[clean.id] = clean;
+      if (PLUGIN_THEME_IDS.indexOf(clean.id) === -1) PLUGIN_THEME_IDS.push(clean.id);
+      if (THEME_ORDER.indexOf(clean.id) === -1) THEME_ORDER.push(clean.id);
+      registered.push(clean.id);
+    }
+
+    syncPopoverOrderForPlugins();
+    injectPluginThemeStyles(buildPluginThemeCss(getPluginThemes()));
+    renderPluginThemeSlots();
+
+    // Hydrate a saved plugin theme after async discovery without clobbering localStorage earlier.
+    const saved = readStore(COLOR_THEME_KEY);
+    const savedId = saved ? saved.trim() : "";
+    if (savedId && PLUGIN_THEME_IDS.indexOf(savedId) !== -1 && registered.indexOf(savedId) !== -1) {
+      applyColorTheme(savedId, { persist: false });
+    } else if (opts.replace && savedId && !Object.prototype.hasOwnProperty.call(THEMES, savedId)) {
+      refreshPickerUI();
+    } else {
+      refreshPickerUI();
+    }
+
+    return { registered: registered, rejected: rejected };
+  }
+
+  function loadPluginThemes(fetchImpl) {
+    const fetcher = typeof fetchImpl === "function"
+      ? fetchImpl
+      : (typeof fetch === "function" ? fetch : null);
+    if (!fetcher) {
+      return Promise.resolve({ ok: false, registered: [], rejected: [] });
+    }
+    return Promise.resolve()
+      .then(function () {
+        return fetcher(PLUGIN_THEMES_ENDPOINT, {
+          credentials: "same-origin",
+          headers: { Accept: "application/json" },
+        });
+      })
+      .then(function (resp) {
+        if (!resp || !resp.ok) return { ok: false, registered: [], rejected: [] };
+        return resp.json().then(function (data) {
+          if (!data || !Array.isArray(data.themes)) {
+            return { ok: false, registered: [], rejected: [] };
+          }
+          const result = registerPluginThemes(data, { replace: true });
+          return { ok: true, registered: result.registered, rejected: result.rejected };
+        });
+      })
+      .catch(function () {
+        return { ok: false, registered: [], rejected: [] };
+      });
+  }
+
   /* --- smart Dark/Light toggle hook -----------------------------------------
-   * green-day <-> green-night flip directly; any other custom theme returns
-   * cleanly to "default" with the base scheme toggled; "default" lets the
-   * classic inline toggle run untouched. */
+   * green-day <-> green-night and paired plugin themes flip directly; any
+   * other custom theme returns cleanly to "default" with the base scheme
+   * toggled; "default" lets the classic inline toggle run untouched. */
   function resolveSmartToggleTarget(active) {
     if (active === "green-day") return "green-night";
     if (active === "green-night") return "green-day";
-    if (active !== "default") return "default";
+    const def = active && Object.prototype.hasOwnProperty.call(THEMES, active) ? THEMES[active] : null;
+    if (def && def.pairId && Object.prototype.hasOwnProperty.call(THEMES, def.pairId)) {
+      return def.pairId;
+    }
+    if (active && active !== "default") return "default";
     return null;
   }
 
@@ -362,19 +845,46 @@
     return s;
   }
 
-  function makeThemeRow(def) {
+  function makePluginBadge(def) {
+    const badge = makeEl("span", "wd-theme-plugin-badge", "Plugin");
+    if (def && def.pluginName) {
+      badge.title = def.pluginName + (def.pluginVersion ? " v" + def.pluginVersion : "");
+    }
+    return badge;
+  }
+
+  function makeThemeRow(def, pairDef) {
     const row = makeEl("button", "wd-theme-row");
     row.type = "button";
     row.setAttribute("data-wd-theme-row", def.id);
+    if (pairDef) row.setAttribute("data-wd-theme-pair", pairDef.id);
     row.setAttribute("aria-pressed", "false");
     row.appendChild(makeSwatch(def));
     const label = makeEl("span", "wd-theme-row-label");
     label.appendChild(makeEl("span", null, def.label));
     if (def.blurb) label.appendChild(makeEl("small", null, def.blurb));
     row.appendChild(label);
+    if (def.isPlugin) row.appendChild(makePluginBadge(def));
     if (def.scheme) row.appendChild(makeEl("span", "wd-theme-scheme-chip", def.scheme === "light" ? "Light" : "Dark"));
     row.appendChild(makeEl("span", "wd-theme-check", "✓"));
     return row;
+  }
+
+  function makePluginPairSub(primary, pair) {
+    const wrap = makeEl("div", "wd-plugin-pair-sub");
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", pluginBaseLabel(primary.label) + " variant");
+    const variants = [primary, pair];
+    for (let i = 0; i < variants.length; i++) {
+      const v = variants[i];
+      const sib = variants[i === 0 ? 1 : 0];
+      const b = makeEl("button", null, pluginPairButtonLabel(v, sib));
+      b.type = "button";
+      b.setAttribute("data-wd-plugin-sub", v.id);
+      b.setAttribute("aria-pressed", "false");
+      wrap.appendChild(b);
+    }
+    return wrap;
   }
 
   function makeGreenSub() {
@@ -409,25 +919,100 @@
     return seg;
   }
 
-  function makeThemeCard(def) {
+  function makeThemeCard(def, pairDef) {
     const card = makeEl("button", "wd-theme-card");
     card.type = "button";
     card.setAttribute("data-wd-theme-card", def.id);
+    if (pairDef) card.setAttribute("data-wd-theme-pair", pairDef.id);
     card.setAttribute("aria-pressed", "false");
     card.appendChild(makeSwatch(def));
     const label = makeEl("span", "wd-theme-card-label");
-    label.appendChild(makeEl("span", null, def.label));
+    if (def.isPlugin) {
+      const head = makeEl("span", "wd-theme-card-head");
+      head.appendChild(makeEl("span", null, def.label));
+      head.appendChild(makePluginBadge(def));
+      label.appendChild(head);
+    } else {
+      label.appendChild(makeEl("span", null, def.label));
+    }
     if (def.blurb) label.appendChild(makeEl("small", null, def.blurb));
     card.appendChild(label);
     return card;
+  }
+
+  function updateSettingsKeywords(settingsRow) {
+    if (!settingsRow || !settingsRow.setAttribute) return;
+    const parts = [BASE_SETTINGS_KEYWORDS];
+    if (PLUGIN_THEME_IDS.length) {
+      parts.push("plugin");
+      for (let i = 0; i < PLUGIN_THEME_IDS.length; i++) {
+        const def = THEMES[PLUGIN_THEME_IDS[i]];
+        if (!def) continue;
+        parts.push(def.id);
+        if (def.label) parts.push(def.label.toLowerCase());
+        if (def.blurb) parts.push(def.blurb.toLowerCase());
+        if (def.pluginName) parts.push(def.pluginName.toLowerCase());
+        if (def.pluginId) parts.push(def.pluginId.toLowerCase());
+      }
+    }
+    settingsRow.setAttribute("data-keywords", parts.join(" "));
+  }
+
+  function renderPluginThemeSlots() {
+    try {
+      if (typeof document === "undefined" || !document) return;
+      const entries = getPluginDisplayEntries();
+
+      const popSlot = document.getElementById("wdPluginThemesPopoverSlot");
+      if (popSlot) {
+        while (popSlot.firstChild) popSlot.removeChild(popSlot.firstChild);
+        if (entries.length) {
+          popSlot.appendChild(makeEl("div", "wd-theme-pop-head", "Plugin Themes"));
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            popSlot.appendChild(makeThemeRow(entry.primary, entry.pair));
+            if (entry.pair) popSlot.appendChild(makePluginPairSub(entry.primary, entry.pair));
+          }
+        }
+      }
+
+      const settingsRow = document.getElementById("settingsColorThemeRow");
+      if (settingsRow) {
+        const grid = settingsRow.querySelector(".wd-theme-grid");
+        if (grid) {
+          const oldCards = grid.querySelectorAll("[data-wd-plugin-item]");
+          for (let i = 0; i < oldCards.length; i++) {
+            if (oldCards[i].parentNode) oldCards[i].parentNode.removeChild(oldCards[i]);
+          }
+          for (let i = 0; i < entries.length; i++) {
+            const card = makeThemeCard(entries[i].primary, entries[i].pair);
+            card.setAttribute("data-wd-plugin-item", "1");
+            grid.appendChild(card);
+          }
+        }
+        const pairSlot = settingsRow.querySelector("[data-wd-plugin-pairs-slot]");
+        if (pairSlot) {
+          while (pairSlot.firstChild) pairSlot.removeChild(pairSlot.firstChild);
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (!entry.pair) continue;
+            const pairRow = makeEl("div", "wd-opacity-wrap");
+            pairRow.setAttribute("data-wd-plugin-item", "1");
+            pairRow.appendChild(makeEl("span", "wd-opacity-label", pluginBaseLabel(entry.primary.label)));
+            pairRow.appendChild(makePluginPairSub(entry.primary, entry.pair));
+            pairSlot.appendChild(pairRow);
+          }
+        }
+        updateSettingsKeywords(settingsRow);
+      }
+    } catch (_) {}
   }
 
   function buildSettingsRow() {
     const row = makeEl("div", "appearance-layout-row wd-color-theme-row");
     row.id = "settingsColorThemeRow";
     row.setAttribute("data-setting-row", "color-theme");
-    row.setAttribute("data-keywords",
-      "color theme wallpaper background palette custom green home day rainy night pink room hacker terminal christmas kanagawa great wave opacity subtle rich off");
+    updateSettingsKeywords(row);
     const head = makeEl("div");
     const label = makeEl("label", null, "Color Theme & Wallpaper");
     label.setAttribute("style", "font-size:12.5px;color:var(--text);font-weight:600");
@@ -439,7 +1024,9 @@
 
     const body = makeEl("div", "wd-color-theme-body");
     const grid = makeEl("div", "wd-theme-grid");
-    for (const id of POPOVER_ORDER) grid.appendChild(makeThemeCard(THEMES[id]));
+    for (const id of POPOVER_ORDER) {
+      if (BUILTIN_IDS.has(id)) grid.appendChild(makeThemeCard(THEMES[id]));
+    }
     body.appendChild(grid);
 
     const greenRow = makeEl("div", "wd-opacity-wrap");
@@ -447,6 +1034,10 @@
     greenRow.appendChild(greenLabel);
     greenRow.appendChild(makeGreenSub());
     body.appendChild(greenRow);
+
+    const pluginPairsSlot = makeEl("div");
+    pluginPairsSlot.setAttribute("data-wd-plugin-pairs-slot", "1");
+    body.appendChild(pluginPairsSlot);
 
     const opRow = makeEl("div", "wd-opacity-wrap");
     const opLabel = makeEl("span", "wd-opacity-label", "Wallpaper");
@@ -470,6 +1061,8 @@
         }
         const green = t.closest("[data-wd-green-sub]");
         if (green) { applyColorTheme(green.getAttribute("data-wd-green-sub")); return; }
+        const pluginSub = t.closest("[data-wd-plugin-sub]");
+        if (pluginSub) { applyColorTheme(pluginSub.getAttribute("data-wd-plugin-sub")); return; }
         const op = t.closest("[data-wd-bg-opacity]");
         if (op) { setBgOpacity(op.getAttribute("data-wd-bg-opacity")); return; }
       } catch (_) {}
@@ -484,13 +1077,25 @@
       const rowEls = document.querySelectorAll("[data-wd-theme-row], [data-wd-theme-card]");
       for (const elNode of rowEls) {
         const id = elNode.getAttribute("data-wd-theme-row") || elNode.getAttribute("data-wd-theme-card");
-        const isActive = id === active;
+        const pairId = elNode.getAttribute("data-wd-theme-pair");
+        const isActive = id === active || (pairId && pairId === active);
         elNode.classList.toggle("active", isActive);
         elNode.setAttribute("aria-pressed", isActive ? "true" : "false");
+        if (pairId && elNode.querySelector) {
+          const chip = elNode.querySelector(".wd-theme-scheme-chip");
+          const shownDef = isActive && THEMES[active] ? THEMES[active] : THEMES[id];
+          if (chip && shownDef && shownDef.scheme) {
+            chip.textContent = shownDef.scheme === "light" ? "Light" : "Dark";
+          }
+        }
       }
       const greenEls = document.querySelectorAll("[data-wd-green-sub]");
       for (const elNode of greenEls) {
         elNode.setAttribute("aria-pressed", elNode.getAttribute("data-wd-green-sub") === active ? "true" : "false");
+      }
+      const pluginSubEls = document.querySelectorAll("[data-wd-plugin-sub]");
+      for (const elNode of pluginSubEls) {
+        elNode.setAttribute("aria-pressed", elNode.getAttribute("data-wd-plugin-sub") === active ? "true" : "false");
       }
       const opEls = document.querySelectorAll("[data-wd-bg-opacity]");
       for (const elNode of opEls) {
@@ -566,8 +1171,13 @@
           pop.setAttribute("role", "dialog");
           pop.setAttribute("aria-label", "Color theme and wallpaper picker");
           pop.appendChild(makeEl("div", "wd-theme-pop-head", "Color Theme"));
-          for (const id of POPOVER_ORDER) pop.appendChild(makeThemeRow(THEMES[id]));
+          for (const id of POPOVER_ORDER) {
+            if (BUILTIN_IDS.has(id)) pop.appendChild(makeThemeRow(THEMES[id]));
+          }
           pop.appendChild(makeGreenSub());
+          const pluginPopSlot = makeEl("div");
+          pluginPopSlot.id = "wdPluginThemesPopoverSlot";
+          pop.appendChild(pluginPopSlot);
           pop.appendChild(makeEl("div", "wd-theme-pop-head", "Wallpaper"));
           pop.appendChild(makeOpacitySeg());
           wireDelegatedClicks(pop, "data-wd-theme-row");
@@ -644,6 +1254,7 @@
         } catch (_) {}
       });
 
+      renderPluginThemeSlots();
       refreshPickerUI();
     } catch (_) {
       pickerInitialized = false;
@@ -659,10 +1270,12 @@
         document.addEventListener("DOMContentLoaded", function () {
           initThemePicker();
           boot();
+          loadPluginThemes();
         });
       } else {
         initThemePicker();
         boot();
+        loadPluginThemes();
       }
     } catch (_) {}
   }
@@ -675,6 +1288,8 @@
     BG_OPACITY_MODES: BG_OPACITY_MODES,
     COLOR_THEME_KEY: COLOR_THEME_KEY,
     BG_OPACITY_KEY: BG_OPACITY_KEY,
+    PLUGIN_THEMES_ENDPOINT: PLUGIN_THEMES_ENDPOINT,
+    PLUGIN_STYLE_ID: PLUGIN_STYLE_ID,
     normalizeColorTheme: normalizeColorTheme,
     normalizeBgOpacity: normalizeBgOpacity,
     getActiveColorTheme: getActiveColorTheme,
@@ -683,6 +1298,11 @@
     setBgOpacity: setBgOpacity,
     getReportThemeTokens: getReportThemeTokens,
     resolveSmartToggleTarget: resolveSmartToggleTarget,
+    sanitizePluginTheme: sanitizePluginTheme,
+    buildPluginThemeCss: buildPluginThemeCss,
+    registerPluginThemes: registerPluginThemes,
+    loadPluginThemes: loadPluginThemes,
+    getPluginThemes: getPluginThemes,
     initThemePicker: initThemePicker,
     boot: boot,
   };
