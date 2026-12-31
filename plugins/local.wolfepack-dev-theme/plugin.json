@@ -1,0 +1,85 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "local.wolfepack-dev-theme",
+  "name": "WolfePack.dev Theme",
+  "version": "1.0.0",
+  "description": "First-party WolfeDen theme plugin: wolfepack.dev's Obsidian Black & Ember Orange dark palette plus its Warm Editorial Ivory & Burnt Orange light pair, contributed declaratively via ui.themes 1.0.0 (zero code execution).",
+  "origin": "local",
+  "trustTier": "local_trusted",
+  "contracts": {
+    "ui.themes": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "declarative"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "wolfepack-dev",
+        "label": "WolfePack.dev · Obsidian & Ember",
+        "blurb": "Strong obsidian black & ember orange from wolfepack.dev",
+        "scheme": "dark",
+        "pairId": "wolfepack-dev-light",
+        "metaColor": "#0b0a09",
+        "swatch": "linear-gradient(135deg, #0b0a09 0%, #191613 52%, #e8863e 100%)",
+        "tokens": {
+          "bg": "#0b0a09",
+          "sidebar": "#100e0c",
+          "surface": "#191613",
+          "surface2": "#1c1814",
+          "elevated": "#1c1814",
+          "hover": "#241f1a",
+          "border": "rgba(245, 239, 230, 0.10)",
+          "borderStrong": "rgba(245, 239, 230, 0.20)",
+          "text": "#f4eee5",
+          "muted": "#8c8276",
+          "dim": "#5e564d",
+          "accent": "#e8863e",
+          "claude": "#e8863e",
+          "accent2": "#f59e0b",
+          "ok": "#58c285",
+          "warn": "#f59e0b",
+          "danger": "#eb7368",
+          "accentSoft": "rgba(232, 134, 62, 0.08)",
+          "accentLine": "rgba(232, 134, 62, 0.48)",
+          "radiusSm": "6px",
+          "radiusMd": "8px",
+          "cardRadius": "7px"
+        }
+      },
+      {
+        "id": "wolfepack-dev-light",
+        "label": "WolfePack.dev · Warm Ivory & Ember",
+        "blurb": "Warm editorial ivory & burnt orange — the wolfepack.dev light pair",
+        "scheme": "light",
+        "pairId": "wolfepack-dev",
+        "metaColor": "#f8f5ef",
+        "swatch": "linear-gradient(135deg, #f8f5ef 0%, #fdfbf7 52%, #bf4f12 100%)",
+        "tokens": {
+          "bg": "#f8f5ef",
+          "sidebar": "#e8e1d4",
+          "surface": "#fdfbf7",
+          "surface2": "#f0ebe2",
+          "elevated": "#fdfbf7",
+          "hover": "#e6dfd2",
+          "border": "rgba(24, 20, 16, 0.11)",
+          "borderStrong": "rgba(24, 20, 16, 0.24)",
+          "text": "#171310",
+          "muted": "#675c51",
+          "dim": "#988b7d",
+          "accent": "#bf4f12",
+          "claude": "#bf4f12",
+          "accent2": "#b45309",
+          "ok": "#177240",
+          "warn": "#b45309",
+          "danger": "#b42b23",
+          "accentSoft": "rgba(191, 79, 18, 0.065)",
+          "accentLine": "rgba(191, 79, 18, 0.45)",
+          "radiusSm": "6px",
+          "radiusMd": "8px",
+          "cardRadius": "7px"
+        }
+      }
+    ]
+  }
+}
