@@ -1244,7 +1244,7 @@
     }
 
     // 2. UI Mode changes on <html>
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-layout"] });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode"] });
 
     // 3. Alert banners & Recovery pill (narrow childList / attributeFilter)
     const alertIds = ["spendBanners", "projectFailoverBanner", "stackProposalBanner", "cockpitBdBanner"];

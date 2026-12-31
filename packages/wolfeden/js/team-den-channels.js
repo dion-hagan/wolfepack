@@ -1,7 +1,8 @@
 /* WolfeDen Team Den # Channels UI module (wp-m2a.3 Phase 1)
  * Spec: docs/specs/initiative-channels-v1-spec.md §5 (Team Den # Channels sidebar,
  * Slack-style threading, consecutive same-sender burst grouping & composer UX).
- * Strictly scoped to data-layout="team-den" (Classic layout remains untouched).
+ * Unified Classic layout channels module — mounted directly via
+ * classic-channels-mount.js with no data-layout gate.
  *
  *   1. Sidebar grouping & sorting (groupChannelsForSidebar): System feeds pinned
  *      (#ops-pulse, #deploys), Initiatives by latest activity, Custom channels,
@@ -36,8 +37,8 @@
  *      a thread tab + body inside #sideDrawer, and /api/events subscription
  *      for the channel_* SSE fan-out (reusing the host bridge's shared SSE
  *      hub when available, falling back to its own EventSource standalone).
- *      Driven by the Team Den
- *      Phase 2 lifecycle (team-den-phase2.js): mounted on Team Den
+ *      Driven by classic-channels-mount.js on DOMContentLoaded (sharing
+ *      window._wolfedenTeamDenBridge's single /api/events EventSource).
  *      activation, torn down on Classic. Never self-initializes and never
  *      edits index.html (Monolith Freeze); threads/councils selection flows
  *      keep ownership of their own rows.
@@ -2006,9 +2007,8 @@
   // ---------------------------------------------------------------------------
   // Normal-browser mount (wp-m2a.3 Phase 2)
   //
-  // Connects the Phase 1 controller + renderers to the real Team Den DOM.
-  // The Team Den Phase 2 lifecycle (initTeamDenPhase2 / handleLayoutModeChanged
-  // in team-den-phase2.js) owns when this runs: mount on Team Den activation,
+  // Connects the Phase 1 controller + renderers to the unified Classic DOM.
+  // classic-channels-mount.js owns when this runs (mounts on DOMContentLoaded).
   // unmount on Classic. This module never self-initializes, never edits
   // index.html, and only ever injects nodes around the frozen anchors
   // (#sessionList, #workspaceBody, #sideDrawer, #threadHeader, .thread-col).
@@ -3312,7 +3312,7 @@
       deactivateDrawerTab();
       closeSse();
       // Remove the document-level click guard explicitly whenever the host DOM
-      // supports it (real browsers do), so Team Den <-> Classic layout switches
+      // supports it (real browsers do), so mount/unmount cycles
       // never leak listeners; ui.destroyed stays as the portable fallback for
       // minimal DOMs without removeEventListener.
       if (typeof d.removeEventListener === "function") d.removeEventListener("click", onDocClick);

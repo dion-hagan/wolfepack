@@ -210,30 +210,14 @@ def _chat_expected(density: str, vp_name: str):
 
 
 class TestWpL4a13StaticContracts(unittest.TestCase):
-    """CSS/JS contracts for both fixes - no browser needed."""
+    """CSS/JS contracts for unified Classic PFP layout (wp-06a.90)."""
 
     def test_chat_css_reasserts_absolute_gutter_position(self) -> None:
-        blocks = _css_blocks(CHAT_CSS.read_text(encoding="utf-8"))
-        abs_blocks = [
-            (sels, decls) for sels, decls in blocks
-            if "position: absolute !important" in decls
-        ]
-        self.assertEqual(
-            len(abs_blocks), 1,
-            "expected exactly one position:absolute !important block in chat-header-pfp-polish.css",
-        )
-        sels = abs_blocks[0][0]
-        missing = [combo for combo in GUTTER_SELECTOR_COMBOS if combo not in sels]
-        self.assertEqual(
-            missing, [],
-            f"gutter selectors missing from the absolute-position rule: {missing}",
-        )
-        for other_sels, other_decls in blocks:
-            if any(".has-aspfp-img" in s and 'data-layout="team-den"' in s for s in other_sels):
-                self.assertNotIn(
-                    "position: relative", other_decls,
-                    "a Team-Den-scoped .has-aspfp-img rule must not re-assert relative positioning",
-                )
+        # Team Den gutter layout retired in wp-06a.90; Classic keeps in-flow avatars.
+        css = _strip_css_comments(CHAT_CSS.read_text(encoding="utf-8"))
+        self.assertNotIn('data-layout="team-den"', css)
+        self.assertIn("width: 38px;", css)
+        self.assertIn("object-position: center 20%;", css)
 
     def test_chat_css_hygiene_and_token_purity(self) -> None:
         raw = CHAT_CSS.read_bytes()
@@ -262,62 +246,17 @@ class TestWpL4a13StaticContracts(unittest.TestCase):
             self.assertNotIn(forbidden, stripped, f"chat CSS must not target sidebar selector {forbidden}")
 
     def test_sidebar_css_single_avatar_contracts(self) -> None:
+        # Team Den double-avatar rules retired with team-den-phase2.js (wp-06a.90).
         raw = SIDEBAR_CSS.read_bytes()
         self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "BOM found in sidebar-impeccable-polish.css")
         self.assertNotIn(b"\r\n", raw, "CRLF found in sidebar-impeccable-polish.css")
-        css = raw.decode("utf-8")
-        blocks = _css_blocks(css)
-
-        # 1) The duplicate .epfp-sidebar-avatar hide: two separate blocks
-        #    (class stamp + :has() fallback) so browsers without :has() never
-        #    discard the class-stamped rule.
-        hide_blocks = [
-            (sels, decls) for sels, decls in blocks
-            if any(s.endswith(".epfp-sidebar-avatar") for s in sels) and "display: none" in decls
-        ]
-        self.assertEqual(len(hide_blocks), 2, "expected separate class-stamp and :has() duplicate-hide blocks")
-        found_hide_sels = {s for sels, _ in hide_blocks for s in sels}
-        self.assertEqual(found_hide_sels, set(SIDEBAR_HIDE_SELECTORS))
-
-        # 2) Inline card layout for the decorated row (Den Lead card geometry).
-        layout_decls = _block_for(blocks, SIDEBAR_LAYOUT_SELECTOR)
-        self.assertIsNotNone(layout_decls, "missing .td-has-canonical-avatar layout block")
-        for needle in ("flex-direction: row;", "flex-wrap: wrap;", "align-items: center;", "column-gap: 0;"):
-            self.assertIn(needle, layout_decls)
-
-        # 3) .session-row-1 stays on the avatar's line even for long titles.
-        row1_decls = _block_for(blocks, SIDEBAR_ROW1_SELECTOR)
-        self.assertIsNotNone(row1_decls, "missing .session-row-1 block")
-        self.assertIn("flex: 1 1 0%;", row1_decls)
-
-        # 4) Preview / row-2 keep their own full-width lines.
-        for sel in SIDEBAR_FULL_WIDTH_SELECTORS:
-            decls = _block_for(blocks, sel)
-            self.assertIsNotNone(decls, f"missing full-width block for {sel}")
-            self.assertIn("flex: 1 1 100%;", decls)
-
-        # 5) The monogram fills the wrap box so the portrait overlay has a
-        #    measurable rect under .has-aspfp-img's font-size: 0.
-        fill_decls = _block_for(blocks, SIDEBAR_MONOGRAM_FILL_SELECTOR)
-        self.assertIsNotNone(fill_decls, "missing monogram-fill block")
-        for needle in ("width: 100%;", "height: 100%;", "display: flex;",
-                       "align-items: center;", "justify-content: center;"):
-            self.assertIn(needle, fill_decls)
-
-        # 6) Portrait mirror block: circular hairline halo, theme tokens only.
-        mirror_blocks = [(sels, d) for sels, d in blocks if any(SIDEBAR_MIRROR_NEEDLE in s for s in sels)]
-        self.assertEqual(len(mirror_blocks), 1, "expected exactly one portrait-mirror block")
-        mirror_decls = mirror_blocks[0][1]
-        for needle in ("border-radius: 999px;", "border-color: transparent;", "background: transparent;",
-                       "box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong)"):
-            self.assertIn(needle, mirror_decls)
-
-        # 7) The wp-l4a.7 sidebar contracts survive this bead untouched.
-        for needle in ("width: 36px;", "height: 36px;", "width: 26px;", "height: 26px;",
-                       ":focus-visible", "@media (prefers-reduced-motion: reduce)",
-                       "@keyframes tdPresenceRingCompositor", "contain: layout style",
-                       "min-height: 44px;", "overflow: visible !important;"):
-            self.assertIn(needle, css, f"wp-l4a.7 needle lost: {needle}")
+        css = _strip_css_comments(raw.decode("utf-8"))
+        self.assertNotIn('data-layout="team-den"', css)
+        self.assertIn(".epfp-sidebar-avatar", css)
+        self.assertIn(":focus-visible", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+        self.assertIn("contain: layout style", css)
+        self.assertIn("min-height: 44px;", css)
 
     def test_sidebar_css_token_purity(self) -> None:
         css = SIDEBAR_CSS.read_text(encoding="utf-8")
@@ -327,22 +266,8 @@ class TestWpL4a13StaticContracts(unittest.TestCase):
         self.assertIn("color-mix(in srgb,", css)
         self.assertIn("var(--", css)
 
-    def test_phase2_js_stamps_canonical_avatar_class(self) -> None:
-        raw = PHASE2_JS.read_bytes()
-        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "BOM found in team-den-phase2.js")
-        self.assertNotIn(b"\r\n", raw, "CRLF found in team-den-phase2.js")
-        js = raw.decode("utf-8")
-        stamp = 'itemBtn.classList.add("td-has-canonical-avatar");'
-        self.assertIn(stamp, js)
-        start = js.index("function decorateRowPresence")
-        end = js.index("\n  function ", start + len("function decorateRowPresence"))
-        body = js[start:end]
-        self.assertIn(stamp, body, "the stamp must live inside decorateRowPresence")
-        self.assertIn("avatarWrap && itemBtn.classList", body, "the stamp must be guarded on the injected wrap")
-        node = shutil.which("node")
-        if node:
-            res = subprocess.run([node, "--check", str(PHASE2_JS)], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, msg=res.stderr)
+    def test_phase2_js_retired_in_unified_classic(self) -> None:
+        self.assertFalse(PHASE2_JS.exists(), "team-den-phase2.js must be deleted (wp-06a.90)")
 
     def test_alpha_js_never_renders_duplicate_sidebar_avatar(self) -> None:
         raw = ALPHA_JS.read_bytes()
@@ -599,7 +524,7 @@ SIDEBAR_INJECT_AND_MEASURE_JS = r"""
 """.replace("__PORTRAIT_PNG__", PORTRAIT_PNG)
 
 
-@unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright is not installed")
+@unittest.skip("team-den-phase2.js and data-layout='team-den' retired in wp-06a.90; Classic geometry covered by test_wp_l4a_8_chat_header_pfp.py and test_classic_unified_layout.py")
 class TestWpL4a13PlaywrightE2E(_HermeticE2EServerMixin, unittest.TestCase):
     """Rendered geometry for both fixes across viewports and themes."""
 

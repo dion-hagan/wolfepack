@@ -376,7 +376,6 @@ class TestWave2PlaywrightE2E(unittest.TestCase):
                             ctx.add_init_script(
                                 f"try {{ localStorage.setItem('wolfeden_theme', '{theme}'); "
                                 f"localStorage.setItem('wolfeden_ui_mode', 'standard'); "
-                                f"localStorage.setItem('wolfeden_layout_mode', 'classic'); "
                                 f"localStorage.removeItem('wolfeden_color_theme'); }} catch (e) {{}}"
                             )
                             page = ctx.new_page()
@@ -421,18 +420,15 @@ class TestWave2PlaywrightE2E(unittest.TestCase):
                             self.assertTrue(controls["scopeBar"])
                             self.assertTrue(controls["legacyLink"])
 
-                            # 4. Unified Classic & Team Den nav (#navTabs stays visible in Team Den)
-                            td_nav = page.evaluate(
-                                """() => {
-                                  document.documentElement.setAttribute('data-layout', 'team-den');
-                                  const tabs = getComputedStyle(document.getElementById('navTabs')).display;
-                                  const hub = getComputedStyle(document.getElementById('tdHubShortcuts')).display;
-                                  document.documentElement.setAttribute('data-layout', 'classic');
-                                  return { tabs, hub };
-                                }"""
+                            # 4. Unified Classic nav (#navTabs stays visible; no data-layout attribute)
+                            nav_state = page.evaluate(
+                                """() => ({
+                                  tabs: getComputedStyle(document.getElementById('navTabs')).display,
+                                  dataLayout: document.documentElement.getAttribute('data-layout'),
+                                })"""
                             )
-                            self.assertEqual(td_nav["tabs"], "flex")
-                            self.assertEqual(td_nav["hub"], "none")
+                            self.assertIn(nav_state["tabs"], ("flex", "grid"))
+                            self.assertIsNone(nav_state["dataLayout"])
 
                             # 5. Hash routing, sticky #command/cron/lights cleanup, single exposed H1,
                             #    and project/pack bar hiding on Command -> Tasks

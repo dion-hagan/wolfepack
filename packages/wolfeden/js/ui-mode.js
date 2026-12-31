@@ -1,7 +1,7 @@
 /* WolfeDen Standard vs. Power User UI Mode Phase A (wp-06a.21)
  * Progressive disclosure for Settings and chrome: "standard" is the calm
  * default, "power" reveals the agent-managed infrastructure surfaces.
- * Orthogonal to data-theme (dark/light) and data-layout (classic/team-den).
+ * Orthogonal to data-theme (dark/light) and data-density (cozy/compact).
  *
  * Zero DOM deletion: every #sec-* card, row and nav item stays mounted, so
  * deep links, existing tests and the ops APIs keep working. Standard mode only
@@ -433,59 +433,6 @@
     return setUiMode(next, doc, storage, win);
   }
 
-  function syncAppearanceLayoutButtons(doc, layoutMode) {
-    const d = resolveDoc(doc);
-    if (!d) return 0;
-    const current = String(layoutMode === null || layoutMode === undefined ? "" : layoutMode).trim().toLowerCase();
-    const btns = queryAll(d, "[data-appearance-layout-btn]");
-    let synced = 0;
-    for (let i = 0; i < btns.length; i += 1) {
-      const btn = btns[i];
-      if (!btn) continue;
-      const want = String(getAttr(btn, "data-appearance-layout-btn")).trim().toLowerCase();
-      const active = Boolean(current) && want === current;
-      setClassToggle(btn, "active", active);
-      if (typeof btn.setAttribute === "function") {
-        btn.setAttribute("aria-pressed", active ? "true" : "false");
-      }
-      synced += 1;
-    }
-    return synced;
-  }
-
-  function readLayoutMode(doc, win) {
-    const d = resolveDoc(doc);
-    const html = d ? d.documentElement : null;
-    const attr = getAttr(html, "data-layout");
-    if (attr) return attr;
-    const w = resolveWin(d, win);
-    const layoutApi = w && w.WolfeDenTeamDenLayout;
-    if (layoutApi && typeof layoutApi.readLayoutMode === "function") {
-      try {
-        return layoutApi.readLayoutMode(w.localStorage);
-      } catch (_) {
-        return "";
-      }
-    }
-    return "";
-  }
-
-  function applyAppearanceLayout(mode, doc, win, storage) {
-    const d = resolveDoc(doc);
-    const w = resolveWin(d, win);
-    const layoutApi = w && w.WolfeDenTeamDenLayout;
-    const store = resolveStorage(storage) || (w ? resolveStorage(w.localStorage) : null);
-    if (layoutApi && typeof layoutApi.applyLayoutMode === "function") {
-      try {
-        const applied = layoutApi.applyLayoutMode(mode, d, store);
-        syncAppearanceLayoutButtons(d, applied || mode);
-        return applied || mode;
-      } catch (_) {}
-    }
-    syncAppearanceLayoutButtons(d, mode);
-    return mode;
-  }
-
   // --- Phase B (wp-06a.22): Agent Ops command-nav group ----------------------
 
   function readCommandAgentOpsOpen(storage) {
@@ -629,7 +576,6 @@
     const storage = w ? resolveStorage(w.localStorage) : null;
     const savedMode = getStoredUiMode(storage);
     setUiMode(savedMode, d, storage, w);
-    syncAppearanceLayoutButtons(d, readLayoutMode(d, w));
     // Phase B (wp-06a.22): hydrate the collapsible Agent Ops group and the
     // Schedule view's "Scheduled tasks" disclosure from their saved state.
     syncCommandAgentOpsUI(d, storage);
@@ -667,16 +613,6 @@
       });
     }
 
-    const layoutBtns = queryAll(d, "[data-appearance-layout-btn]");
-    for (let l = 0; l < layoutBtns.length; l += 1) {
-      const btn = layoutBtns[l];
-      if (!bindOnce(btn, "data-ui-mode-bound") || typeof btn.addEventListener !== "function") continue;
-      btn.addEventListener("click", function (ev) {
-        if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
-        applyAppearanceLayout(getAttr(btn, "data-appearance-layout-btn"), d, w, storage);
-      });
-    }
-
     // Delegated 1-click unlock from the revealed "Power User - Unlock" pill.
     if (d && typeof d.addEventListener === "function" && getAttr(d, "data-ui-mode-delegated") !== "1") {
       if (typeof d.setAttribute === "function") d.setAttribute("data-ui-mode-delegated", "1");
@@ -691,22 +627,8 @@
       });
     }
 
-    if (w && typeof w.addEventListener === "function" && getAttr(w, "data-ui-mode-layout-bound") !== "1") {
-      if (typeof w.setAttribute === "function") w.setAttribute("data-ui-mode-layout-bound", "1");
-      w.addEventListener("wolfeden:layout-mode-changed", function (ev) {
-        let next = "";
-        try {
-          next = ev && ev.detail ? String(ev.detail.mode || "") : "";
-        } catch (_) {
-          next = "";
-        }
-        syncAppearanceLayoutButtons(d, next || readLayoutMode(d, w));
-      });
-    }
-
     return {
       mode: savedMode,
-      layoutMode: readLayoutMode(d, w),
     };
   }
 
@@ -742,7 +664,6 @@
     syncBanner: syncBanner,
     syncSettingsSearchReveal: syncSettingsSearchReveal,
     clearSearchReveal: clearSearchReveal,
-    syncAppearanceLayoutButtons: syncAppearanceLayoutButtons,
     AGENT_OPS_KEY: AGENT_OPS_KEY,
     AGENT_OPS_VIEWS: AGENT_OPS_VIEWS,
     SCHED_TASKS_KEY: SCHED_TASKS_KEY,

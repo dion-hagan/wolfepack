@@ -42,7 +42,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "packages" / "wolfeden" / "index.html"
 CHANNELS_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-channels.js"
-PHASE2_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-phase2.js"
+CLASSIC_MOUNT_JS = ROOT / "packages" / "wolfeden" / "js" / "classic-channels-mount.js"
 CHANNELS_CSS = ROOT / "packages" / "wolfeden" / "css" / "team-den-channels.css"
 NEW_MENU_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-new-menu.js"
 
@@ -84,7 +84,7 @@ def _run_node(script: str):
 def _run_dom_async(js_body: str):
     script = (
         "const api = require(" + json.dumps(str(CHANNELS_JS)) + ");\n"
-        + "const phase2 = require(" + json.dumps(str(PHASE2_JS)) + ");\n"
+        + "const classicMount = require(" + json.dumps(str(CLASSIC_MOUNT_JS)) + ");\n"
         + DOM_HARNESS_JS
         + FIXTURES_JS
         + "(async function () {\n"
@@ -99,12 +99,12 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.index_bytes = INDEX_HTML.read_bytes()
         cls.channels_bytes = CHANNELS_JS.read_bytes()
-        cls.phase2_bytes = PHASE2_JS.read_bytes()
+        cls.classic_mount_bytes = CLASSIC_MOUNT_JS.read_bytes()
         cls.channels_sheet_bytes = CHANNELS_CSS.read_bytes()
         cls.new_menu_js_bytes = NEW_MENU_JS.read_bytes()
         cls.index_html = cls.index_bytes.decode("utf-8")
         cls.channels_js = cls.channels_bytes.decode("utf-8")
-        cls.phase2_js = cls.phase2_bytes.decode("utf-8")
+        cls.classic_mount_js = cls.classic_mount_bytes.decode("utf-8")
         cls.channels_sheet = cls.channels_sheet_bytes.decode("utf-8")
         cls.new_menu_js = cls.new_menu_js_bytes.decode("utf-8")
         css_out = _run_node(
@@ -118,7 +118,7 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         for path, raw in (
             (INDEX_HTML, self.index_bytes),
             (CHANNELS_JS, self.channels_bytes),
-            (PHASE2_JS, self.phase2_bytes),
+            (CLASSIC_MOUNT_JS, self.classic_mount_bytes),
             (CHANNELS_CSS, self.channels_sheet_bytes),
             (NEW_MENU_JS, self.new_menu_js_bytes),
         ):
@@ -162,7 +162,7 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         self.assertIn("min-width: 184px;", self.channels_sheet)
         self.assertIn("max-width: calc(100% - 8px);", self.channels_sheet)
         self.assertIn("box-sizing: border-box;", self.channels_sheet)
-        self.assertIn('html[data-layout="team-den"] .new-action-menu {', self.channels_sheet)
+        self.assertNotIn('html[data-layout="team-den"]', self.channels_sheet)
 
         # Wiring: New Channel invokes __WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__.newChannel()
         self.assertIn("window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__", self.new_menu_js)
@@ -189,13 +189,8 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         # Exactly 4 utility buttons/links in mobile footer (Guide, About, UI Mode, Theme)
         self.assertEqual(mobile_html.count('class="hearth-pill-btn'), 4)
 
-        # Seamless transparent Team Den .sidebar-hearth in Dark and Light themes
-        # (extracted to css/team-den-channels.css by the wp-m2a.6 Monolith Freeze)
-        self.assertIn('html[data-layout="team-den"] .sidebar-hearth {', self.channels_sheet)
-        self.assertIn("background: transparent;", self.channels_sheet)
-        self.assertIn('html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,', self.channels_sheet)
-        self.assertIn('html[data-layout="team-den"] .sidebar-hearth .hearth-caption {\n  display: none;', self.channels_sheet)
-
+        # Team Den layout overrides retired in wp-06a.90; Classic keeps clean mobile drawer footer
+        self.assertNotIn('html[data-layout="team-den"]', self.channels_sheet)
         # Mobile single-row >=44px footer
         self.assertIn("background: var(--td-sidebar, var(--sidebar));", self.channels_sheet)
         self.assertIn("min-height: 44px;", self.channels_sheet)
@@ -234,7 +229,7 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         self.assertIn('document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !isCollapsed);', self.index_html)
         self.assertIn("body.mobile-sidebar-open {\n    overflow: hidden;\n  }", self.channels_sheet)
         self.assertIn(".app.td-channel-active .sidebar-expand-btn {\n    display: none !important;\n  }", self.channels_sheet)
-        self.assertIn("width: min(86vw, 340px);", self.channels_sheet)
+        self.assertIn("width: min(88vw, 360px);", self.channels_sheet)
         self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", self.channels_sheet)
 
         # Passive-safe touch edge swipe gesture + ignore list (extracted to
@@ -303,26 +298,17 @@ dom.sessionList.appendChild(councilHdr);
 dom.sessionList.appendChild(councilWrap);
 dom.sessionList.appendChild(alphaWrap);
 
-phase2.initTeamDenPhase2(doc, fakeWin, bridge);
-doc.documentElement.setAttribute("data-layout", "team-den");
-phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+classicMount.mount(doc, fakeWin, { bridge: bridge });
 await tick(); await tick();
 
 var section = doc.getElementById(api.SECTION_ID);
 var secIdx = dom.appSidebar.children.indexOf(section);
 var listIdx = dom.appSidebar.children.indexOf(dom.sessionList);
 
-// Inspect #sessionList sections built by enhanceSidebar
-var tdSections = dom.sessionList.querySelectorAll("[data-td-section]");
-var sectionKeys = tdSections.map(function (s) { return s.getAttribute("data-td-section"); });
-var directLabelEl = dom.sessionList.querySelector(".td-section-label");
-
 console.log(JSON.stringify({
   secIdx: secIdx,
   listIdx: listIdx,
   sectionBeforeSessionList: secIdx !== -1 && listIdx !== -1 && secIdx < listIdx,
-  sectionKeys: sectionKeys,
-  directLabel: directLabelEl ? directLabelEl.textContent : "",
   hasGlobalAlias: fakeWin.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__ === fakeWin[api.MOUNT_KEY],
   hasNewChannelFn: typeof fakeWin.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__.newChannel === "function",
   sidebarHasNoGroupLabels: section.innerHTML.indexOf("tdch-group-label") === -1,
@@ -330,9 +316,6 @@ console.log(JSON.stringify({
 }));
 """)
         self.assertTrue(out["sectionBeforeSessionList"])
-        self.assertNotIn("channels", out["sectionKeys"], "must not create duplicate # Channels inside #sessionList")
-        self.assertIn("direct", out["sectionKeys"])
-        self.assertEqual(out["directLabel"], "Direct Messages")
         self.assertTrue(out["hasGlobalAlias"])
         self.assertTrue(out["hasNewChannelFn"])
         self.assertTrue(out["sidebarHasNoGroupLabels"])
@@ -348,9 +331,7 @@ fakeWin.localStorage = {
   setItem: function (k, v) { store[k] = String(v); },
 };
 
-phase2.initTeamDenPhase2(doc, fakeWin, bridge);
-doc.documentElement.setAttribute("data-layout", "team-den");
-phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+classicMount.mount(doc, fakeWin, { bridge: bridge });
 await tick(); await tick();
 
 var section = doc.getElementById(api.SECTION_ID);
@@ -408,9 +389,7 @@ bridge.setSidebarCollapsed = function (collapsed, persist) {
   sidebarCalls.push({ collapsed: collapsed, persist: persist });
 };
 
-phase2.initTeamDenPhase2(doc, fakeWin, bridge);
-doc.documentElement.setAttribute("data-layout", "team-den");
-phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+classicMount.mount(doc, fakeWin, { bridge: bridge });
 await tick(); await tick();
 
 var section = doc.getElementById(api.SECTION_ID);
@@ -458,9 +437,7 @@ console.log(JSON.stringify({
         out = _run_dom_async(r"""
 var dom = buildTeamDenDom();
 var doc = dom.doc, fakeWin = dom.fakeWin, bridge = dom.bridge;
-phase2.initTeamDenPhase2(doc, fakeWin, bridge);
-doc.documentElement.setAttribute("data-layout", "team-den");
-phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+classicMount.mount(doc, fakeWin, { bridge: bridge });
 await tick(); await tick();
 
 var section = doc.getElementById(api.SECTION_ID);

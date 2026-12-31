@@ -49,7 +49,7 @@ install_test_sandbox()
 
 _MARKER_CSS = "/* --- Standard vs. Power User UI Mode (wp-06a.21) --- */"
 _MARKER_CSS_END = "/* --- End Standard vs. Power User UI Mode (wp-06a.21) --- */"
-_PHASE3_END = "/* --- End Team Den Layout Mode Phase 3 (wp-06a.16) --- */"
+_MARKER_CSS = "/* --- Standard vs. Power User UI Mode (wp-06a.21) --- */"
 
 # The 7 agent-managed infrastructure sections hidden in Standard mode.
 POWER_SECTION_IDS = (
@@ -333,8 +333,6 @@ class TestUiModePhaseAStatic(unittest.TestCase):
 
     def test_css_block_markers_ordering_and_selectors(self) -> None:
         block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
-        self.assertIn(_PHASE3_END, self.html)
-        self.assertLess(self.html.index(_PHASE3_END), self.html.index(_MARKER_CSS))
         self.assertLess(self.html.index(_MARKER_CSS_END), self.html.index("</style>"))
 
         for sel in (
@@ -434,8 +432,8 @@ class TestUiModePhaseAStatic(unittest.TestCase):
         self.assertIn('data-ui-mode-btn="power"', card)
         self.assertIn("Standard (Default)", card)
         self.assertIn("Power User", card)
-        self.assertIn('data-appearance-layout-btn="classic"', card)
-        self.assertIn('data-appearance-layout-btn="team-den"', card)
+        self.assertNotIn('data-appearance-layout-btn="classic"', card)
+        self.assertNotIn('data-appearance-layout-btn="team-den"', card)
         self.assertIn("data-wolfeden-theme-toggle", card)
         # The card leads the Settings view, before the old first card.
         self.assertLess(card_start, self.html.index('<div class="settings-card" id="sec-den-lead"'))
@@ -463,9 +461,9 @@ class TestUiModePhaseAStatic(unittest.TestCase):
 
     def test_script_include_init_and_settings_search_hook(self) -> None:
         self.assertIn('<script src="/js/ui-mode.js"></script>', self.html)
-        # Loaded right after team-den-phase3.js and initialized on load.
+        # Loaded right after team-den-new-menu.js and initialized on load.
         self.assertLess(
-            self.html.index('<script src="/js/team-den-phase3.js"></script>'),
+            self.html.index('<script src="/js/team-den-new-menu.js"></script>'),
             self.html.index('<script src="/js/ui-mode.js"></script>'),
         )
         self.assertIn("WolfeDenUiMode.initUiMode(document, window)", self.html)
@@ -610,7 +608,6 @@ const doc = {{
 }};
 
 const htmlEl = makeEl("HTML");
-htmlEl.setAttribute("data-layout", "classic");
 const bodyEl = makeEl("BODY");
 doc.documentElement = htmlEl;
 doc.body = bodyEl;
@@ -628,11 +625,6 @@ const btnPower = makeEl("BUTTON"); btnPower.className = "ui-mode-seg-btn";
 btnPower.setAttribute("data-ui-mode-btn", "power");
 seg.appendChild(btnStandard); seg.appendChild(btnPower);
 appearanceCard.appendChild(seg);
-const layoutClassic = makeEl("BUTTON");
-layoutClassic.setAttribute("data-appearance-layout-btn", "classic");
-const layoutTeamDen = makeEl("BUTTON");
-layoutTeamDen.setAttribute("data-appearance-layout-btn", "team-den");
-appearanceCard.appendChild(layoutClassic); appearanceCard.appendChild(layoutTeamDen);
 bodyEl.appendChild(appearanceCard);
 
 // --- Power-tier card (#sec-naming) with an advanced row --------------------
@@ -713,19 +705,6 @@ doc.dispatchEvent = function (ev) {{
   if (ev && ev.type === "wolfeden:ui-mode-changed") uiModeEvents.push(ev.detail && ev.detail.mode);
   for (const fn of (this.listeners[ev.type] || [])) fn(ev);
   return true;
-}};
-
-// Team Den layout stub the Appearance buttons must delegate to.
-const layoutCalls = [];
-let currentLayout = "classic";
-fakeWin.WolfeDenTeamDenLayout = {{
-  applyLayoutMode(mode, d, storage) {{
-    layoutCalls.push(mode);
-    currentLayout = mode;
-    htmlEl.setAttribute("data-layout", mode);
-    return mode;
-  }},
-  readLayoutMode() {{ return currentLayout; }},
 }};
 
 // ---------------------------------------------------------------------------
@@ -855,23 +834,8 @@ if (unlockPill) unlockPill.click();
 const unlockToPower = htmlEl.getAttribute("data-ui-mode");
 const unlockClearedPill = workspaceCard.querySelector(".ui-mode-search-badge") === null;
 
-// Appearance layout buttons delegate to WolfeDenTeamDenLayout.
-api.setUiMode("standard", doc, fakeStorage, fakeWin);
-layoutTeamDen.click();
-const layoutAfterTeamDenClick = htmlEl.getAttribute("data-layout");
-const teamDenBtnPressed = layoutTeamDen.getAttribute("aria-pressed");
-const classicBtnReleased = layoutClassic.getAttribute("aria-pressed");
-layoutClassic.click();
-const layoutAfterClassicClick = htmlEl.getAttribute("data-layout");
-const classicBtnPressed = layoutClassic.getAttribute("aria-pressed");
-
-// Layout-mode-changed keeps the buttons in step with the header toggle.
-htmlEl.setAttribute("data-layout", "team-den");
-fakeWin.dispatch("wolfeden:layout-mode-changed", {{ detail: {{ mode: "team-den" }} }});
-const teamDenPressedAfterEvent = layoutTeamDen.getAttribute("aria-pressed");
-const classicReleasedAfterEvent = layoutClassic.getAttribute("aria-pressed");
-
 // Idempotency: a second init must not double-bind (one toggle per click).
+api.setUiMode("standard", doc, fakeStorage, fakeWin);
 const beforeReinitClick = htmlEl.getAttribute("data-ui-mode");
 api.initUiMode(doc, fakeWin);
 sidebarToggle.click();
@@ -950,14 +914,6 @@ console.log(JSON.stringify({{
   diagRevealedNodes,
   unlockToPower,
   unlockClearedPill,
-  layoutAfterTeamDenClick,
-  teamDenBtnPressed,
-  classicBtnReleased,
-  layoutAfterClassicClick,
-  classicBtnPressed,
-  teamDenPressedAfterEvent,
-  classicReleasedAfterEvent,
-  layoutCalls,
   beforeReinitClick,
   afterReinitClick,
   reinitMode,
@@ -987,13 +943,13 @@ console.log(JSON.stringify({{
         self.assertEqual(res["bannerAfterPower"], "none")
         self.assertEqual(res["eventsAfterPower"], ["standard", "power"])
 
-        # 3. Toggle back; theme and layout are untouched (full orthogonality).
+        # 3. Toggle back; theme and layout attribute remain untouched (full orthogonality).
         self.assertEqual(res["toggledMode"], "standard")
         self.assertEqual(res["storedAfterToggle"], "standard")
         self.assertIsNone(res["themeBefore"])
         self.assertIsNone(res["themeAfter"])
-        self.assertEqual(res["layoutBefore"], "classic")
-        self.assertEqual(res["layoutAfter"], "classic")
+        self.assertIsNone(res["layoutBefore"])
+        self.assertIsNone(res["layoutAfter"])
         self.assertEqual(res["bannerAfterToggle"], "flex")
 
         # 4. Search "warm" reveals only the matching advanced row, pill its card.
@@ -1042,16 +998,6 @@ console.log(JSON.stringify({{
         )
         self.assertEqual(res["unlockToPower"], "power")
         self.assertTrue(res["unlockClearedPill"])
-
-        # Appearance layout buttons delegate to WolfeDenTeamDenLayout.
-        self.assertEqual(res["layoutAfterTeamDenClick"], "team-den")
-        self.assertEqual(res["teamDenBtnPressed"], "true")
-        self.assertEqual(res["classicBtnReleased"], "false")
-        self.assertEqual(res["layoutAfterClassicClick"], "classic")
-        self.assertEqual(res["classicBtnPressed"], "true")
-        self.assertEqual(res["layoutCalls"], ["team-den", "classic"])
-        self.assertEqual(res["teamDenPressedAfterEvent"], "true")
-        self.assertEqual(res["classicReleasedAfterEvent"], "false")
 
         # Idempotent init: exactly one toggle per click.
         self.assertEqual(res["beforeReinitClick"], "standard")

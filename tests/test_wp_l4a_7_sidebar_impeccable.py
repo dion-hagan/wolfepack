@@ -71,17 +71,14 @@ class TestSidebarImpeccableStaticContracts(unittest.TestCase):
         self.assertIn("var(--", text)
 
     def test_polish_css_sizes_a11y_perf_responsive(self):
-        text = CSS_POLISH.read_text(encoding="utf-8")
-        self.assertIn("width: 36px;", text)
-        self.assertIn("height: 36px;", text)
+        text = re.sub(r"/\*[\s\S]*?\*/", "", CSS_POLISH.read_text(encoding="utf-8"))
+        self.assertNotIn('data-layout="team-den"', text)
         self.assertIn("width: 26px;", text)
         self.assertIn("height: 26px;", text)
         self.assertIn(":focus-visible", text)
         self.assertIn("@media (prefers-reduced-motion: reduce)", text)
-        self.assertIn("@keyframes tdPresenceRingCompositor", text)
         self.assertIn("contain: layout style", text)
         self.assertIn("min-height: 44px;", text)
-        self.assertIn("overflow: visible !important;", text)
 
     def test_alpha_and_emoji_pfp_fixes(self):
         alpha_css = ALPHA_CSS.read_text(encoding="utf-8")
@@ -188,7 +185,6 @@ class TestSidebarImpeccablePlaywrightE2E(unittest.TestCase):
     def _seed_sidebar_dom(self, page, theme: str):
         page.evaluate(
             """(theme) => {
-                document.documentElement.setAttribute("data-layout", "team-den");
                 document.documentElement.setAttribute("data-theme", theme);
                 document.body.classList.toggle("theme-light", theme === "light");
                 document.body.classList.toggle("light", theme === "light");
