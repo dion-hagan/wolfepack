@@ -13,7 +13,10 @@
     "ui.chat_cards": "1.0.0",
     "schedules.declarative": "1.0.0",
     "notifier.v1": "1.0.0",
-    "ui.saved_views": "1.0.0"
+    "ui.saved_views": "1.0.0",
+    "ui.cockpit_widgets": "1.0.0",
+    "ui.composer_actions": "1.0.0",
+    "ui.personas": "1.0.0"
   },
   "v1UiSlots": {
     "nav.primary": {
@@ -42,6 +45,21 @@
       "backingModule": "js/four-page-shell.js"
     },
     "thread.card": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "cockpit.widget": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "composer.action": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "command.palette": {
       "exclusive": false,
       "maxOwners": null,
       "backingModule": "js/plugin-slots.js"
