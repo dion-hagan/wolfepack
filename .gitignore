@@ -33,3 +33,9 @@ tests/_scratch/
 # only the .gitkeep placeholder is tracked.
 packages/wolfeden/assets/wolf-gifs/*
 !packages/wolfeden/assets/wolf-gifs/.gitkeep
+
+# Private / internal / local-only docs (business plans, financials, legal, secrets).
+# Everything under private/ (except this README) and docs/private/ is never committed.
+private/*
+!private/README.md
+docs/private/
