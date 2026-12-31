@@ -33,8 +33,10 @@
  *      wp-m2a.3 Phase 2): wires the controller + renderers into the real Team
  *      Den DOM — a #tdChannelsSection after #sessionList, a #tdChannelsView
  *      (backbar / 48px header / timeline / composer) inside #workspaceBody,
- *      a thread tab + body inside #sideDrawer, and its own EventSource on
- *      /api/events for the channel_* SSE fan-out. Driven by the Team Den
+ *      a thread tab + body inside #sideDrawer, and /api/events subscription
+ *      for the channel_* SSE fan-out (reusing the host bridge's shared SSE
+ *      hub when available, falling back to its own EventSource standalone).
+ *      Driven by the Team Den
  *      Phase 2 lifecycle (team-den-phase2.js): mounted on Team Den
  *      activation, torn down on Classic. Never self-initializes and never
  *      edits index.html (Monolith Freeze); threads/councils selection flows
@@ -2278,6 +2280,7 @@
     let alphas = [];
     let hiddenThreadSurface = [];
     let eventSource = null;
+    let sseUnsubscribers = [];
     // wp-m2a.7: > 0 while a selectChannel open fetch is in flight. The 1.2s
     // poll pulse (index.html renderSidebar -> phase2 onSidebarRendered ->
     // scheduleSidebarSync -> refreshSidebar -> syncProject) can land
@@ -3215,6 +3218,32 @@
     // --- SSE (channel_* events ride /api/events via _SIDEBAR_SSE_HUB) ----------
 
     function connectSse() {
+      const makeHandler = function (name) {
+        return function (ev) {
+          if (ui.destroyed) return;
+          let payload = null;
+          try {
+            payload = JSON.parse(String((ev && ev.data) || "{}"));
+          } catch (_) {
+            payload = null;
+          }
+          controller.handleSseEvent(name, payload || {});
+        };
+      };
+      if (typeof o.eventSource !== "function") {
+        const br = mountBridgeNow();
+        if (br && typeof br.subscribeEvents === "function") {
+          eventSource = null;
+          for (let i = 0; i < CHANNELS_SSE_EVENTS.length; i += 1) {
+            const name = CHANNELS_SSE_EVENTS[i];
+            try {
+              const unsub = br.subscribeEvents(name, makeHandler(name));
+              if (typeof unsub === "function") sseUnsubscribers.push(unsub);
+            } catch (_) { /* a missing listener never breaks the mount */ }
+          }
+          return;
+        }
+      }
       let es = null;
       try {
         if (typeof o.eventSource === "function") es = o.eventSource(SSE_ENDPOINT);
@@ -3230,21 +3259,19 @@
       for (let i = 0; i < CHANNELS_SSE_EVENTS.length; i += 1) {
         const name = CHANNELS_SSE_EVENTS[i];
         try {
-          es.addEventListener(name, function (ev) {
-            if (ui.destroyed) return;
-            let payload = null;
-            try {
-              payload = JSON.parse(String((ev && ev.data) || "{}"));
-            } catch (_) {
-              payload = null;
-            }
-            controller.handleSseEvent(name, payload || {});
-          });
+          es.addEventListener(name, makeHandler(name));
         } catch (_) { /* a missing listener never breaks the mount */ }
       }
     }
 
     function closeSse() {
+      if (sseUnsubscribers.length) {
+        const pending = sseUnsubscribers;
+        sseUnsubscribers = [];
+        for (let i = 0; i < pending.length; i += 1) {
+          mountSafeCall(pending[i], null);
+        }
+      }
       if (eventSource && typeof eventSource.close === "function") {
         mountSafeCall(function () { eventSource.close(); }, null);
       }

@@ -318,17 +318,39 @@ def _boot_den_page(browser_obj, server, width, height, fail_state=None):
     page.wait_for_function(
         "() => document.documentElement.getAttribute('data-layout') === 'team-den'",
         timeout=8000)
+    rail_sel = '[data-rail-project="%s"]' % PID
     try:
-        page.wait_for_selector('[data-rail-project="%s"]' % PID, timeout=25000)
+        page.wait_for_selector(rail_sel, state="attached", timeout=25000)
     except Exception:
         pytest.fail("rail tile for %s never appeared at %dx%d (layout=%s); "
                     "projects mock or rail rendering is broken"
                     % (PID, width, height,
                        page.evaluate("document.documentElement.getAttribute('data-layout')")))
+    # Mobile (<=820px, wp-06a.25): #projectRail is an off-canvas drawer
+    # (visibility: hidden) until opened via the bottom-bar Projects toggle.
+    opened_rail_drawer = False
     try:
-        page.click('[data-rail-project="%s"]' % PID, timeout=5000)
+        if not page.is_visible(rail_sel) and page.is_visible('[data-rail-toggle="1"]'):
+            page.click('[data-rail-toggle="1"]', timeout=3000)
+            page.wait_for_selector(rail_sel, state="visible", timeout=5000)
+            opened_rail_drawer = True
     except Exception:
-        _dispatch_click(page, '[data-rail-project="%s"]' % PID)
+        pass
+    try:
+        page.click(rail_sel, timeout=5000)
+    except Exception:
+        _dispatch_click(page, rail_sel)
+    if opened_rail_drawer:
+        try:
+            page.evaluate(
+                """() => {
+                    var app = document.getElementById('appRoot');
+                    var bd = document.getElementById('railDrawerBackdrop');
+                    if (app && app.classList.contains('rail-drawer-open') && bd) bd.click();
+                }"""
+            )
+        except Exception:
+            pass
     page.wait_for_timeout(1200)
     return context, page, api_log, page_errors
 
@@ -739,5 +761,91 @@ def test_channel_open_promise_rejection_shows_error_and_retry_desktop(browser, d
 
         assert not page_errors, \
             "page errors during the desktop rejection flow: %s" % page_errors[:5]
+    finally:
+        context.close()
+
+
+def test_team_den_shares_single_events_sse_stream_desktop(browser, den_server):
+    """Regression: Team Den channels must reuse index.html's single /api/events
+    EventSource instead of opening a second SSE connection per tab (which
+    exhausted Edge/Chromium's 6-connection HTTP/1.1 pool across 2 tabs)."""
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    context.add_init_script(
+        """(() => {
+            const Native = window.EventSource;
+            if (!Native) return;
+            window.__eventsSources = [];
+            class TrackedEventSource extends Native {
+                constructor(url, initDict) {
+                    super(url, initDict);
+                    try {
+                        if (String(url).includes("/api/events")) {
+                            window.__eventsSources.push(this);
+                        }
+                    } catch (_) {}
+                }
+            }
+            window.EventSource = TrackedEventSource;
+        })();"""
+    )
+    page = context.new_page()
+    api_log = []
+    page_errors = []
+    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+    page.route("**/api/**", _make_route_handler(api_log))
+    try:
+        page.goto(den_server + "/index.html", wait_until="load")
+        page.wait_for_timeout(1200)
+        try:
+            page.click("#layoutModeToggleBtn", timeout=5000)
+        except Exception:
+            _dispatch_click(page, "#layoutModeToggleBtn")
+        page.wait_for_function(
+            "() => document.documentElement.getAttribute('data-layout') === 'team-den'",
+            timeout=8000)
+        page.wait_for_selector('[data-rail-project="%s"]' % PID, timeout=25000)
+        try:
+            page.click('[data-rail-project="%s"]' % PID, timeout=5000)
+        except Exception:
+            _dispatch_click(page, '[data-rail-project="%s"]' % PID)
+        page.wait_for_timeout(1200)
+
+        _click_row(page, CID_GENERAL, "desktop shared SSE stream")
+        _wait_timeline_contains(page, "hello general", what="initial general timeline")
+
+        es_info = page.evaluate(
+            """() => ({
+                count: (window.__eventsSources || []).length,
+                urls: (window.__eventsSources || []).map(es => String(es.url || ""))
+            })"""
+        )
+        assert es_info["count"] == 1, \
+            "expected exactly 1 /api/events EventSource after Team Den activation, got %r" % es_info
+
+        page.evaluate(
+            """(args) => {
+                const es = window.__eventsSources[0];
+                const payload = JSON.stringify({
+                    project_id: args.pid,
+                    channel_id: args.cid,
+                    message: {
+                        id: "g-sse-1",
+                        seq: 9,
+                        ts: "2026-12-23T09:05:00Z",
+                        kind: "note",
+                        body: "shared sse live update",
+                        author: { kind: "agent", handle: "rook", display_name: "Rook" },
+                        meta: {},
+                        reactions: []
+                    }
+                });
+                es.dispatchEvent(new MessageEvent("channel_message", { data: payload }));
+            }""",
+            {"pid": PID, "cid": CID_GENERAL},
+        )
+        _wait_timeline_contains(page, "shared sse live update", what="shared SSE live update")
+
+        assert not page_errors, \
+            "page errors during shared SSE stream test: %s" % page_errors[:5]
     finally:
         context.close()
