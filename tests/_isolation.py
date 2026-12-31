@@ -221,6 +221,8 @@ _SANDBOX_ONLY_ENV_VARS = (
     # wp-3qi.6: update-tx Zone C state (update-tx.json / active-generation.json /
     # generations/) — keeps every test's A/B state machine off the live ~/.wolfepack.
     ("WOLFEPACK_LOCAL_DIR", ".wolfepack/local"),
+    # wp-4y0.75: Core SQLite WAL async job runner DB in Zone C.
+    ("WOLFEPACK_JOBS_DB_PATH", ".wolfepack/local/jobs.db"),
 )
 
 _SANDBOX_ROOT: pathlib.Path | None = None

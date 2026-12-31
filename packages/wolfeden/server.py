@@ -144,6 +144,8 @@ import plugin_personas as _plugin_personas  # noqa: E402  # wp-3qi.14: GET /api/
 import plugin_compute_providers as _plugin_compute_providers  # noqa: E402  # wp-3qi.15: GET /api/plugins/compute-providers
 import plugin_guide_extensions as _plugin_guide_extensions  # noqa: E402  # wp-3qi.15: GET /api/plugins/guide-extensions
 import plugin_companion_cards as _plugin_companion_cards  # noqa: E402  # wp-3qi.15: GET /api/plugins/companion-cards*
+import job_runner as _job_runner  # noqa: E402  # wp-4y0.75: Core SQLite WAL async job runner
+import job_routes as _job_routes  # noqa: E402  # wp-4y0.75: GET/POST /api/jobs* & SSE stream
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -5346,6 +5348,10 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
         try:
             if _CRON_SCHEDULER is not None:
                 _CRON_SCHEDULER.stop()
+        except Exception:
+            pass
+        try:
+            _job_runner.reset_default_job_runner()
         except Exception:
             pass
         try:
@@ -25410,6 +25416,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _plugin_companion_cards.handle_get_plugin_companion_cards(self, path):
             return
+        if _job_routes.handle_get_jobs(self, path, query, parts=parts, srv=sys.modules[__name__]):
+            return
         if path == "/pair" and len(parts) == 1:
             if DEMO_MODE:
                 self._json(403, {"ok": False, "error": "LAN pairing is disabled in demo mode"})
@@ -28596,6 +28604,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _hue_alerts_routes.handle_post_hue_alerts(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _remote_nodes_routes.handle_post_remote_nodes(self, path, parts, query, srv=sys.modules[__name__]):  # wp-1j5.12
+            return
+        if _job_routes.handle_post_jobs(self, path, parts=parts, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:
