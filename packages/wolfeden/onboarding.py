@@ -24,6 +24,7 @@ import os
 import pathlib
 import threading
 
+import onboarding_forge as _forge
 import projects as _projects
 
 __all__ = [
@@ -680,6 +681,73 @@ def handle_get_onboarding(handler, path: str, parts: list, query, *, srv=None) -
     return True
 
 
+_GENDER_TO_PRONOUNS_MAP = {
+    "male": "he/him",
+    "female": "she/her",
+    "neutral": "they/them",
+}
+
+
+def _resolve_den_lead_pfp_profile(handle: str, *, srv=None) -> dict:
+    """Best-effort forged-profile lookup for the Den Lead portrait cues (wp-gwn.1).
+
+    Reads the roster record the Welcome Forge registered through
+    ``POST /api/alphas`` when a council is reachable; falls back to a minimal
+    name-derived stand-in so the portrait job still queues with cues (the
+    avatar pipeline fills the rest). Pre-existing roster records that only
+    persist ``gender`` have ``pronouns`` inferred cleanly. Never raises.
+    """
+    rec: dict = {}
+    council = getattr(srv, "_council", None)
+    if council is not None:
+        try:
+            found = council.find_alpha(handle)
+            if isinstance(found, dict):
+                rec = found
+        except Exception:
+            rec = {}
+    raw_traits = rec.get("traits")
+    if not isinstance(raw_traits, list):
+        raw_traits = []
+    gender = str(rec.get("gender") or "").strip().lower()
+    pronouns = str(rec.get("pronouns") or "").strip()
+    if not pronouns and gender in _GENDER_TO_PRONOUNS_MAP:
+        pronouns = _GENDER_TO_PRONOUNS_MAP[gender]
+    return {
+        "name": str(rec.get("name") or "").strip() or handle.capitalize(),
+        "pronouns": pronouns,
+        "gender": gender,
+        "traits": [str(t).strip() for t in raw_traits if str(t).strip()],
+        "emoji": str(rec.get("emoji") or "").strip(),
+    }
+
+
+def _maybe_enqueue_den_lead_pfp(body: dict, updated: dict, *, srv=None) -> dict | None:
+    """Queue the async Den Lead portrait when a PATCH completes ``den_lead_setup``.
+
+    wp-gwn.1: the Welcome Forge submits the Den Lead's name/pronouns/traits
+    through ``POST /api/alphas`` plus this PATCH; the ``pfp.generate`` render
+    is enqueued here, non-blocking on the Core SQLite WAL runner, and reported
+    as ``pfp_job`` on the response so the frontend can watch it live. Any
+    failure degrades to a ``skipped`` ``pfp_job`` (pronoun-emoji fallback) —
+    Den Lead creation and the Shift 1 redirect are never blocked.
+    """
+    if not isinstance(body, dict) or str(body.get("step") or "").strip() != "den_lead_setup":
+        return None
+    steps = (updated or {}).get("steps") if isinstance(updated, dict) else None
+    step_rec = steps.get("den_lead_setup") if isinstance(steps, dict) else None
+    if not isinstance(step_rec, dict) or str(step_rec.get("status") or "") != "done":
+        return None
+    handle = str(body.get("alpha_handle") or step_rec.get("alpha_handle") or "").strip()
+    if not handle:
+        return None
+    try:
+        profile = _resolve_den_lead_pfp_profile(handle, srv=srv)
+        return _forge.enqueue_den_lead_pfp_job(profile, handle=handle, srv=srv)
+    except Exception:
+        return None
+
+
 def handle_patch_onboarding(handler, path: str, parts: list, *, srv=None) -> bool:
     """Handle ``PATCH /api/onboarding`` (Human/CEO only, demo mode 403)."""
     if not _is_onboarding_path(parts):
@@ -712,5 +780,11 @@ def handle_patch_onboarding(handler, path: str, parts: list, *, srv=None) -> boo
     except ValueError as exc:
         handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_onboarding_patch"})
         return True
-    handler._json(200, {"ok": True, **updated, "nudge": compute_nudge(updated)})
+    # wp-gwn.1: completing den_lead_setup queues the Den Lead's async portrait
+    # render; the descriptor rides along as ``pfp_job`` (never a failure path).
+    pfp_job = _maybe_enqueue_den_lead_pfp(body, updated, srv=srv)
+    response: dict = {"ok": True, **updated, "nudge": compute_nudge(updated)}
+    if pfp_job:
+        response["pfp_job"] = pfp_job
+    handler._json(200, response)
     return True

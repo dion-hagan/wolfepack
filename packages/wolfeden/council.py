@@ -332,6 +332,19 @@ def upsert_alpha(payload, path=None, *, reject_existing=False) -> dict:
             raise ValueError("Alpha emoji must be <= 16 safe characters")
         emoji = raw_emoji or str(existing.get("emoji") or "").strip()
 
+        raw_pronouns = (
+            " ".join(str(payload["pronouns"]).split()).lower()
+            if "pronouns" in payload and payload["pronouns"] is not None
+            else ""
+        )
+        if raw_pronouns and (
+            len(raw_pronouns) > 32
+            or any(ch in raw_pronouns for ch in "<>\"'&")
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_pronouns)
+        ):
+            raise ValueError("Alpha pronouns must be <= 32 safe characters")
+        pronouns = raw_pronouns or str(existing.get("pronouns") or "").strip()
+
         record = copy.deepcopy(existing) if existing else {}
         record.update(
             {
@@ -351,6 +364,8 @@ def upsert_alpha(payload, path=None, *, reject_existing=False) -> dict:
         )
         if emoji:
             record["emoji"] = emoji
+        if pronouns:
+            record["pronouns"] = pronouns
 
         if existing_idx is not None:
             alphas[existing_idx] = record

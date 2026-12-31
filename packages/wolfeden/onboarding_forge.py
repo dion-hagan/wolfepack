@@ -12,6 +12,11 @@ Stdlib-only helper module kept cleanly outside the frozen ``server.py`` and
   semi-randomized cycler with zero repeats before wraparound.
 - Welcome Forge payload builder & submission validator returning Den Lead
   registration fields plus Shift 1 redirect metadata.
+- Async Den Lead portrait job (wp-gwn.1): style/prompt cue derivation from
+  the forged profile and a never-raises ``pfp.generate`` enqueue on the Core
+  SQLite WAL job runner (``avatar_jobs.enqueue_pfp_generate``), reported as a
+  ``pfp_job`` descriptor with the pronoun-emoji fallback and the
+  ``#settings-pfp`` settings deep link.
 """
 
 from __future__ import annotations
@@ -31,11 +36,19 @@ __all__ = [
     "PRONOUN_EMOJI_MAP",
     "PRONOUN_OPTIONS",
     "STARTER_PERSONAS",
+    "PFP_SETTINGS_URL",
+    "PFP_SETTINGS_HASH",
+    "PFP_JOB_STATUS_QUEUED",
+    "PFP_JOB_STATUS_SKIPPED",
     "pronoun_to_emoji",
     "validate_traits",
     "cycle_starter_persona",
     "build_welcome_forge_payload",
     "validate_and_normalize_forge_submission",
+    "derive_den_lead_handle",
+    "pronouns_to_gender",
+    "build_den_lead_pfp_cues",
+    "enqueue_den_lead_pfp_job",
 ]
 
 WOLFE_GREETING = (
@@ -340,4 +353,250 @@ def validate_and_normalize_forge_submission(payload: dict) -> dict[str, object]:
         "traits": traits,
         "persona_id": persona_id,
         "redirect_to": SHIFT_1_REDIRECT,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Async Den Lead portrait job (wp-gwn.1)
+# ---------------------------------------------------------------------------
+
+#: Deep link the success banner points at (Settings -> Den Lead PFP).
+PFP_SETTINGS_URL = "/#settings-pfp"
+PFP_SETTINGS_HASH = "#settings-pfp"
+
+#: ``pfp_job.status`` values. ``queued`` means a render is on the runner;
+#: ``skipped`` means the pronoun-emoji PFP stays and nothing was queued.
+PFP_JOB_STATUS_QUEUED = "queued"
+PFP_JOB_STATUS_SKIPPED = "skipped"
+
+#: Handle slugs accepted by the avatar pipeline (mirrors its ``_HANDLE_RE``).
+_PFP_HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+#: Fallback handle when a name cannot be sluged (mirrors the wizard).
+_PFP_HANDLE_FALLBACK = "wolfe"
+
+#: Local mirrors of the pipeline's style-word sanitizer, kept here so this
+#: module stays stdlib-only and importable even if the avatar stack is broken.
+_PFP_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_PFP_STYLE_UNSAFE_RE = re.compile(r"[^a-z0-9 _-]+")
+_PFP_WS_RE = re.compile(r"\s+")
+_PFP_MAX_STYLE_WORDS = 3
+_PFP_MAX_STYLE_WORD_CHARS = 32
+
+#: Pronouns -> roster ``gender`` field (mirrors the wizard's pronounsToGender).
+_PRONOUN_GENDER_MAP = {"he/him": "male", "she/her": "female"}
+
+
+def derive_den_lead_handle(name: str) -> str:
+    """Slug a Den Lead name into an Alpha handle (mirrors the wizard's
+    ``deriveAlphaHandle``): lowercase, ``[^a-z0-9_-]`` -> ``-``, trimmed,
+    clipped to 24 chars; a name that cannot start with ``[a-z0-9]`` falls
+    back to ``wolfe``."""
+    slug = _SLUG_CLEAN_RE.sub("-", _collapse_ws(str(name or "")).lower())
+    slug = slug.strip("-")[:24].rstrip("-")
+    if not slug or slug[0] not in "abcdefghijklmnopqrstuvwxyz0123456789":
+        return _PFP_HANDLE_FALLBACK
+    return slug
+
+
+def pronouns_to_gender(pronouns: str) -> str:
+    """Map pronouns to the roster ``gender`` field (mirrors the wizard):
+    ``he/him`` -> ``male``, ``she/her`` -> ``female``, everything else
+    (including ``they/them`` and ``any``) -> ``neutral``."""
+    return _PRONOUN_GENDER_MAP.get(_normalize_pronouns(pronouns), "neutral")
+
+
+def _sanitize_pfp_style_words(raw: object) -> list[str]:
+    """Dependency-free mirror of ``avatar_pipeline.sanitize_style_words``:
+    lowercase, strip HTML tags, control chars -> space, drop unsafe
+    punctuation, dedupe, clip each word to 32 chars, keep at most 3."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        candidates: list[object] = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        candidates = list(raw)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if item is None:
+            continue
+        text = _PFP_HTML_TAG_RE.sub(" ", str(item))
+        text = "".join(ch if ch.isprintable() else " " for ch in text)
+        text = _PFP_STYLE_UNSAFE_RE.sub(" ", text.lower())
+        text = _PFP_WS_RE.sub(" ", text).strip(" -_")
+        if not text:
+            continue
+        text = text[:_PFP_MAX_STYLE_WORD_CHARS].strip(" -_")
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+        if len(out) >= _PFP_MAX_STYLE_WORDS:
+            break
+    return out
+
+
+def build_den_lead_pfp_cues(profile: dict) -> dict:
+    """Derive portrait style/prompt cues from a forged Den Lead profile.
+
+    Accepts the Welcome Forge submission shape (``name``, ``pronouns``,
+    ``emoji``, ``traits``, optional ``alpha_handle`` / ``persona_id``) and
+    returns the cue bundle the async ``pfp.generate`` payload carries:
+    a pipeline-ready ``alpha_rec`` (the Den Lead's name, pronouns and 3-5
+    traits drive the derived prompt) plus sanitized ``style_words``.
+    Defensive by design: unusable input degrades to defaults instead of
+    raising, so cue building can never break Den Lead creation.
+    """
+    src = profile if isinstance(profile, dict) else {}
+
+    name = _collapse_ws(str(src.get("name") or ""))[:MAX_NAME_LENGTH]
+    if not name:
+        name = DEFAULT_DEN_LEAD_NAME
+
+    raw_pronouns = src.get("pronouns")
+    pronouns = _normalize_pronouns(raw_pronouns) if isinstance(raw_pronouns, str) else ""
+    if pronouns not in PRONOUN_EMOJI_MAP:
+        pronouns = ""
+
+    raw_traits = src.get("traits")
+    # Style words sanitize from the RAW traits: the trait loop below turns
+    # angle brackets into spaces, which would shred ``<b>calm</b>`` into
+    # ``b calm b`` before the tag stripper ever saw it.
+    style_source = raw_traits
+    if isinstance(raw_traits, str):
+        raw_traits = [part for part in raw_traits.split(",") if part.strip()]
+    elif not isinstance(raw_traits, (list, tuple)):
+        raw_traits = []
+    traits: list[str] = []
+    seen: set[str] = set()
+    for item in raw_traits:
+        text = _collapse_ws(str(item or ""))
+        if not text:
+            continue
+        text = _CONTROL_CHAR_RE.sub(" ", text)
+        text = _HTML_ANGLE_RE.sub(" ", text)
+        text = text[:MAX_TRAIT_LENGTH]
+        lowered = text.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        traits.append(text)
+        if len(traits) >= MAX_TRAITS:
+            break
+
+    raw_emoji = src.get("emoji")
+    emoji = _collapse_ws(str(raw_emoji)) if isinstance(raw_emoji, str) else ""
+    if not emoji or len(emoji) > MAX_EMOJI_LENGTH:
+        emoji = pronoun_to_emoji(pronouns)
+
+    raw_handle = src.get("alpha_handle")
+    if not isinstance(raw_handle, str) or not raw_handle.strip():
+        raw_handle = src.get("handle")
+    handle = raw_handle.strip().lstrip("@").lower() if isinstance(raw_handle, str) else ""
+    if not _PFP_HANDLE_RE.match(handle):
+        handle = derive_den_lead_handle(name)
+
+    raw_gender = _collapse_ws(str(src.get("gender") or "")).lower()
+    if raw_gender and not any(ch in raw_gender for ch in "<>\"'&") and not _CONTROL_CHAR_RE.search(raw_gender):
+        raw_gender = raw_gender[:32]
+    else:
+        raw_gender = ""
+    gender = pronouns_to_gender(pronouns) if pronouns else raw_gender
+    return {
+        "handle": handle,
+        "name": name,
+        "pronouns": pronouns,
+        "gender": gender,
+        "emoji": emoji,
+        "traits": traits,
+        "style_words": _sanitize_pfp_style_words(style_source),
+        "alpha_rec": {
+            "handle": handle,
+            "name": name,
+            "gender": gender,
+            "traits": list(traits),
+            "pronouns": pronouns,
+            "emoji": emoji,
+        },
+    }
+
+
+def _skipped_pfp_job(reason: str, fallback_emoji: str) -> dict:
+    return {
+        "status": PFP_JOB_STATUS_SKIPPED,
+        "reason": reason,
+        "fallback_emoji": fallback_emoji,
+    }
+
+
+def enqueue_den_lead_pfp_job(
+    profile: dict,
+    *,
+    handle: str | None = None,
+    runner=None,
+    srv=None,
+    skip_pfp: bool = False,
+    demo: bool | None = None,
+) -> dict:
+    """Queue the Den Lead's async ``pfp.generate`` portrait render (wp-gwn.1).
+
+    Non-blocking and never raises: every failure mode — ``skip_pfp``, demo
+    mode, a missing/unusable handle, a broken runner — degrades to
+    ``{"status": "skipped", "reason": ..., "fallback_emoji": ...}`` so the
+    pronoun-emoji PFP stays and Den Lead creation is never blocked. On
+    success returns the ``pfp_job`` descriptor the frontend watches::
+
+        {"job_id", "stream_url", "status": "queued", "fallback_emoji",
+         "settings_url", "handle", "name", "avatar_url"}
+
+    Style/prompt cues come from :func:`build_den_lead_pfp_cues` (name,
+    pronouns and the 3-5 traits). Dedupe is the runner's per-handle
+    idempotency key: a second forge while a render is active re-attaches to
+    the same job instead of stacking a duplicate render.
+    """
+    cues = build_den_lead_pfp_cues(profile)
+    emoji = cues["emoji"] or DEFAULT_EMOJI
+
+    is_demo = bool(demo) if demo is not None else bool(getattr(srv, "DEMO_MODE", False))
+    if skip_pfp:
+        return _skipped_pfp_job("skip_pfp", emoji)
+    if is_demo:
+        return _skipped_pfp_job("demo_mode", emoji)
+
+    target = str(handle or "").strip().lstrip("@").lower() or cues["handle"]
+    if not target:
+        return _skipped_pfp_job("missing_handle", emoji)
+    if not _PFP_HANDLE_RE.match(target):
+        return _skipped_pfp_job("invalid_handle", emoji)
+
+    try:
+        import avatar_jobs as _avatar_jobs
+    except Exception:
+        return _skipped_pfp_job("avatar_jobs_unavailable", emoji)
+
+    payload = {
+        "alpha_rec": cues["alpha_rec"],
+        "style_words": cues["style_words"],
+    }
+    try:
+        job = _avatar_jobs.enqueue_pfp_generate(target, payload=payload, runner=runner)
+    except Exception:
+        return _skipped_pfp_job("enqueue_failed", emoji)
+
+    job_id = str((job or {}).get("id") or "").strip()
+    if not job_id:
+        return _skipped_pfp_job("enqueue_failed", emoji)
+
+    return {
+        "job_id": job_id,
+        "stream_url": "/api/jobs/%s/stream" % job_id,
+        "status": PFP_JOB_STATUS_QUEUED,
+        "fallback_emoji": emoji,
+        "settings_url": PFP_SETTINGS_URL,
+        "handle": target,
+        "name": cues["name"],
+        "avatar_url": "/api/alphas/%s/avatar" % target,
     }
