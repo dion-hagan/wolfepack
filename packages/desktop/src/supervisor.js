@@ -12,6 +12,9 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 2000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 const DEFAULT_MAX_HEALTH_ATTEMPTS = 60;
 const DEFAULT_STOP_TIMEOUT_MS = 5000;
+const DEFAULT_DIAGNOSTICS_TIMEOUT_MS = 15000;
+const MAX_DIAGNOSTICS_BYTES = 64 * 1024;
+const DEFAULT_DIAGNOSTICS_ARGS = Object.freeze(["den", "diagnostics"]);
 const MAX_LOG_LINES = 200;
 
 const ALLOWED_EXTERNAL_SCHEMES = new Set(["http:", "https:"]);
@@ -190,6 +193,284 @@ function safeFetchResponseOk(res) {
     return false;
   }
   return res.status >= 200 && res.status < 400;
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function stripAnsi(text) {
+  return String(text || "").replace(ANSI_ESCAPE_RE, "");
+}
+
+function createBoundedCollector(maxBytes) {
+  const limit = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DIAGNOSTICS_BYTES;
+  const chunks = [];
+  let totalBytes = 0;
+
+  return {
+    push(chunk) {
+      if (chunk === null || chunk === undefined || totalBytes >= limit) {
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      if (buf.length === 0) {
+        return;
+      }
+      const remaining = limit - totalBytes;
+      if (buf.length <= remaining) {
+        chunks.push(buf);
+        totalBytes += buf.length;
+      } else {
+        chunks.push(buf.subarray(0, remaining));
+        totalBytes = limit;
+      }
+    },
+    toString() {
+      if (chunks.length === 0) {
+        return "";
+      }
+      return Buffer.concat(chunks, totalBytes).toString("utf8");
+    },
+  };
+}
+
+function truncateSingleLine(text, maxLen = 180) {
+  const collapsed = String(text || "").replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxLen) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/**
+ * Extract a concise, human-readable single-line summary from a diagnostics
+ * command result for desktop notifications. Never throws on empty or non-JSON output.
+ */
+function buildDiagnosticsSummary(result) {
+  try {
+    if (!result || typeof result !== "object") {
+      return "Diagnostics unavailable.";
+    }
+    if (result.timedOut) {
+      const ms = Number(result.timeoutMs);
+      return Number.isFinite(ms) && ms > 0
+        ? `Diagnostics timed out after ${ms}ms.`
+        : "Diagnostics timed out.";
+    }
+
+    const rawStdout = stripAnsi(result.stdout || "").trim();
+    const rawStderr = stripAnsi(result.stderr || "").trim();
+
+    if (rawStdout.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawStdout);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const parts = [];
+          if (parsed.den && typeof parsed.den === "object") {
+            if (parsed.den.running) {
+              const sessions = Number.isFinite(parsed.den.sessions) ? parsed.den.sessions : 0;
+              parts.push(`WolfeDen online (${sessions} sessions)`);
+            } else {
+              parts.push("WolfeDen offline");
+            }
+          }
+          if (parsed.howl && typeof parsed.howl === "object" && parsed.howl.version) {
+            parts.push(`howl ${parsed.howl.version}`);
+          }
+          if (parsed.redaction && typeof parsed.redaction === "object" && Number.isFinite(parsed.redaction.total)) {
+            parts.push(`${parsed.redaction.total} redactions`);
+          }
+          if (parts.length > 0) {
+            return truncateSingleLine(parts.join(" · "));
+          }
+        }
+      } catch {
+        // Non-JSON or truncated JSON; fall through to line-based extraction.
+      }
+    }
+
+    if (!result.ok && result.error) {
+      return truncateSingleLine(`Diagnostics failed: ${result.error}`);
+    }
+
+    const sourceText = result.ok ? rawStdout || rawStderr : rawStderr || rawStdout;
+    if (sourceText) {
+      const lines = sourceText
+        .split(/\r?\n/)
+        .map((line) => line.replace(/[│┃║]/g, " ").replace(/\s+/g, " ").trim())
+        .filter((line) => line.length > 0 && !/^[┌┐└┘├┤┬┴┼─━═╭╮╰╯+\-\s]+$/.test(line));
+
+      const preferred = lines.find((line) =>
+        /\b(online|offline|healthy|unhealthy|error|failed|collected|redactions)\b/i.test(line),
+      );
+      if (preferred) {
+        return truncateSingleLine(preferred);
+      }
+      if (lines.length > 0) {
+        return truncateSingleLine(lines[0]);
+      }
+    }
+
+    if (result.ok) {
+      return "Diagnostics completed successfully.";
+    }
+    if (typeof result.code === "number") {
+      return `Diagnostics failed (exit code ${result.code}).`;
+    }
+    return "Diagnostics failed.";
+  } catch {
+    return "Diagnostics completed.";
+  }
+}
+
+/**
+ * Run `howl den diagnostics` with shell:false, windowsHide:true, a hard
+ * timeout, and bounded stdout/stderr capture.
+ */
+function runDiagnostics(options = {}) {
+  const howlBin = resolveHowlBinary(options);
+  const args = Array.isArray(options.args) && options.args.length > 0
+    ? options.args.map((arg) => String(arg))
+    : DEFAULT_DIAGNOSTICS_ARGS.slice();
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : DEFAULT_DIAGNOSTICS_TIMEOUT_MS;
+  const maxBytes = Number.isInteger(options.maxBytes) && options.maxBytes > 0
+    ? options.maxBytes
+    : MAX_DIAGNOSTICS_BYTES;
+  const platform = options.platform || process.platform;
+  const spawnImpl = options.spawnImpl || spawn;
+
+  return new Promise((resolve) => {
+    const stdoutBuf = createBoundedCollector(maxBytes);
+    const stderrBuf = createBoundedCollector(maxBytes);
+    let settled = false;
+    let timedOut = false;
+    let spawnError = null;
+    let exitFallbackTimer = null;
+    let proc = null;
+
+    const clearTimers = () => {
+      clearTimeout(timeoutTimer);
+      if (exitFallbackTimer) {
+        clearImmediate(exitFallbackTimer);
+        exitFallbackTimer = null;
+      }
+    };
+
+    const finalize = (code) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimers();
+      const stdout = stdoutBuf.toString();
+      const stderr = stderrBuf.toString();
+      const normalizedCode = typeof code === "number" ? code : null;
+      const error = timedOut
+        ? `diagnostics timed out after ${timeoutMs}ms`
+        : spawnError;
+      const ok = !timedOut && !spawnError && normalizedCode === 0;
+      const summary = buildDiagnosticsSummary({
+        ok,
+        code: normalizedCode,
+        timedOut,
+        timeoutMs,
+        stdout,
+        stderr,
+        error,
+      });
+      resolve({
+        ok,
+        code: normalizedCode,
+        timedOut,
+        summary,
+        stdout,
+        stderr,
+        error,
+      });
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      if (proc && (proc.exitCode === null || proc.exitCode === undefined)) {
+        try {
+          if (platform === "win32") {
+            const hasPid = Number.isInteger(proc.pid) && proc.pid > 0;
+            let taskkillSpawned = false;
+            if (hasPid) {
+              try {
+                const killer = spawnImpl("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+                  stdio: "ignore",
+                  windowsHide: true,
+                  shell: false,
+                });
+                if (killer && typeof killer.on === "function") {
+                  killer.on("error", () => {
+                    if (proc.exitCode === null || proc.exitCode === undefined) {
+                      try {
+                        proc.kill();
+                      } catch {
+                        // Process may already be gone.
+                      }
+                    }
+                  });
+                }
+                taskkillSpawned = true;
+              } catch {
+                taskkillSpawned = false;
+              }
+            }
+            if (!taskkillSpawned) {
+              proc.kill();
+            }
+          } else {
+            proc.kill("SIGKILL");
+          }
+        } catch {
+          // Process may already be gone.
+        }
+      }
+      finalize(null);
+    }, timeoutMs);
+    if (typeof timeoutTimer.unref === "function") {
+      timeoutTimer.unref();
+    }
+
+    try {
+      proc = spawnImpl(howlBin, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        shell: false,
+      });
+    } catch (err) {
+      spawnError = err && err.message ? err.message : String(err);
+      finalize(null);
+      return;
+    }
+
+    if (proc.stdout && typeof proc.stdout.on === "function") {
+      proc.stdout.on("data", (chunk) => stdoutBuf.push(chunk));
+    }
+    if (proc.stderr && typeof proc.stderr.on === "function") {
+      proc.stderr.on("data", (chunk) => stderrBuf.push(chunk));
+    }
+    if (typeof proc.on === "function") {
+      proc.on("error", (err) => {
+        spawnError = err && err.message ? err.message : String(err);
+        finalize(null);
+      });
+      proc.on("close", (code) => {
+        finalize(code);
+      });
+      proc.on("exit", (code) => {
+        if (!settled && !exitFallbackTimer) {
+          exitFallbackTimer = setImmediate(() => finalize(code));
+        }
+      });
+    } else {
+      finalize(0);
+    }
+  });
 }
 
 /**
@@ -686,10 +967,20 @@ function createSupervisor(options = {}) {
     return getStatus();
   }
 
+  function runSupervisorDiagnostics(diagOptions = {}) {
+    return runDiagnostics({
+      howlBin,
+      platform,
+      spawnImpl,
+      ...diagOptions,
+    });
+  }
+
   return {
     start,
     stop,
     checkHealth,
+    runDiagnostics: runSupervisorDiagnostics,
     getStatus,
     getRecentLogs,
     origin,
@@ -705,6 +996,8 @@ module.exports = {
   DEFAULT_PORT,
   DEFAULT_MAX_CRASH_RETRIES,
   DEFAULT_BACKOFF_MS,
+  DEFAULT_DIAGNOSTICS_TIMEOUT_MS,
+  MAX_DIAGNOSTICS_BYTES,
   ALLOWED_EXTERNAL_SCHEMES,
   MAX_LOG_LINES,
   normalizeHost,
@@ -714,5 +1007,7 @@ module.exports = {
   isAllowedExternalUrl,
   buildHowlArgs,
   resolveHowlBinary,
+  buildDiagnosticsSummary,
+  runDiagnostics,
   createSupervisor,
 };

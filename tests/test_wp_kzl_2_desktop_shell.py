@@ -6,6 +6,7 @@ import json
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import unittest
 
@@ -17,6 +18,9 @@ SRC_DIR = DESKTOP_DIR / "src"
 PKG_JSON = DESKTOP_DIR / "package.json"
 BUILDER_YML = DESKTOP_DIR / "electron-builder.yml"
 INSTALLER_NSH = DESKTOP_DIR / "build" / "installer.nsh"
+ICON_SCRIPT = DESKTOP_DIR / "scripts" / "generate_icons.py"
+ICON_PNG = DESKTOP_DIR / "build" / "icon.png"
+ICON_ICO = DESKTOP_DIR / "build" / "icon.ico"
 MAIN_JS = SRC_DIR / "main.js"
 PRELOAD_JS = SRC_DIR / "preload.js"
 SUPERVISOR_JS = SRC_DIR / "supervisor.js"
@@ -33,6 +37,7 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
             PKG_JSON,
             BUILDER_YML,
             INSTALLER_NSH,
+            ICON_SCRIPT,
             MAIN_JS,
             PRELOAD_JS,
             SUPERVISOR_JS,
@@ -63,12 +68,61 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
         self.assertIn("pack:win", scripts)
         self.assertIn("electron-builder --win nsis --dir", scripts["pack:win"])
 
+    def test_branded_icon_assets_valid(self) -> None:
+        self.assertTrue(ICON_PNG.is_file(), f"Missing icon PNG: {ICON_PNG}")
+        png_bytes = ICON_PNG.read_bytes()
+        self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "Invalid PNG signature")
+        ihdr_len = struct.unpack(">I", png_bytes[8:12])[0]
+        self.assertEqual(ihdr_len, 13)
+        self.assertEqual(png_bytes[12:16], b"IHDR")
+        width, height, bit_depth, color_type = struct.unpack(">IIBB", png_bytes[16:26])
+        self.assertEqual((width, height, bit_depth, color_type), (256, 256, 8, 6))
+
+        self.assertTrue(ICON_ICO.is_file(), f"Missing icon ICO: {ICON_ICO}")
+        ico_bytes = ICON_ICO.read_bytes()
+        self.assertGreaterEqual(len(ico_bytes), 6)
+        reserved, ico_type, count = struct.unpack("<HHH", ico_bytes[:6])
+        self.assertEqual((reserved, ico_type), (0, 1), "Invalid ICO header")
+        self.assertGreaterEqual(count, 4, f"Expected >=4 ICO frames, found {count}")
+
+        sizes_found: set[int] = set()
+        for idx in range(count):
+            entry_off = 6 + idx * 16
+            w, h, _colors, _res, _planes, _bpp, size_bytes, data_off = struct.unpack(
+                "<BBBBHHII", ico_bytes[entry_off : entry_off + 16]
+            )
+            dim_w = 256 if w == 0 else w
+            dim_h = 256 if h == 0 else h
+            self.assertEqual(dim_w, dim_h, f"ICO frame {idx} is not square: {dim_w}x{dim_h}")
+            payload = ico_bytes[data_off : data_off + size_bytes]
+            self.assertEqual(len(payload), size_bytes, f"Truncated ICO frame {idx}")
+            self.assertTrue(payload.startswith(b"\x89PNG\r\n\x1a\n"), f"ICO frame {idx} is not PNG")
+            pw, ph = struct.unpack(">II", payload[16:24])
+            self.assertEqual((pw, ph), (dim_w, dim_h), f"ICO frame {idx} IHDR mismatch")
+            sizes_found.add(dim_w)
+
+        self.assertTrue(
+            {16, 32, 48, 256}.issubset(sizes_found),
+            f"Missing expected ICO frame sizes; found {sorted(sizes_found)}",
+        )
+
     def test_electron_builder_yaml_contract(self) -> None:
         cfg = yaml.safe_load(BUILDER_YML.read_text(encoding="utf-8"))
         self.assertIsInstance(cfg, dict)
         self.assertTrue(cfg.get("asar"))
         self.assertEqual(cfg.get("appId"), "dev.wolfepack.desktop")
         self.assertEqual(cfg.get("productName"), "WolfeDen")
+
+        extra = cfg.get("extraResources", [])
+        icon_entry = next(
+            (e for e in extra if isinstance(e, dict) and e.get("from") == "build"),
+            None,
+        )
+        self.assertIsNotNone(icon_entry, "extraResources missing build icon entry")
+        assert icon_entry is not None
+        self.assertEqual(icon_entry.get("to"), ".")
+        self.assertIn("icon.ico", icon_entry.get("filter", []))
+        self.assertIn("icon.png", icon_entry.get("filter", []))
 
         win = cfg.get("win", {})
         targets = win.get("target", [])
@@ -79,8 +133,15 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
         self.assertIn("oneClick", nsis)
         self.assertTrue(nsis.get("allowToChangeInstallationDirectory"))
         self.assertFalse(nsis.get("deleteAppDataOnUninstall", True))
+        self.assertEqual(nsis.get("installerIcon"), "build/icon.ico")
+        self.assertEqual(nsis.get("uninstallerIcon"), "build/icon.ico")
+        self.assertEqual(nsis.get("installerHeaderIcon"), "build/icon.ico")
         self.assertEqual(nsis.get("include"), "build/installer.nsh")
         self.assertTrue((DESKTOP_DIR / nsis["include"]).is_file())
+
+        publish = cfg.get("publish", {})
+        self.assertEqual(publish.get("owner"), "dion-hagan")
+        self.assertEqual(publish.get("repo"), "wolfepack")
 
     def test_security_posture_and_shell_invariants(self) -> None:
         main_src = MAIN_JS.read_text(encoding="utf-8")
@@ -118,17 +179,25 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
         self.assertIn("isAllowedInternalUrl", main_src)
         self.assertIn("shell.openExternal", main_src)
 
-        # System tray menu + autostart toggle
+        # System tray menu + autostart toggle + branded icon wiring
         self.assertIn("new Tray(", main_src)
+        self.assertIn("resolveAppIconPath", main_src)
+        self.assertIn("createAppIcon", main_src)
+        self.assertRegex(main_src, r"icon\s*:\s*appIcon")
+        self.assertIn("createAppIcon()", main_src)
         for label in (
             "Open WolfeDen",
+            "Open First-Run Guide",
             "Check Health",
+            "Run Diagnostics",
             "Open Logs / Diagnostics",
             "Start on Login",
             "Quit WolfeDen",
         ):
             self.assertIn(label, main_src, f"Missing tray menu label: {label}")
         self.assertIn("setLoginItemSettings", main_src)
+        self.assertIn("supervisor.runDiagnostics()", main_src)
+        self.assertIn("`${DEN_ORIGIN}/?onboarding=1`", main_src)
 
         # Narrow contextBridge surface in preload.js (no raw ipcRenderer leak)
         self.assertIn('contextBridge.exposeInMainWorld("wolfedenDesktop"', preload_src)
@@ -151,9 +220,11 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
         self.assertNotRegex(bridge_body, r"\bipcRenderer\s*[:,}]")
         self.assertNotRegex(bridge_body, r"return\s+ipcRenderer\s*[;,\n}]")
 
-        # Supervisor never uses shell interpolation
+        # Supervisor never uses shell interpolation and exports diagnostics helpers
         self.assertRegex(supervisor_src, r"shell\s*:\s*false")
         self.assertNotRegex(supervisor_src, r"shell\s*:\s*true")
+        self.assertIn("runDiagnostics", supervisor_src)
+        self.assertIn("buildDiagnosticsSummary", supervisor_src)
 
     def test_splash_html_matches_dark_obsidian_tokens_and_has_csp(self) -> None:
         splash = SPLASH_HTML.read_text(encoding="utf-8")
