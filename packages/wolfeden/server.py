@@ -11307,6 +11307,10 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
     Delivers the option's *text reply only*. The recommended option's ``api_action``
     is deliberately never invoked here, whatever its tier, so an unattended timer can
     never fire a state-changing endpoint on the operator's behalf.
+
+    Tier-3 cards (wp-06a.94) are never auto-picked at all: the sweep skips
+    them (counted as ``tier3_blocked``) and leaves them open for explicit
+    human CEO approval, even when Auto Decision-Card Mode is enabled.
     """
     if not _AUTO_DECIDE_SWEEP_LOCK.acquire(blocking=False):
         return {"ok": True, "skipped": "busy", "decided": 0}
@@ -11329,6 +11333,7 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
             deliver_fn = _deliver_bridge_message_to_thread
 
         decided = 0
+        tier3_blocked = 0
         for rec in due:
             try:
                 fresh = _task_ledger.get_commitment(rec["id"], path=ledger_path)
@@ -11340,6 +11345,13 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
                 continue
             rec_meta = fresh.get("meta") if isinstance(fresh.get("meta"), dict) else {}
             if rec_meta.get("auto_decide_cancelled") or rec_meta.get("auto_decided_at"):
+                continue
+            if _task_ledger.is_tier3_card(fresh):
+                # wp-06a.94 tripwire: a Tier-3 card is never auto-picked or
+                # auto-resolved, even if a due-scan bug ever surfaced one
+                # (find_due already excludes it via the shared guard). The
+                # card stays open for the human CEO.
+                tier3_blocked += 1
                 continue
             source_thread = str(fresh.get("thread_id") or "").strip()
             if not source_thread:
@@ -11469,7 +11481,7 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
             except Exception:
                 pass
 
-        return {"ok": True, "enabled": True, "decided": decided, "due": len(due)}
+        return {"ok": True, "enabled": True, "decided": decided, "tier3_blocked": tier3_blocked, "due": len(due)}
     finally:
         _AUTO_DECIDE_SWEEP_LOCK.release()
 

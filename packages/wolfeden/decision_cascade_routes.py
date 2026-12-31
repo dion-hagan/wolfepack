@@ -19,13 +19,19 @@ delegations to the two entry points below):
       appended once; a retry without ``force`` returns the stored
       ``escalation_bridge_id`` with ``already_escalated: true`` and never
       double-spams #den. Routine or already-resolved records fail closed 400.
+      An emission stating an explicit Tier-3 claim (``tier`` /
+      ``human_only`` / ``requires_human_approval``) is recorded with the
+      durable ``meta.tier3`` marker (wp-06a.94).
 * ``POST /api/decisions/<commitment_id>/reconcile``
       Strictly the Human owner or Den Lead seat records the CEO's exact-ID
       answer (``answer_text``, optional ``chosen_option``) via
       ``decision_cascade.reconcile_ceo_decision_answer``. The durable ledger
       resolution is authoritative; a best-effort relay into the owner's live
       leaf thread never rolls it back (``relay_delivered`` reports the attempt).
-      A replay of an already-resolved decision wakes nothing.
+      A replay of an already-resolved decision wakes nothing. An automated
+      attempt (``auto_selected`` / ``action_card_auto`` / ``source=="auto"``)
+      on a Tier-3 card is refused 403 ``tier3_autopick_forbidden`` -- even
+      while Auto Decision-Card Mode is globally enabled (wp-06a.94).
 
 Auth: every route calls ``handler._require_valid_caller()`` (401 for an
 invalid bearer token) and then refuses any unauthenticated caller with 401.
@@ -57,6 +63,15 @@ _VALID_BRIDGE_PRIORITIES = frozenset(_bridge.VALID_PRIORITIES)
 # Tiers that may not read the decision audit at all (same list the
 # task_ledger card handlers use).
 _LOW_TIERS = ("pup", "worker", "reviewer")
+
+# wp-06a.94: the exact structured refusal for any automated attempt to
+# auto-pick or auto-resolve a Tier-3 card. The card stays open for the
+# human CEO; this code is the API contract (guide/glossary/faq/skills mirror
+# it verbatim).
+TIER3_AUTO_PICK_FORBIDDEN_CODE = "tier3_autopick_forbidden"
+TIER3_AUTO_PICK_FORBIDDEN_ERROR = (
+    "Tier-3 decisions require explicit human CEO approval and cannot be auto-picked"
+)
 
 __all__ = [
     "handle_get_decision_cascade",
@@ -324,6 +339,12 @@ def _handle_post_escalate(handler: Any, payload: Any, *, srv: Any) -> bool:
                 options=data.get("options"),
                 recommendation=data.get("recommendation"),
                 summary=data.get("summary"),
+                # wp-06a.94: explicit Tier-3 claims flow through to the
+                # created/matched record's durable meta.tier3 marker.
+                tier=data.get("tier"),
+                approval_tier=data.get("approval_tier"),
+                human_only=data.get("human_only"),
+                requires_human_approval=data.get("requires_human_approval"),
             )
         except ValueError as exc:
             _json_error(handler, 400, str(exc))
@@ -447,6 +468,26 @@ def _handle_post_reconcile(handler: Any, parts: list, payload: Any, *, srv: Any)
         return True
     cid = urllib.parse.unquote(str(parts[2] if len(parts) > 2 else "")).strip()
     data = payload if isinstance(payload, dict) else {}
+    # wp-06a.94 hard block: an automated attempt -- the >=10m sweep, an
+    # auto-selected delivery, or any source=="auto" trigger -- may never
+    # resolve a Tier-3 card, even while Auto Decision-Card Mode is globally
+    # enabled. The exact structured body below is the API contract; the card
+    # stays open for the human CEO, whose direct answer is unaffected.
+    automated_attempt = (
+        data.get("auto_selected") is True
+        or data.get("action_card_auto") is True
+        or str(data.get("source") or "").strip().lower() == "auto"
+    )
+    if automated_attempt and cid:
+        attempt_rec = _ledger.get_commitment(cid)
+        if attempt_rec is not None and _ledger.is_tier3_card(attempt_rec):
+            _json_error(
+                handler,
+                403,
+                TIER3_AUTO_PICK_FORBIDDEN_ERROR,
+                TIER3_AUTO_PICK_FORBIDDEN_CODE,
+            )
+            return True
     answer_text = str(data.get("answer_text") or "").strip()
     if not answer_text:
         _json_error(handler, 400, "answer_text is required", "empty_answer")
@@ -460,12 +501,23 @@ def _handle_post_reconcile(handler: Any, parts: list, payload: Any, *, srv: Any)
         answer_text=answer_text,
         chosen_option=chosen_option,
         actor=actor,
+        auto_selected=automated_attempt,
         srv=srv,
     )
     if not result.get("ok"):
         reason = str(result.get("reason") or "invalid")
         if reason == "not_found":
             _json_error(handler, 404, "commitment not found", "not_found")
+        elif reason == TIER3_AUTO_PICK_FORBIDDEN_CODE:
+            # Defence in depth: the cascade refused an automated Tier-3
+            # attempt under its lock (the pre-check above already 403s the
+            # common case); surface the same exact structured body.
+            _json_error(
+                handler,
+                403,
+                TIER3_AUTO_PICK_FORBIDDEN_ERROR,
+                TIER3_AUTO_PICK_FORBIDDEN_CODE,
+            )
         else:
             _json_error(handler, 400, reason, reason)
         return True

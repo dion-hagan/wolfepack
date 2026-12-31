@@ -763,7 +763,7 @@
       term: "Auto Decision-Card Mode",
       aliases: ["Auto toggle", "auto_decide_cards"],
       category: "Harness & Workflow Primitives",
-      short_def: "Optional message-bar toggle that lets unanswered action-card / decision-card prompts auto-select the recommended option after a countdown (default 10 minutes) while you are away.",
+      short_def: "Optional message-bar toggle that lets unanswered action-card / decision-card prompts auto-select the recommended option after a countdown (default 10 minutes) while you are away. Tier-3 cards (tier: \"tier3\" or human_only: true) are hard-excluded: they badge \"Tier-3 · Human Only\", never countdown even with Auto ON, and automated attempts get 403 tier3_autopick_forbidden.",
       where_seen: "Chat message bar Auto toggle, GET/POST /api/config (auto_decide_cards, auto_decide_timeout_sec).",
       see_also: ["absence-mode-cron-watchers", "tier-1-tier-2-tier-3-permissions"]
     },

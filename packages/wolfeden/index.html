@@ -41,6 +41,7 @@
 <link rel="stylesheet" href="/css/ui-polish-wave2.css">
 <link rel="stylesheet" href="/css/ui-polish-wave3.css">
 <link rel="stylesheet" href="/css/onboarding-wizard.css">
+<link rel="stylesheet" href="/css/action-card-tier3.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -25315,6 +25316,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
+<script src="/js/action-card-tier3.js"></script>
 <script src="/js/den-lead-stack-modal.js"></script>
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
@@ -29842,6 +29844,13 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     };
   }
 
+  // wp-06a.94: Tier-3 detection & badge delegate to js/action-card-tier3.js
+  // (same fail-closed guard pattern as _icAsk above); without the module a
+  // card renders as non-Tier-3 -- the server hard-block (403
+  // tier3_autopick_forbidden) is authoritative regardless.
+  const _actionCardIsTier3 = (card) => !!(typeof window !== "undefined" && window.WolfeDenActionCardTier3 && typeof window.WolfeDenActionCardTier3.isTier3Card === "function" && window.WolfeDenActionCardTier3.isTier3Card(card));
+  const _actionCardTier3Badge = () => (typeof window !== "undefined" && window.WolfeDenActionCardTier3 && typeof window.WolfeDenActionCardTier3.renderTier3BadgeHtml === "function") ? window.WolfeDenActionCardTier3.renderTier3BadgeHtml() : "";
+
   // Parses and validates the fence body. Never throws: the caller renders an
   // invalid card instead of breaking markdown rendering. Un-allowlisted
   // api_action paths are NOT rejected here (the card still renders cleanly);
@@ -29946,6 +29955,12 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           multi_select: parsed.multi_select === true,
           follow_up_note: parsed.follow_up_note === true,
           follow_up_placeholder: _actionCardSafeStr(parsed.follow_up_placeholder) || ACTION_CARD_DEFAULT_NOTE_PLACEHOLDER,
+          // wp-06a.94: Tier-3 claims preserved verbatim + the canonical flag.
+          tier: parsed.tier === undefined ? null : parsed.tier,
+          approval_tier: parsed.approval_tier === undefined ? null : parsed.approval_tier,
+          human_only: parsed.human_only === true,
+          requires_human_approval: parsed.requires_human_approval === true,
+          isTier3: _actionCardIsTier3(parsed),
         },
       };
     } catch (_) {
@@ -30055,6 +30070,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       opts = cardArg;
     }
     const c = (card && typeof card === "object") ? card : {};
+    if (_actionCardIsTier3(c)) return { visible: false, text: "", paused: false }; // wp-06a.94: Tier-3 never shows an auto-pick countdown
     const stateObj = opts.stateObj || null;
     if (stateObj && (stateObj.status === "decided" || stateObj.status === "dismissed")) {
       return { visible: false, text: "", paused: false };
@@ -30565,6 +30581,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 
     const catLabel = ACTION_CARD_CATEGORY_LABELS[card.category] || "Decision";
     let headRightHtml = "";
+    if (_actionCardIsTier3(card)) headRightHtml += _actionCardTier3Badge(); // wp-06a.94: human-only lock badge
     if (!existing && card.recommended_option_id) {
       const chip = getActionCardAutoChipState(card, {
         stateObj: existing,
@@ -30647,7 +30664,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     let payloadJson = "";
     try { payloadJson = JSON.stringify(card); } catch (_) { payloadJson = ""; }
 
-    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isQueued ? " is-queued" : "") + (isAutoSelected ? " is-auto-selected" : "") + (isDismissed ? " is-dismissed" : "");
+    const cls = "action-card" + (_actionCardIsTier3(card) ? " is-tier3" : "") + (isDecided ? " is-decided" : "") + (isQueued ? " is-queued" : "") + (isAutoSelected ? " is-auto-selected" : "") + (isDismissed ? " is-dismissed" : "");
     return '<div class="' + cls + '"'
       + ' data-action-card-key="' + esc(cardKey) + '"'
       + (card.recommended_option_id ? (' data-action-card-recommended-id="' + esc(card.recommended_option_id) + '"') : "")
@@ -37272,6 +37289,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       if (!cardEl || !cardEl.classList) continue;
       if (cardEl.classList.contains("is-decided") || cardEl.classList.contains("is-dismissed")) continue;
       if (cardEl.getAttribute("data-action-auto-cancelled") === "1") continue;
+      if (cardEl.classList.contains("is-tier3")) continue; // wp-06a.94: Tier-3 cards never join the auto-pick countdown set
       out.push(cardEl);
     }
     return out;
@@ -37459,6 +37477,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     for (let i = 0; i < nodes.length; i++) {
       const cardEl = nodes[i];
       if (!cardEl || !cardEl.getAttribute) continue;
+      if (cardEl.classList && cardEl.classList.contains("is-tier3")) continue; // wp-06a.94 defence: the server never auto-decides Tier-3; never mark one decided in the DOM
       const cardKey = cardEl.getAttribute("data-action-card-key") || "";
       const cardTid = String(cardEl.getAttribute("data-action-thread-id") || "").trim();
       let cardTitleRaw = String(cardEl.getAttribute("data-action-card-title") || "").trim();

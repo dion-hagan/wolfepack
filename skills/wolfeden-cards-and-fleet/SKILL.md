@@ -88,6 +88,8 @@ The exact schema accepted by `parseActionCardJson` (in `packages/wolfeden/index.
 | `multi_select` | boolean, optional | `true` renders checkboxes + "Submit Selection"; default is single-select buttons |
 | `follow_up_note` | boolean, optional | `true` renders the optional note input; the note is appended to the reply as `Note: …` |
 | `follow_up_placeholder` | string, optional | Note input placeholder (default `"Add an optional note…"`) |
+| `tier` / `approval_tier` | string \| integer, optional | `"tier3"` \| `"tier_3"` \| `"tier-3"` \| `3` (numeric or `"3"`) marks the card **Tier-3 human-only** (hard lock below) |
+| `human_only` / `requires_human_approval` | boolean, optional | `true` marks the card **Tier-3 human-only** — the same hard lock as `tier: "tier3"` |
 
 Example:
 
@@ -142,6 +144,8 @@ External URLs (`http://`, `https://`, `//host`, any `scheme:`), paths outside `/
 
 - The block must contain exactly one JSON object — malformed JSON, or a missing `title`/`options`, renders an "Invalid decision card" error card instead.
 - Decisions persist per card key in localStorage: a decided card shows `Decided: <labels> · <local time>` with its controls disabled; Dismiss shows `Dismissed`. Timestamps render in the viewer's browser-local timezone (Section 3 rule).
+
+**Tier-3 hard lock (`403 tier3_autopick_forbidden`).** A card claiming `tier`/`approval_tier` of `"tier3"`/`"tier_3"`/`"tier-3"`/`3`, or `human_only: true`, or `requires_human_approval: true`, renders the crimson **"Tier-3 · Human Only"** badge pill with an amber left accent and **never shows an auto-pick countdown — even when Auto Decision-Card Mode is globally enabled**. The >=10m auto-decide sweep skips Tier-3 cards, and every automated resolve attempt (`auto_selected: true`, `action_card_auto: true`, or `source: "auto"`) is refused server-side with `403 {"code": "tier3_autopick_forbidden"}`. The card stays open for explicit human CEO approval; a direct human answer always resolves it. Detection is escalation-only (monotone): a Tier-3 claim on an existing card is never un-marked.
 
 ## 3. Dark/Light-safe inline report cards (```html``` / ```svg```)
 
