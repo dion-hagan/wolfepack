@@ -42,6 +42,7 @@ from __future__ import annotations
 import copy
 import datetime
 import hashlib
+import html as _html
 import json
 import os
 import pathlib
@@ -919,6 +920,10 @@ class BeadAttachmentsStore:
                 _enforce_snapshot_size(data)
                 mime = clean_mime or sniff_mime_type(data)
                 mime = validate_mime_type(mime) or "application/octet-stream"
+                if mime == "text/html" and _is_generic_html_title(clean_title):
+                    extracted = extract_html_title(data[:65536].decode("utf-8", errors="ignore"))
+                    if extracted:
+                        clean_title = validate_title(extracted)
                 sha = _sha256_hex(data)
                 if dedupe:
                     existing = self._find_dedupe_locked(bucket, sha)
@@ -967,6 +972,17 @@ class BeadAttachmentsStore:
                 if existing is not None:
                     return copy.deepcopy(existing), False
             if not snapshot_from_file:
+                eff_mime = clean_mime or _mime_for_path(resolved)
+                eff_title = clean_title
+                if eff_mime == "text/html" and _is_generic_html_title(eff_title):
+                    try:
+                        with resolved.open("rb") as fh:
+                            head_text = fh.read(65536).decode("utf-8", errors="ignore")
+                    except OSError:
+                        head_text = ""
+                    extracted = extract_html_title(head_text)
+                    if extracted:
+                        eff_title = validate_title(extracted)
                 att_id = self._unique_att_id_locked(bucket)
                 record = {
                     "id": att_id,
@@ -974,9 +990,9 @@ class BeadAttachmentsStore:
                     "project_id": pid,
                     "kind": clean_kind,
                     "stage": clean_stage,
-                    "title": clean_title,
+                    "title": eff_title,
                     "summary": clean_summary,
-                    "mime_type": clean_mime or _mime_for_path(resolved),
+                    "mime_type": eff_mime,
                     "storage_mode": "pointer",
                     "file_path": str(file_path).strip(),
                     "snapshot_relpath": None,
@@ -1263,24 +1279,112 @@ def delete_attachment(project_id: Any, bead_id: Any, att_id: Any, *, projects_di
     return BeadAttachmentsStore(projects_dir=projects_dir).delete_attachment(project_id, bead_id, att_id)
 
 
-# --- curated deliverable auto-capture (wp-ew5.3) ---------------------------------------------------
+# --- curated deliverable auto-capture (wp-ew5.3, broadened wp-ew5.5) -------------------------------
 
 #: The fence info tags that mark an explicitly curated HTML deliverable. A block is
-#: captured only when its opening fence reads ```` ```html ```` plus one of these tags
-#: (case-insensitive); plain ```` ```html ```` blocks (status rollups, Pulse cards,
-#: routine summaries) and any other info string are never captured, so the inbox
-#: curation rules stay intact. Tag -> attachment kind.
+#: captured when its opening fence reads ```` ```html ```` plus one of these tags
+#: (case-insensitive), or when a plain ```` ```html ```` block carries an explicit
+#: ``<!-- bead-attach: <tag> -->`` directive. Plain unlabeled ```` ```html ```` blocks,
+#: ``html status`` cards, Pulse/checkpoint/wind-down/heartbeat status cards, and blocks
+#: carrying ``<!-- inbox:exclude -->`` / ``<!-- bead-attach:exclude -->`` are never
+#: captured. Tag -> attachment kind.
 CURATED_DELIVERABLE_TAGS: dict[str, str] = {
     "mockup": "mockup",
     "design": "design",
+    "spec": "design",
     "audit": "report",
+    "report": "report",
+    "update": "report",
+    "summary": "report",
 }
 
 _CURATED_OPEN_RE = re.compile(
-    r"^[ \t]*```[ \t]*html[ \t]+(mockup|design|audit)[ \t]*\r?$",
+    r"^[ \t]*```[ \t]*html(?:[ \t]+([A-Za-z][A-Za-z0-9_-]*))?[ \t]*\r?$",
     re.IGNORECASE | re.MULTILINE,
 )
 _CURATED_CLOSE_RE = re.compile(r"^[ \t]*```[ \t]*\r?$", re.MULTILINE)
+_BEAD_ATTACH_EXCLUDE_RE = re.compile(
+    r"<!--\s*(?:inbox|bead-attach)\s*:\s*exclude\s*-->",
+    re.IGNORECASE,
+)
+_BEAD_ATTACH_TAG_RE = re.compile(
+    r"<!--\s*bead-attach\s*:\s*([A-Za-z][A-Za-z0-9_-]*)\s*-->",
+    re.IGNORECASE,
+)
+_EXCLUDED_STATUS_RE = re.compile(
+    r"(?:\bpulse\s+sprint\s+checkpoint\b|\bpulse\s+checkpoint\b|\bpulse\s+status\b"
+    r"|\bwind[- ]?down\b|\bheartbeat\b|\broutine\s+status\b)",
+    re.IGNORECASE,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_HTML_NOISE_RE = re.compile(
+    r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<!--.*?-->",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_TITLE_TAG_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_HTML_HEADING_TAG_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL),
+    re.compile(r"<h2\b[^>]*>(.*?)</h2>", re.IGNORECASE | re.DOTALL),
+    re.compile(r"<h3\b[^>]*>(.*?)</h3>", re.IGNORECASE | re.DOTALL),
+)
+_GENERIC_HTML_TITLE_RE = re.compile(
+    r"^(?:html|attached)\s+(?:mockup|design|report|spec|audit|update|summary|deliverable|card|doc|document)"
+    r"(?:\s+deliverable)?(?:\s+#\d+)?$",
+    re.IGNORECASE,
+)
+
+
+def _clean_html_text_fragment(fragment: str) -> str | None:
+    """Strip tags, unescape entities, collapse whitespace and cap at ``MAX_TITLE_LEN``."""
+    text = _HTML_TAG_RE.sub(" ", fragment)
+    text = _html.unescape(text)
+    text = text.replace("\x00", " ")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    if len(text) > MAX_TITLE_LEN:
+        text = text[:MAX_TITLE_LEN].rstrip()
+    return text or None
+
+
+def extract_html_title(html_text: Any) -> str | None:
+    """Extract the real human-facing title from an HTML document or snippet.
+
+    Order: ``<title>``, then first non-empty ``<h1>``, ``<h2>``, ``<h3>``.
+    Inner tags are stripped, HTML entities are unescaped, whitespace is collapsed,
+    and the result is truncated to ``MAX_TITLE_LEN``. Returns ``None`` when no
+    non-empty title or heading is present.
+    """
+    if not isinstance(html_text, str) or not html_text.strip():
+        return None
+    cleaned = _HTML_NOISE_RE.sub(" ", html_text)
+    for match in _HTML_TITLE_TAG_RE.finditer(cleaned):
+        cand = _clean_html_text_fragment(match.group(1))
+        if cand:
+            return cand
+    for heading_re in _HTML_HEADING_TAG_RES:
+        for match in heading_re.finditer(cleaned):
+            cand = _clean_html_text_fragment(match.group(1))
+            if cand:
+                return cand
+    return None
+
+
+def _is_generic_html_title(title: str) -> bool:
+    return bool(title and _GENERIC_HTML_TITLE_RE.fullmatch(title.strip()))
+
+
+def _is_excluded_status_block(block: str, extracted_title: str | None) -> bool:
+    """True when an HTML block is explicitly excluded or looks like a routine status card."""
+    if _BEAD_ATTACH_EXCLUDE_RE.search(block):
+        return True
+    if extracted_title and _EXCLUDED_STATUS_RE.search(extracted_title):
+        return True
+    for cm in _HTML_COMMENT_RE.finditer(block):
+        if _EXCLUDED_STATUS_RE.search(cm.group(1)):
+            return True
+    return False
 
 
 def _normalize_deliverable_block(block: str) -> str:
@@ -1300,23 +1404,20 @@ def capture_curated_deliverables_from_text(
 ) -> list[dict[str, Any]]:
     """Capture explicitly tagged HTML deliverables from ``text`` onto one bead.
 
-    Only fenced blocks whose opening fence is ```` ```html ```` plus a curated tag
-    are captured — ``html mockup`` -> kind ``mockup``, ``html design`` -> ``design``,
-    ``html audit`` -> ``report`` (tags are case-insensitive). Plain ```` ```html ````
-    blocks, ``html status``/``html summary`` rollups and Pulse cards are NEVER
-    captured, so re-scanning a thread's output cannot spam the bead story.
+    Captures fenced blocks whose opening fence is ```` ```html ```` plus a curated tag
+    (case-insensitive): ``mockup`` -> ``mockup``, ``design``/``spec`` -> ``design``,
+    ``audit``/``report``/``update``/``summary`` -> ``report``. A plain ```` ```html ````
+    block is captured only if it contains ``<!-- bead-attach: <tag> -->``.
+
+    Strict exclusions: plain unlabeled ```` ```html ```` blocks, ``html status`` cards,
+    Pulse/checkpoint/wind-down/heartbeat status cards, and blocks carrying
+    ``<!-- inbox:exclude -->`` or ``<!-- bead-attach:exclude -->`` are never captured.
 
     Each captured block is stored as an inline ``text/html`` snapshot with
-    ``source.origin="auto_capture"``. The block is normalized (CRLF -> LF, stripped)
-    before its sha256 is computed, and every add runs with ``dedupe=True`` against
-    the bead's existing attachments, so identical deliverables repeated across turns
-    or re-scans never create duplicate records.
-
-    Returns the attachment records created by this call; blocks that deduplicated
-    against an existing attachment (or were empty/unterminated) are skipped and not
-    returned. Raises the store's ``ValueError``/``BeadAttachmentsError`` for invalid
-    ids, stage or oversize blocks — best-effort callers should wrap this in
-    ``try/except`` (the route-layer enrichment helpers degrade to empty instead).
+    ``source.origin="auto_capture"`` and the real title extracted via
+    :func:`extract_html_title` (falling back to ``HTML <tag> deliverable`` when no
+    title or heading is present). Blocks are normalized (CRLF -> LF, stripped) and
+    deduplicated by sha256 against the bead's existing attachments.
     """
     pid = validate_project_id(project_id)
     bid = validate_bead_id(bead_id)
@@ -1331,18 +1432,44 @@ def capture_curated_deliverables_from_text(
     store = BeadAttachmentsStore(projects_dir=store_dir)
     created: list[dict[str, Any]] = []
     per_tag: dict[str, int] = {}
-    for open_match in _CURATED_OPEN_RE.finditer(raw):
-        tag = open_match.group(1).lower()
+    used_titles: dict[str, int] = {}
+    scan_pos = 0
+    while True:
+        open_match = _CURATED_OPEN_RE.search(raw, scan_pos)
+        if open_match is None:
+            break
         close = _CURATED_CLOSE_RE.search(raw, open_match.end())
         if close is None:
-            continue  # unterminated fence: never capture a runaway block
+            break  # unterminated fence: never capture a runaway block
+        scan_pos = close.end()
+        raw_tag = (open_match.group(1) or "").strip().lower()
         normalized = _normalize_deliverable_block(raw[open_match.end():close.start()])
         if not normalized:
             continue
-        per_tag[tag] = per_tag.get(tag, 0) + 1
-        title = f"HTML {tag} deliverable"
-        if per_tag[tag] > 1:
-            title = f"{title} #{per_tag[tag]}"
+        if raw_tag:
+            if raw_tag not in CURATED_DELIVERABLE_TAGS:
+                continue
+            tag = raw_tag
+        else:
+            marker = _BEAD_ATTACH_TAG_RE.search(normalized)
+            if not marker:
+                continue
+            marker_tag = marker.group(1).strip().lower()
+            if marker_tag not in CURATED_DELIVERABLE_TAGS:
+                continue
+            tag = marker_tag
+        extracted_title = extract_html_title(normalized)
+        if _is_excluded_status_block(normalized, extracted_title):
+            continue
+        if extracted_title:
+            base_title = extracted_title
+            count = used_titles.get(base_title, 0) + 1
+            used_titles[base_title] = count
+            title = base_title if count == 1 else f"{base_title[: MAX_TITLE_LEN - len(f' #{count}')].rstrip()} #{count}"
+        else:
+            per_tag[tag] = per_tag.get(tag, 0) + 1
+            base_title = f"HTML {tag} deliverable"
+            title = base_title if per_tag[tag] == 1 else f"{base_title} #{per_tag[tag]}"
         record, was_created = store.add_attachment(
             pid,
             bid,
@@ -1802,5 +1929,6 @@ __all__ = [
     "read_attachment_content",
     "delete_attachment",
     "CURATED_DELIVERABLE_TAGS",
+    "extract_html_title",
     "capture_curated_deliverables_from_text",
 ]
