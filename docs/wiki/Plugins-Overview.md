@@ -198,6 +198,6 @@ Declared in `core-contracts.json` (`v1UiSlots`). **Exclusive** slots allow exact
 
 - **Build one:** [Building & Upstreaming Plugins (Desktop to OSS PR)](Building-and-Upstreaming-Plugins) — the full walkthrough from your first local plugin to an upstream community PR.
 - **The design story:** [The WolfeDen Plugin System](The-WolfeDen-Plugin-System-Coming-Soon) — why physical separation beats smarter merge heuristics.
-- **The task graph underneath it all:** [Git-Native Task Graphs & the Health Cockpit](Git-Native-Task-Graphs-and-the-Health-Cockpit).
+- **The task graph underneath it all:** [Git-Native Task Graphs & the Health Cockpit](Git‐Native-Task-Graphs-and-the-Health-Cockpit).
 
 *Full design details live in `docs/specs/wolfeden-plugin-system-spec.md`; the machine-readable registries are `packages/wolfeden/core-contracts.json` and `core-symbol-moves.json`.*

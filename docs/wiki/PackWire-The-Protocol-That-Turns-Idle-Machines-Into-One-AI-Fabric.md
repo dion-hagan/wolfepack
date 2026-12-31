@@ -159,4 +159,4 @@ The future of local AI isn't buying one giant `$10,000` box and letting the rest
 
 ---
 
-[← Previous: The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon) · [Engineering Blog Index](Blog)
+[← Previous: The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon) · [Engineering Blog Index](Blog) · [Next: 2027: Act Now or Never — We the People Have Numbers →](2027-Act-Now-Or-Never-We-The-People-Have-Numbers)
