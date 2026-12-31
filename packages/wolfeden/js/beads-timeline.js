@@ -470,6 +470,12 @@
   }
 
   function resolveBlockingDepIds(bead, eta, byId) {
+    // wp-06a.100: the shared blockers module (loaded before this file) merges
+    // every dep source and drops closed deps from the active list.
+    const blockers = (typeof globalThis !== "undefined" && globalThis.WolfeDenBeadBlockers) || null;
+    if (blockers && typeof blockers.partitionBlockers === "function") {
+      return blockers.partitionBlockers(bead, byId).active;
+    }
     if (eta && Array.isArray(eta.blocked_by_ids)) {
       const seenEta = {};
       const outEta = [];

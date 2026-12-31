@@ -15514,6 +15514,9 @@ body.light .bead-show-pill.in-review {
 }
 .bead-show-dag-chip:hover { border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
 .bead-show-dag-chip.resolved { border-color: var(--tk-border); color: var(--tk-dim); }
+/* wp-06a.100: completed-dependency row — muted and struck through, still clickable */
+.bead-show-dag-completed { opacity: 0.72; }
+.bead-show-dag-completed .bead-show-dag-chip { border-color: var(--tk-border); color: var(--tk-dim); text-decoration: line-through; }
 /* Timeline & notes */
 .bead-show-timeline { display: flex; flex-direction: column; gap: 8px; }
 .bead-show-timeline-event { display: flex; gap: 10px; font-size: 12.5px; }
@@ -25269,6 +25272,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 <script src="/js/artifacts-saved-ui.js"></script>
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/bead-attachments.js"></script>
+<script src="/js/beads-blockers.js"></script>
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
 <script src="/js/beads-lanes.js"></script>
@@ -32406,8 +32410,13 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
   function prettyBeadDepFooterHtml(bead) {
     if (!bead || typeof bead !== "object") return "";
     let deps = null;
-    if (Array.isArray(bead.dependencies)) deps = bead.dependencies.length;
-    else {
+    // wp-06a.100: the telemetry pill counts only active (non-closed) blockers.
+    const bbBlockers = (typeof window !== "undefined" && window.WolfeDenBeadBlockers) || null;
+    if (Array.isArray(bead.dependencies)) {
+      deps = bbBlockers && typeof bbBlockers.getActiveBlockerIds === "function"
+        ? bbBlockers.getActiveBlockerIds(bead, null).length
+        : bead.dependencies.length;
+    } else {
       const n = beadPrettyNum(bead.dependency_count);
       if (n != null) deps = Math.round(n);
     }
@@ -63130,7 +63139,8 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     const shortId = beadShortUuid(bead);
     const epicName = beadCleanEpicName(bead, byId);
     const pack = resolveBeadPack(bead);
-    const deps = beadBlockingDeps(bead, byId);
+    // wp-06a.100: the card shows only active blockers; closed deps are not "blocked by".
+    const deps = beadBlockingDeps(bead, byId).filter((d) => !d.resolved);
 
     // Zone 1 — eyebrow (epic, priority, project, status) + 2-line clamped title.
     const priHtml = '<span class="bead-priority' + (priDigit ? " p" + priDigit : "") + '">'
@@ -63659,7 +63669,8 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       const priDigit = beadPriorityDigit(b);
       const epicName = beadCleanEpicName(b, byId);
       const shortId = beadShortUuid(b);
-      const deps = beadBlockingDeps(b, byId);
+      // wp-06a.100: the DAG "Blocked By" column lists only active blockers.
+      const deps = beadBlockingDeps(b, byId).filter((d) => !d.resolved);
       const pack = resolveBeadPack(b);
       const prHtml = renderPrPillHtml(b) || '<span style="color:var(--dim)">—</span>';
       const updated = relTime(b.updated_at || b.created_at || "");
@@ -65373,6 +65384,10 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     const blockedIds = [];
     for (const depId of sitrepCopyDepIds(b.dependencies).concat(sitrepCopyDepIds(b.deps), sitrepCopyDepIds(b.blocked_by))) {
       if (blockedSeen[depId]) continue;
+      // wp-06a.100: closed deps are not active blockers in the copy text.
+      const depTarget = (byId && typeof byId === "object") ? byId[depId] : null;
+      const depStatus = depTarget ? String(depTarget.status || "").trim().toLowerCase() : "";
+      if (depStatus === "closed" || depStatus === "done" || depStatus === "completed" || depStatus === "resolved") continue;
       blockedSeen[depId] = true;
       blockedIds.push(depId);
     }
@@ -65670,12 +65685,13 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       }
     }
     const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">' + (parsed.structured ? "PACK-SITREP" : "Description") + "</div>" + dossierInner + "</div>";
-    // Dependency chips
+    // Dependency chips (wp-06a.100: active blockers only; closed deps get their own struck-through row below)
     const deps = beadBlockingDeps(bead, byId);
+    const activeDeps = deps.filter((d) => !d.resolved);
     const dependents = beadShowDependents(bead, byId);
     let depsInner = '<div class="bead-show-dag-row"><span class="bead-show-dag-label">Blocked by</span>';
-    if (deps.length) {
-      for (const d of deps) {
+    if (activeDeps.length) {
+      for (const d of activeDeps) {
         const depId = String(d.id || "");
         const label = String(d.shortUuid || "") || sitrepShortUuid(depId) || depId;
         const tip = String(d.displayName || depId) + (d.resolved ? " (closed)" : "");
@@ -65685,6 +65701,10 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       depsInner += '<span class="sitrep-empty">None</span>';
     }
     depsInner += "</div>";
+    const bbBlockers = (typeof window !== "undefined" && window.WolfeDenBeadBlockers) || null;
+    if (bbBlockers && typeof bbBlockers.formatCompletedDepsHtml === "function") {
+      depsInner += bbBlockers.formatCompletedDepsHtml(deps.filter((d) => d.resolved));
+    }
     depsInner += '<div class="bead-show-dag-row"><span class="bead-show-dag-label">Unblocks</span>';
     if (dependents.length) {
       for (const dep of dependents) {
