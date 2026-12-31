@@ -292,6 +292,75 @@ _CRON_FIELD_RE = re.compile(r"^[0-9*/,-]+$")
 _SAVED_VIEW_LABEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
+# ---------------------------------------------------------------------------
+# wp-3qi.14: Wave 2 shared contract expansion (cockpitWidgets,
+# composerActions, personas) — strict allowlists
+# ---------------------------------------------------------------------------
+
+MAX_COCKPIT_WIDGETS_PER_PLUGIN = 12
+COCKPIT_WIDGET_SIZES: frozenset[str] = frozenset({
+    "sm",
+    "md",
+    "lg",
+})
+
+MAX_COMPOSER_ACTIONS_PER_PLUGIN = 24
+RESERVED_SLASH_COMMANDS: frozenset[str] = frozenset({
+    "/clear",
+    "/compact",
+    "/plan",
+    "/goal",
+    "/swarm",
+    "/triage",
+    "/retro",
+    "/init",
+    "/alias",
+    "/teach-me",
+    "/learn",
+    "/boost",
+    "/browser",
+    "/schedule",
+    "/teamwork",
+    "/grill-me",
+    "/faq",
+    "/glossary",
+    "/help",
+    "/status",
+    "/reset",
+    "/recall",
+    "/propose-skill",
+})
+COMPOSER_ACTION_PLACEMENTS: frozenset[str] = frozenset({
+    "composer",
+    "palette",
+    "both",
+})
+COMPOSER_ACTION_KINDS: frozenset[str] = frozenset({
+    "prompt_template",
+    "rpc",
+})
+
+MAX_PERSONAS_PER_PLUGIN = 24
+RESERVED_PERSONA_IDS: frozenset[str] = frozenset({
+    "torin",
+    "sara",
+    "wolfe",
+    "sable",
+    "vesper",
+    "wren",
+    "lux",
+    "rook",
+    "den",
+    "human",
+    "system",
+    "all",
+})
+ALLOWED_PERSONA_AVATAR_EXTS: tuple[str, ...] = (".png", ".webp", ".jpg", ".jpeg")
+
+_WAVE2_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
+_SLASH_COMMAND_RE = re.compile(r"^/[a-z][a-z0-9-]{1,31}$")
+_PROMPT_TEMPLATE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
 # wp-3qi.2: RLock so the slot-bindings read-modify-write helpers can hold the
 # store lock across load()/save() (which also acquire it) without self-deadlock.
 _FILE_LOCK = threading.RLock()
@@ -1124,35 +1193,46 @@ def _is_safe_bounded_text(
     return True
 
 
-def _validate_chat_card_entry(entry: Any) -> str | None:
-    """Validate a ``contributes.chatCards[].entry`` path (relative ``.html``, no scheme/traversal)."""
+def _validate_safe_rel_asset_path(
+    entry: Any,
+    *,
+    label: str,
+    allowed_exts: tuple[str, ...],
+) -> str | None:
+    """Validate a safe relative asset path (no scheme, query/fragment, or traversal)."""
     if not isinstance(entry, str):
-        return "chatCard entry must be a string"
+        return f"{label} must be a string"
     if _THEME_CONTROL_RE.search(entry):
-        return f"chatCard entry {entry!r} must not contain control characters"
+        return f"{label} {entry!r} must not contain control characters"
     raw = entry.strip()
     if not raw:
-        return f"chatCard entry {entry!r} must be a non-empty relative .html path"
+        return f"{label} {entry!r} must be a non-empty relative path"
     if _URI_SCHEME_RE.match(raw):
-        return f"chatCard entry {entry!r} must not include a URI scheme"
+        return f"{label} {entry!r} must not include a URI scheme"
     if "?" in raw or "#" in raw:
-        return f"chatCard entry {entry!r} must not include query or fragment characters"
+        return f"{label} {entry!r} must not include query or fragment characters"
     current = raw
     for _ in range(3):
         if _PERCENT_TRAVERSAL_RE.search(current):
-            return f"chatCard entry {entry!r} contains percent-encoded traversal characters"
+            return f"{label} {entry!r} contains percent-encoded traversal characters"
         decoded = unquote(current)
         if decoded == current:
             break
         current = decoded
         if ".." in current or "\\" in current or _THEME_CONTROL_RE.search(current):
-            return f"chatCard entry {entry!r} decodes to disallowed traversal characters"
+            return f"{label} {entry!r} decodes to disallowed traversal characters"
     norm = normalize_repo_rel_path(raw)
     if norm is None:
-        return f"chatCard entry {entry!r} must be a safe relative path without '..'"
-    if not norm.lower().endswith(".html"):
-        return f"chatCard entry {entry!r} must end with '.html'"
+        return f"{label} {entry!r} must be a safe relative path without '..'"
+    if not norm.lower().endswith(allowed_exts):
+        ext_list = ", ".join(repr(ext) for ext in allowed_exts)
+        return f"{label} {entry!r} must end with one of {ext_list}"
     return None
+
+
+def _validate_chat_card_entry(entry: Any) -> str | None:
+    """Validate a ``contributes.chatCards[].entry`` path (relative ``.html``, no scheme/traversal)."""
+    return _validate_safe_rel_asset_path(entry, label="chatCard entry", allowed_exts=(".html",))
 
 
 def _validate_chat_cards(chat_cards: Any, field: str, err) -> None:
@@ -1624,6 +1704,345 @@ def _validate_saved_views(saved_views: Any, field: str, err) -> None:
                     )
 
 
+def _is_safe_prompt_template(value: Any, *, max_len: int = 2000) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if len(value) > max_len:
+        return False
+    if _PROMPT_TEMPLATE_CONTROL_RE.search(value):
+        return False
+    return True
+
+
+def _validate_cockpit_widgets(cockpit_widgets: Any, field: str, err) -> None:
+    """Validate ``contributes.cockpitWidgets`` (sandboxed iframe Cockpit widgets)."""
+    if not isinstance(cockpit_widgets, list):
+        err("INVALID_COCKPIT_WIDGETS", field, "contributes.cockpitWidgets must be a list")
+        return
+    if len(cockpit_widgets) > MAX_COCKPIT_WIDGETS_PER_PLUGIN:
+        err(
+            "TOO_MANY_COCKPIT_WIDGETS",
+            field,
+            f"a plugin may contribute at most {MAX_COCKPIT_WIDGETS_PER_PLUGIN} cockpitWidgets, got {len(cockpit_widgets)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, widget in enumerate(cockpit_widgets):
+        wfield = f"{field}[{idx}]"
+        if not isinstance(widget, dict):
+            err("INVALID_COCKPIT_WIDGET", wfield, "cockpitWidget entry must be an object")
+            continue
+
+        wid = widget.get("id")
+        if not isinstance(wid, str) or not _WAVE2_ID_RE.fullmatch(wid):
+            err(
+                "INVALID_COCKPIT_WIDGET_ID",
+                f"{wfield}.id",
+                f"cockpitWidget id {wid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif wid in seen_ids:
+            err(
+                "DUPLICATE_COCKPIT_WIDGET_ID",
+                f"{wfield}.id",
+                f"cockpitWidget id {wid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(wid)
+
+        if not _is_safe_bounded_text(widget.get("title"), max_len=64):
+            err(
+                "INVALID_COCKPIT_WIDGET_TITLE",
+                f"{wfield}.title",
+                "title must be a non-empty string <= 64 chars without '<', '>', or control characters",
+            )
+
+        entry_err = _validate_safe_rel_asset_path(
+            widget.get("entry"),
+            label="cockpitWidget entry",
+            allowed_exts=(".html",),
+        )
+        if entry_err is not None:
+            err("INVALID_COCKPIT_WIDGET_ENTRY", f"{wfield}.entry", entry_err)
+
+        if "slot" in widget and (
+            not isinstance(widget["slot"], str) or widget["slot"] != "cockpit.widget"
+        ):
+            err(
+                "INVALID_COCKPIT_WIDGET_SLOT",
+                f"{wfield}.slot",
+                f"cockpitWidget slot must be 'cockpit.widget', got {widget['slot']!r}",
+            )
+
+        if "mode" in widget and (
+            not isinstance(widget["mode"], str) or widget["mode"] != "sandboxed-iframe"
+        ):
+            err(
+                "INVALID_COCKPIT_WIDGET_MODE",
+                f"{wfield}.mode",
+                f"cockpitWidget mode must be 'sandboxed-iframe', got {widget['mode']!r}",
+            )
+
+        if "size" in widget and (
+            not isinstance(widget["size"], str) or widget["size"] not in COCKPIT_WIDGET_SIZES
+        ):
+            err(
+                "INVALID_COCKPIT_WIDGET_SIZE",
+                f"{wfield}.size",
+                f"size must be one of {sorted(COCKPIT_WIDGET_SIZES)}, got {widget['size']!r}",
+            )
+
+        if "priority" in widget:
+            prio = widget["priority"]
+            if isinstance(prio, bool) or not isinstance(prio, int) or prio < 0 or prio > 1000:
+                err(
+                    "INVALID_COCKPIT_WIDGET_PRIORITY",
+                    f"{wfield}.priority",
+                    f"priority must be an integer between 0 and 1000, got {prio!r}",
+                )
+
+        if "refreshSec" in widget:
+            rsec = widget["refreshSec"]
+            if isinstance(rsec, bool) or not isinstance(rsec, int) or rsec < 5 or rsec > 3600:
+                err(
+                    "INVALID_COCKPIT_WIDGET_REFRESH_SEC",
+                    f"{wfield}.refreshSec",
+                    f"refreshSec must be an integer between 5 and 3600, got {rsec!r}",
+                )
+
+
+def _validate_composer_actions(composer_actions: Any, field: str, runtime_kind: Any, err) -> None:
+    """Validate ``contributes.composerActions`` (composer/palette actions & slash commands)."""
+    if not isinstance(composer_actions, list):
+        err("INVALID_COMPOSER_ACTIONS", field, "contributes.composerActions must be a list")
+        return
+    if len(composer_actions) > MAX_COMPOSER_ACTIONS_PER_PLUGIN:
+        err(
+            "TOO_MANY_COMPOSER_ACTIONS",
+            field,
+            f"a plugin may contribute at most {MAX_COMPOSER_ACTIONS_PER_PLUGIN} composerActions, got {len(composer_actions)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    seen_slash: set[str] = set()
+    for idx, item in enumerate(composer_actions):
+        afield = f"{field}[{idx}]"
+        if not isinstance(item, dict):
+            err("INVALID_COMPOSER_ACTION", afield, "composerAction entry must be an object")
+            continue
+
+        aid = item.get("id")
+        if not isinstance(aid, str) or not _WAVE2_ID_RE.fullmatch(aid):
+            err(
+                "INVALID_COMPOSER_ACTION_ID",
+                f"{afield}.id",
+                f"composerAction id {aid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif aid in seen_ids:
+            err(
+                "DUPLICATE_COMPOSER_ACTION_ID",
+                f"{afield}.id",
+                f"composerAction id {aid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(aid)
+
+        if not _is_safe_bounded_text(item.get("label"), max_len=48):
+            err(
+                "INVALID_COMPOSER_ACTION_LABEL",
+                f"{afield}.label",
+                "label must be a non-empty string <= 48 chars without '<', '>', or control characters",
+            )
+
+        if "description" in item and not _is_safe_bounded_text(
+            item["description"], max_len=140, allow_empty=True
+        ):
+            err(
+                "INVALID_COMPOSER_ACTION_DESCRIPTION",
+                f"{afield}.description",
+                "description must be a string <= 140 chars without '<', '>', or control characters",
+            )
+
+        if "slashCommand" in item:
+            sc = item["slashCommand"]
+            if not isinstance(sc, str) or not _SLASH_COMMAND_RE.fullmatch(sc):
+                err(
+                    "INVALID_COMPOSER_ACTION_SLASH_COMMAND",
+                    f"{afield}.slashCommand",
+                    f"slashCommand {sc!r} must match '^/[a-z][a-z0-9-]{{1,31}}$'",
+                )
+            elif sc in RESERVED_SLASH_COMMANDS:
+                err(
+                    "RESERVED_SLASH_COMMAND",
+                    f"{afield}.slashCommand",
+                    f"slashCommand {sc!r} collides with a reserved built-in slash command",
+                )
+            elif sc in seen_slash:
+                err(
+                    "DUPLICATE_SLASH_COMMAND",
+                    f"{afield}.slashCommand",
+                    f"slashCommand {sc!r} is declared more than once in this manifest",
+                )
+            else:
+                seen_slash.add(sc)
+
+        if "placement" in item and (
+            not isinstance(item["placement"], str)
+            or item["placement"] not in COMPOSER_ACTION_PLACEMENTS
+        ):
+            err(
+                "INVALID_COMPOSER_ACTION_PLACEMENT",
+                f"{afield}.placement",
+                f"placement must be one of {sorted(COMPOSER_ACTION_PLACEMENTS)}, got {item['placement']!r}",
+            )
+
+        kind = item.get("kind")
+        if not isinstance(kind, str) or kind not in COMPOSER_ACTION_KINDS:
+            err(
+                "INVALID_COMPOSER_ACTION_KIND",
+                f"{afield}.kind",
+                f"kind must be one of {sorted(COMPOSER_ACTION_KINDS)}, got {kind!r}",
+            )
+            continue
+
+        if kind == "prompt_template":
+            if not _is_safe_prompt_template(item.get("promptTemplate"), max_len=2000):
+                err(
+                    "INVALID_COMPOSER_ACTION_PROMPT_TEMPLATE",
+                    f"{afield}.promptTemplate",
+                    "promptTemplate must be a non-empty string <= 2000 chars without control chars except '\\n'/'\\t'",
+                )
+            if "action" in item:
+                err(
+                    "INVALID_COMPOSER_ACTION_FORBIDDEN_ACTION",
+                    f"{afield}.action",
+                    "composerAction with kind 'prompt_template' must not define 'action'",
+                )
+        elif kind == "rpc":
+            if runtime_kind == "declarative":
+                err(
+                    "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                    f"{afield}.kind",
+                    "declarative runtime plugins execute no code and cannot contribute composerActions with kind 'rpc'",
+                )
+            action = item.get("action")
+            if not isinstance(action, str) or not _RPC_ACTION_RE.fullmatch(action):
+                err(
+                    "INVALID_COMPOSER_ACTION_RPC",
+                    f"{afield}.action",
+                    f"composerAction action {action!r} must match '^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{{0,63}}$'",
+                )
+
+
+def _validate_personas(personas: Any, field: str, err) -> None:
+    """Validate ``contributes.personas`` (pure declarative persona & avatar packs)."""
+    if not isinstance(personas, list):
+        err("INVALID_PERSONAS", field, "contributes.personas must be a list")
+        return
+    if len(personas) > MAX_PERSONAS_PER_PLUGIN:
+        err(
+            "TOO_MANY_PERSONAS",
+            field,
+            f"a plugin may contribute at most {MAX_PERSONAS_PER_PLUGIN} personas, got {len(personas)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, persona in enumerate(personas):
+        pfield = f"{field}[{idx}]"
+        if not isinstance(persona, dict):
+            err("INVALID_PERSONA", pfield, "persona entry must be an object")
+            continue
+
+        pid = persona.get("id")
+        if not isinstance(pid, str) or not _WAVE2_ID_RE.fullmatch(pid):
+            err(
+                "INVALID_PERSONA_ID",
+                f"{pfield}.id",
+                f"persona id {pid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif pid in RESERVED_PERSONA_IDS:
+            err(
+                "RESERVED_PERSONA_ID",
+                f"{pfield}.id",
+                f"persona id {pid!r} collides with a reserved built-in Alpha/persona id",
+            )
+        elif pid in seen_ids:
+            err(
+                "DUPLICATE_PERSONA_ID",
+                f"{pfield}.id",
+                f"persona id {pid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(pid)
+
+        if not _is_safe_bounded_text(persona.get("name"), max_len=48):
+            err(
+                "INVALID_PERSONA_NAME",
+                f"{pfield}.name",
+                "name must be a non-empty string <= 48 chars without '<', '>', or control characters",
+            )
+
+        if "tagline" in persona and not _is_safe_bounded_text(
+            persona["tagline"], max_len=120, allow_empty=True
+        ):
+            err(
+                "INVALID_PERSONA_TAGLINE",
+                f"{pfield}.tagline",
+                "tagline must be a string <= 120 chars without '<', '>', or control characters",
+            )
+
+        if "traits" in persona:
+            traits = persona["traits"]
+            if (
+                not isinstance(traits, list)
+                or not (1 <= len(traits) <= 8)
+                or not all(_is_safe_bounded_text(t, max_len=32) for t in traits)
+            ):
+                err(
+                    "INVALID_PERSONA_TRAITS",
+                    f"{pfield}.traits",
+                    "traits must be a list of 1..8 non-empty strings <= 32 chars without '<', '>', or control characters",
+                )
+
+        if "accentColor" in persona:
+            ac = persona["accentColor"]
+            if not isinstance(ac, str) or not _THEME_META_COLOR_RE.fullmatch(ac):
+                err(
+                    "INVALID_PERSONA_ACCENT_COLOR",
+                    f"{pfield}.accentColor",
+                    f"accentColor {ac!r} must match '^#[0-9a-fA-F]{{3,8}}$'",
+                )
+
+        if "avatarEmoji" in persona and not _is_safe_bounded_text(
+            persona["avatarEmoji"], max_len=16
+        ):
+            err(
+                "INVALID_PERSONA_AVATAR_EMOJI",
+                f"{pfield}.avatarEmoji",
+                "avatarEmoji must be a non-empty string <= 16 chars without '<', '>', or control characters",
+            )
+
+        if "avatarAsset" in persona:
+            asset_err = _validate_safe_rel_asset_path(
+                persona["avatarAsset"],
+                label="persona avatarAsset",
+                allowed_exts=ALLOWED_PERSONA_AVATAR_EXTS,
+            )
+            if asset_err is not None:
+                err("INVALID_PERSONA_AVATAR_ASSET", f"{pfield}.avatarAsset", asset_err)
+
+        if "promptStyle" in persona and not _is_safe_bounded_text(
+            persona["promptStyle"], max_len=600, allow_empty=True
+        ):
+            err(
+                "INVALID_PERSONA_PROMPT_STYLE",
+                f"{pfield}.promptStyle",
+                "promptStyle must be a string <= 600 chars without '<', '>', or control characters",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Static manifest validator (zero plugin code execution)
 # ---------------------------------------------------------------------------
@@ -1889,6 +2308,35 @@ def validate_manifest(
                     )
                 else:
                     _validate_notifiers(notifiers, "contributes.notifiers", err)
+
+            # Cockpit widgets (wp-3qi.14): sandboxed iframe Cockpit widgets.
+            cockpit_widgets = contributes.get("cockpitWidgets")
+            if cockpit_widgets is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.cockpitWidgets",
+                        "declarative runtime plugins execute no code and cannot contribute cockpitWidgets",
+                    )
+                else:
+                    _validate_cockpit_widgets(cockpit_widgets, "contributes.cockpitWidgets", err)
+
+            # Composer actions & slash commands (wp-3qi.14): prompt_template allowed on
+            # declarative; kind='rpc' strictly requires subprocess_rpc.
+            composer_actions = contributes.get("composerActions")
+            if composer_actions is not None:
+                _validate_composer_actions(
+                    composer_actions,
+                    "contributes.composerActions",
+                    runtime_kind,
+                    err,
+                )
+
+            # Personas & avatar packs (wp-3qi.14): pure declarative metadata
+            # (allowed on both declarative and subprocess_rpc runtimes).
+            personas = contributes.get("personas")
+            if personas is not None:
+                _validate_personas(personas, "contributes.personas", err)
 
             # Hooks: cannot weaken or claim immutable Gate 0 hooks / priority 0.
             hooks = contributes.get("hooks")
@@ -2904,6 +3352,15 @@ __all__ = [
     "SAVED_VIEW_STATUSES",
     "SAVED_VIEW_ISSUE_TYPES",
     "SAVED_VIEW_FILTER_KEYS",
+    "MAX_COCKPIT_WIDGETS_PER_PLUGIN",
+    "COCKPIT_WIDGET_SIZES",
+    "MAX_COMPOSER_ACTIONS_PER_PLUGIN",
+    "RESERVED_SLASH_COMMANDS",
+    "COMPOSER_ACTION_PLACEMENTS",
+    "COMPOSER_ACTION_KINDS",
+    "MAX_PERSONAS_PER_PLUGIN",
+    "RESERVED_PERSONA_IDS",
+    "ALLOWED_PERSONA_AVATAR_EXTS",
     "normalize_theme_token_key",
     "is_safe_css_color",
     "is_safe_theme_length",
