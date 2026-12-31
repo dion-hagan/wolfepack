@@ -279,6 +279,20 @@ def test_dry_run_file_pointer_payload(den, tmp_path):
     assert '"title": "layout"' in proc.stdout
 
 
+def test_cli_accepts_kind_doc(den, tmp_path):
+    """Explicit ``--kind doc`` matches server VALID_KINDS (wp-gm3 / brg_4b5959e84e)."""
+    url = _url(den)
+    doc = tmp_path / "guide.md"
+    doc.write_text("# Guide\n", encoding="utf-8")
+    proc = run_cli(url, "--bead", BEAD, "--file", str(doc),
+                   "--kind", "doc", "--dry-run", "--json")
+    assert proc.returncode == 0
+    out = json.loads(proc.stdout)
+    assert out["payload"]["kind"] == "doc"
+    from packages.wolfeden.beads_attachments import VALID_KINDS
+    assert "doc" in VALID_KINDS
+
+
 def test_dry_run_human_output_truncates_inline_payloads(den):
     url = _url(den)
     long_text = "<!doctype html>" + ("x" * 500)
