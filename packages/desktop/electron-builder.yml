@@ -30,6 +30,11 @@ extraResources:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+  - from: build
+    to: .
+    filter:
+      - icon.ico
+      - icon.png
 
 win:
   target:
@@ -56,6 +61,9 @@ nsis:
   runAfterFinish: true
   # Preserve user data (~/.wolfepack, ~/.claude) by default on uninstall.
   deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   include: build/installer.nsh
 
 publish:

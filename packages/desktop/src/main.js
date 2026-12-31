@@ -48,6 +48,7 @@ let tray = null;
 let isQuitting = false;
 let supervisor = null;
 let loadedDenUi = false;
+let diagnosticsInFlight = false;
 
 function resolveLogsDir() {
   const wolfepackLogs = path.join(os.homedir(), ".wolfepack", "logs");
@@ -115,7 +116,7 @@ function setAutoStartEnabled(enabled) {
   }
 }
 
-function showNotification(title, body, silent = false) {
+function showNotification(title, body, silent = false, onClick = null) {
   try {
     if (!Notification.isSupported()) {
       return { ok: false, error: "notifications not supported" };
@@ -125,7 +126,13 @@ function showNotification(title, body, silent = false) {
       body: String(body || "").slice(0, 500),
       silent: Boolean(silent),
     });
-    n.on("click", () => showMainWindow());
+    n.on("click", () => {
+      if (typeof onClick === "function") {
+        onClick();
+        return;
+      }
+      showMainWindow();
+    });
     n.show();
     return { ok: true };
   } catch (err) {
@@ -168,13 +175,51 @@ function broadcastStatus(status) {
   }
 }
 
-function createTrayIcon() {
-  const packagedIcon = path.join(process.resourcesPath || "", "icon.ico");
-  if (process.resourcesPath && fs.existsSync(packagedIcon)) {
-    const img = nativeImage.createFromPath(packagedIcon);
-    if (!img.isEmpty()) {
-      return img;
+function getAppIconCandidates() {
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, "icon.ico"));
+    candidates.push(path.join(process.resourcesPath, "icon.png"));
+  }
+  candidates.push(path.join(__dirname, "..", "build", "icon.ico"));
+  candidates.push(path.join(__dirname, "..", "build", "icon.png"));
+  return candidates;
+}
+
+function resolveAppIconPath() {
+  for (const candidate of getAppIconCandidates()) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable candidate and continue fallback chain.
     }
+  }
+  return null;
+}
+
+function createAppIcon() {
+  for (const candidate of getAppIconCandidates()) {
+    try {
+      if (!fs.existsSync(candidate)) {
+        continue;
+      }
+      const img = nativeImage.createFromPath(candidate);
+      if (img && !img.isEmpty()) {
+        return img;
+      }
+    } catch {
+      // Ignore unreadable or corrupt candidate and continue fallback chain.
+    }
+  }
+  return undefined;
+}
+
+function createTrayIcon() {
+  const appIcon = createAppIcon();
+  if (appIcon) {
+    return appIcon;
   }
   return nativeImage.createFromDataURL(FALLBACK_TRAY_ICON_DATA_URL);
 }
@@ -195,6 +240,16 @@ function updateTrayMenu(statusOverride) {
       click: () => showMainWindow(),
     },
     {
+      label: "Open First-Run Guide",
+      click: () => {
+        showMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          loadedDenUi = true;
+          void mainWindow.loadURL(`${DEN_ORIGIN}/?onboarding=1`);
+        }
+      },
+    },
+    {
       label: "Check Health",
       click: () => {
         if (!supervisor) {
@@ -206,6 +261,35 @@ function updateTrayMenu(statusOverride) {
             : `WolfeDen health check failed (${result.status || result.error || "unreachable"})`;
           showNotification("WolfeDen Health", msg);
         });
+      },
+    },
+    {
+      label: "Run Diagnostics",
+      click: () => {
+        if (!supervisor || diagnosticsInFlight) {
+          return;
+        }
+        diagnosticsInFlight = true;
+        void supervisor.runDiagnostics()
+          .then((result) => {
+            showNotification(
+              "WolfeDen Diagnostics",
+              result && result.summary ? result.summary : "Diagnostics finished.",
+              false,
+              () => {
+                void shell.openPath(resolveLogsDir());
+              },
+            );
+          })
+          .catch((err) => {
+            showNotification(
+              "WolfeDen Diagnostics",
+              `Diagnostics failed: ${err && err.message ? err.message : String(err)}`,
+            );
+          })
+          .finally(() => {
+            diagnosticsInFlight = false;
+          });
       },
     },
     {
@@ -274,12 +358,14 @@ function configureNavigationGuards(win) {
 }
 
 function createMainWindow() {
+  const appIcon = createAppIcon();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
     title: IS_SANDBOX ? "WolfeDen (First-Run Sandbox)" : "WolfeDen",
+    icon: appIcon,
     backgroundColor: "#161311",
     show: false,
     autoHideMenuBar: true,

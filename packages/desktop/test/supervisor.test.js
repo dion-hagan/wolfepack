@@ -7,8 +7,10 @@ const { EventEmitter } = require("node:events");
 const {
   DEFAULT_BACKOFF_MS,
   DEFAULT_MAX_CRASH_RETRIES,
+  MAX_DIAGNOSTICS_BYTES,
   MAX_LOG_LINES,
   buildDenOrigin,
+  buildDiagnosticsSummary,
   buildHowlArgs,
   createSupervisor,
   isAllowedExternalUrl,
@@ -16,6 +18,7 @@ const {
   normalizeHost,
   normalizePort,
   resolveHowlBinary,
+  runDiagnostics,
 } = require("../src/supervisor");
 
 class FakeChildProcess extends EventEmitter {
@@ -452,6 +455,212 @@ describe("WolfeDen supervisor", () => {
     assert.equal(logs[0].line, `line-${MAX_LOG_LINES - 5}`);
     assert.equal(logs[4].line, `line-${MAX_LOG_LINES - 1}`);
     await sup.stop();
+  });
+});
+
+describe("diagnostics runner", () => {
+  it("runs howl den diagnostics with shell:false and windowsHide:true on success", async () => {
+    const spawns = [];
+    const res = await runDiagnostics({
+      howlBin: "howl-diag",
+      platform: "win32",
+      spawnImpl: (bin, args, opts) => {
+        const proc = new FakeChildProcess(5150);
+        spawns.push({ bin, args, opts, proc });
+        setImmediate(() => {
+          proc.stdout.emit(
+            "data",
+            "\x1b[36m┌──────────────┐\x1b[0m\n" +
+            "│ \x1b[32monline at http://127.0.0.1:4100/ (2 sessions)\x1b[0m │\n" +
+            "└──────────────┘\n",
+          );
+          proc.exitCode = 0;
+          proc.emit("exit", 0, null);
+          proc.emit("close", 0, null);
+        });
+        return proc;
+      },
+    });
+
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].bin, "howl-diag");
+    assert.deepEqual(spawns[0].args, ["den", "diagnostics"]);
+    assert.equal(spawns[0].opts.shell, false);
+    assert.equal(spawns[0].opts.windowsHide, true);
+    assert.deepEqual(spawns[0].opts.stdio, ["ignore", "pipe", "pipe"]);
+
+    assert.equal(res.ok, true);
+    assert.equal(res.code, 0);
+    assert.equal(res.timedOut, false);
+    assert.equal(res.error, null);
+    assert.ok(res.summary.includes("online at http://127.0.0.1:4100/ (2 sessions)"));
+    assert.ok(!res.summary.includes("\x1b["));
+  });
+
+  it("exposes runDiagnostics on the supervisor using its resolved howl binary", async () => {
+    const spawns = [];
+    const sup = createSupervisor({
+      howlBin: "howl-sup",
+      platform: "linux",
+      spawnImpl: (bin, args, opts) => {
+        const proc = new FakeChildProcess(6060);
+        spawns.push({ bin, args, opts });
+        setImmediate(() => {
+          proc.stdout.emit(
+            "data",
+            JSON.stringify({
+              howl: { version: "1.5.0" },
+              den: { running: false },
+              redaction: { total: 3 },
+            }),
+          );
+          proc.exitCode = 0;
+          proc.emit("close", 0, null);
+        });
+        return proc;
+      },
+    });
+
+    const res = await sup.runDiagnostics({ args: ["den", "diagnostics", "--json"] });
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].bin, "howl-sup");
+    assert.deepEqual(spawns[0].args, ["den", "diagnostics", "--json"]);
+    assert.equal(spawns[0].opts.shell, false);
+    assert.equal(spawns[0].opts.windowsHide, true);
+    assert.equal(res.ok, true);
+    assert.equal(res.summary, "WolfeDen offline · howl 1.5.0 · 3 redactions");
+  });
+
+  it("handles non-zero exit codes and spawn errors cleanly", async () => {
+    const nonZero = await runDiagnostics({
+      howlBin: "howl-fail",
+      spawnImpl: () => {
+        const proc = new FakeChildProcess(7070);
+        setImmediate(() => {
+          proc.stderr.emit("data", "error: diagnostics bundle failed\n");
+          proc.exitCode = 2;
+          proc.emit("close", 2, null);
+        });
+        return proc;
+      },
+    });
+    assert.equal(nonZero.ok, false);
+    assert.equal(nonZero.code, 2);
+    assert.equal(nonZero.timedOut, false);
+    assert.equal(nonZero.error, null);
+    assert.ok(nonZero.summary.includes("diagnostics bundle failed"));
+
+    const spawnErr = await runDiagnostics({
+      howlBin: "missing-howl",
+      spawnImpl: () => {
+        throw new Error("ENOENT");
+      },
+    });
+    assert.equal(spawnErr.ok, false);
+    assert.equal(spawnErr.code, null);
+    assert.equal(spawnErr.timedOut, false);
+    assert.equal(spawnErr.error, "ENOENT");
+    assert.ok(spawnErr.summary.includes("ENOENT"));
+  });
+
+  it("enforces hard timeout and terminates a hung diagnostics process", async () => {
+    const proc = new FakeChildProcess(8080);
+    const res = await runDiagnostics({
+      howlBin: "howl-hang",
+      platform: "linux",
+      timeoutMs: 25,
+      spawnImpl: () => proc,
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.code, null);
+    assert.equal(res.timedOut, true);
+    assert.ok(res.error.includes("timed out"));
+    assert.ok(res.summary.includes("timed out"));
+    assert.deepEqual(proc.signals, ["SIGKILL"]);
+  });
+
+  it("kills full process tree via taskkill on win32 timeout (and falls back if taskkill throws)", async () => {
+    const proc = new FakeChildProcess(8181);
+    const spawns = [];
+    const res = await runDiagnostics({
+      howlBin: "howl-hang-win",
+      platform: "win32",
+      timeoutMs: 25,
+      spawnImpl: (bin, args, opts) => {
+        spawns.push({ bin, args, opts });
+        if (bin === "taskkill") {
+          return new FakeChildProcess(9999);
+        }
+        return proc;
+      },
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.code, null);
+    assert.equal(res.timedOut, true);
+    assert.ok(res.error.includes("timed out"));
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[1].bin, "taskkill");
+    assert.deepEqual(spawns[1].args, ["/PID", String(proc.pid), "/T", "/F"]);
+    assert.equal(spawns[1].opts.shell, false);
+    assert.equal(spawns[1].opts.windowsHide, true);
+    assert.deepEqual(proc.signals, []);
+
+    const fallbackProc = new FakeChildProcess(8282);
+    const fallbackRes = await runDiagnostics({
+      howlBin: "howl-hang-win-fallback",
+      platform: "win32",
+      timeoutMs: 25,
+      spawnImpl: (bin) => {
+        if (bin === "taskkill") {
+          throw new Error("taskkill unavailable");
+        }
+        return fallbackProc;
+      },
+    });
+    assert.equal(fallbackRes.timedOut, true);
+    assert.deepEqual(fallbackProc.signals, ["SIGTERM"]);
+  });
+
+  it("caps stdout and stderr capture cleanly to the byte limit", async () => {
+    const res = await runDiagnostics({
+      howlBin: "howl-loud",
+      spawnImpl: () => {
+        const proc = new FakeChildProcess(9090);
+        setImmediate(() => {
+          const bigChunk = "A".repeat(MAX_DIAGNOSTICS_BYTES + 4096);
+          proc.stdout.emit("data", bigChunk);
+          proc.stderr.emit("data", "B".repeat(MAX_DIAGNOSTICS_BYTES + 2048));
+          proc.exitCode = 0;
+          proc.emit("close", 0, null);
+        });
+        return proc;
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(Buffer.byteLength(res.stdout, "utf8"), MAX_DIAGNOSTICS_BYTES);
+    assert.equal(Buffer.byteLength(res.stderr, "utf8"), MAX_DIAGNOSTICS_BYTES);
+  });
+
+  it("builds safe summaries for empty, JSON, and non-JSON results without throwing", () => {
+    assert.equal(buildDiagnosticsSummary(null), "Diagnostics unavailable.");
+    assert.equal(buildDiagnosticsSummary(undefined), "Diagnostics unavailable.");
+    assert.equal(buildDiagnosticsSummary({ ok: true, stdout: "", stderr: "" }), "Diagnostics completed successfully.");
+    assert.equal(buildDiagnosticsSummary({ ok: false, code: 1, stdout: "", stderr: "" }), "Diagnostics failed (exit code 1).");
+    assert.equal(buildDiagnosticsSummary({ ok: true, stdout: "{truncated json" }), "{truncated json");
+    assert.equal(
+      buildDiagnosticsSummary({
+        ok: true,
+        stdout: JSON.stringify({
+          den: { running: true, sessions: 4 },
+          howl: { version: "1.5.0" },
+          redaction: { total: 0 },
+        }),
+      }),
+      "WolfeDen online (4 sessions) · howl 1.5.0 · 0 redactions",
+    );
   });
 });
 
