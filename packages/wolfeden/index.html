@@ -42,6 +42,7 @@
 <link rel="stylesheet" href="/css/ui-polish-wave3.css">
 <link rel="stylesheet" href="/css/onboarding-wizard.css">
 <link rel="stylesheet" href="/css/action-card-tier3.css">
+<link rel="stylesheet" href="/css/action-card-batch.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -25317,6 +25318,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
 <script src="/js/action-card-tier3.js"></script>
+<script src="/js/action-card-batch.js"></script>
 <script src="/js/den-lead-stack-modal.js"></script>
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
@@ -30935,6 +30937,18 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     }
     if (actionType !== "select" && actionType !== "submit_multi" && actionType !== "dismiss") {
       return { ok: false, skipped: true };
+    }
+
+    if (options.bypassBatch !== true && options.autoSelected !== true && typeof window !== "undefined" && window.WolfeDenActionCardBatch && typeof window.WolfeDenActionCardBatch.maybeHandleAction === "function") {
+      const batchRes = window.WolfeDenActionCardBatch.maybeHandleAction(cardEl, actionType, optionId, options, window.WolfeDenActionCardBatch.createDefaultHostDeps ? window.WolfeDenActionCardBatch.createDefaultHostDeps({
+        cardEl, actionCardRegistry, getActionCardState, setActionCardState, applyActionCardConfirmedDom,
+        syncActionCardTwins: _syncActionCardTwins, getActionCardThreadId, validateActionCardApiAction,
+        buildActionCardReplyText, buildActionCardDecisionMeta, isTargetBusy: _isActionCardTargetBusy,
+        enqueueReply: _enqueueActionCardReply, readReplyResponse: _actionCardReadReplyResponse,
+        isBusyResponse: _actionCardIsBusyResponse, isShiftRotatedResponse: _actionCardIsShiftRotatedResponse,
+        inFlight: actionCardInFlight, pollActive: (typeof pollActive === "function") ? pollActive : null, options,
+      }) : undefined);
+      if (batchRes && batchRes.handled) return batchRes;
     }
 
     if (actionType === "dismiss") {
