@@ -1,0 +1,63 @@
+# Electron Builder configuration for WolfeDen Desktop (wp-kzl.2 M1 Windows MVP)
+# Unsigned internal MVP build: paid Authenticode code-signing remains gated
+# behind CEO Tier-3 approval (RFC gate G1) before external GA distribution.
+
+appId: dev.wolfepack.desktop
+productName: WolfeDen
+copyright: "Copyright (c) WolfePack"
+
+asar: true
+compression: normal
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - src/**/*
+  - package.json
+  - "!test/**/*"
+
+extraResources:
+  - from: ../howl/bin
+    to: bin
+    filter:
+      - howl.exe
+      - howl
+  - from: ../wolfeden
+    to: wolfeden
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # Unsigned internal MVP (CEO Tier-3 G1 gate for OV/Trusted Signing cert)
+  signAndEditExecutable: false
+  verifyUpdateCodeSignature: false
+  requestedExecutionLevel: asInvoker
+  artifactName: "${productName}-${version}-win-${arch}-unsigned.${ext}"
+
+nsis:
+  # Assisted installer with per-user default (%LOCALAPPDATA%) + custom install directory option.
+  # Set oneClick: true only for silent single-click variants that waive custom-dir selection.
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: WolfeDen
+  uninstallDisplayName: WolfeDen
+  runAfterFinish: true
+  # Preserve user data (~/.wolfepack, ~/.claude) by default on uninstall.
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+
+publish:
+  provider: github
+  releaseType: draft
