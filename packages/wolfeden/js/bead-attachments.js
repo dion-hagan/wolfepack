@@ -4,6 +4,13 @@
  *
  * Surfaces, per the wp-ew5.2 brief:
  *  - Stage-badged chronological Progression Story (from bead.wolfeden.story)
+ *  - Prominent Documents & Reports section at the top of the bead detail
+ *    view (wp-ew5.4): every attached HTML/MD/SVG/PDF report, spec, audit,
+ *    mockup or retro as a card with format badge, kind/stage pills, summary
+ *    and one-click Preview + Full-Screen actions
+ *  - Preview modal with a Full-Screen / Maximize toggle (wp-ew5.4):
+ *    100vw x 100vh reading area for sandboxed HTML reports and Markdown
+ *    docs; Escape exits Full-Screen first, then closes the modal
  *  - Filterable Attachment Gallery with API-backed safe previews
  *    (HTML/SVG in a sandboxed iframe, image, markdown, PDF, text, binary)
  *  - Drag/drop + file-picker upload (10 MB snapshot cap; backend fences kept)
@@ -96,6 +103,10 @@
     upload: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V4M4.8 7.2 8 4l3.2 3.2"/><path d="M3.5 13.8h9"/></svg>',
     download: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v8M4.8 8.3 8 11.5l3.2-3.2"/><path d="M3.5 13.8h9"/></svg>',
     close: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+    expand: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>',
+    collapse: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4"/></svg>',
+    eye: '<svg class="ba-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 8S4 4.2 8 4.2 14.2 8 14.2 8 12 11.8 8 11.8 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.7"/></svg>',
+    docs: '<svg class="ba-ic" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3.6" width="8.2" height="10.2" rx="1.2"/><path d="M5.6 3.6V2.6a1.2 1.2 0 0 1 1.2-1.2h5.6a1.2 1.2 0 0 1 1.2 1.2v8.2a1.2 1.2 0 0 1-1.2 1.2h-1"/><path d="M4.6 7.2h3.4M4.6 10h3.4"/></svg>',
   });
 
   /* ------------------------------------------------------------------
@@ -597,6 +608,176 @@
   }
 
   /* ------------------------------------------------------------------
+   * Pure HTML builders — Documents & Reports (wp-ew5.4)
+   * A prominent top-of-view section on the bead detail page that surfaces
+   * every document-like attachment (HTML reports, Markdown specs, audits,
+   * retros, mockups, PDFs, docs) with format badge, kind/stage pills and
+   * one-click Preview + Full-Screen actions. The gallery and story keep
+   * their own cards; this section is a curated, always-visible summary.
+   * ------------------------------------------------------------------ */
+
+  // Short format label for a document card badge: HTML | SVG | MD | PDF |
+  // IMG | TXT | DIFF | <EXT> | FILE.
+  function docFormatLabel(att) {
+    const a = att && typeof att === "object" ? att : {};
+    const mime = String(a.mime_type || "").trim().toLowerCase();
+    const name = String(pathBasename(a.file_path) || a.title || "").trim().toLowerCase();
+    const ext = name.indexOf(".") !== -1 ? name.split(".").pop() : "";
+    if (mime === "text/html" || mime === "application/xhtml+xml" || ext === "html" || ext === "htm" || ext === "xhtml") return "HTML";
+    if (mime === "image/svg+xml" || ext === "svg") return "SVG";
+    if (mime === "text/markdown" || mime === "text/x-markdown" || ext === "md" || ext === "mdx") return "MD";
+    if (mime === "application/pdf" || ext === "pdf") return "PDF";
+    if (mime.indexOf("image/") === 0 || ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"].indexOf(ext) !== -1) return "IMG";
+    if (ext === "diff" || ext === "patch") return "DIFF";
+    if (mime.indexOf("text/") === 0 || ["txt", "log", "csv", "json", "yaml", "yml", "xml"].indexOf(ext) !== -1) return "TXT";
+    return ext ? ext.toUpperCase() : "FILE";
+  }
+
+  // Document-like attachments belong in the Documents & Reports section:
+  // HTML/SVG/markdown/PDF previews, report/doc/mockup kinds, or names that
+  // read as a spec, audit, retro, report, design doc or mockup. Plain
+  // screenshots, diffs and binaries stay gallery-only.
+  function isDocumentAttachment(att) {
+    const a = att && typeof att === "object" ? att : {};
+    const preview = classifyPreview(a.mime_type, attachmentFileName(a));
+    if (preview === "iframe-html" || preview === "markdown" || preview === "pdf") return true;
+    const kind = String(a.kind || "").trim().toLowerCase();
+    if (kind === "report" || kind === "doc" || kind === "mockup") return true;
+    const name = String(pathBasename(a.file_path) || a.title || "").trim().toLowerCase();
+    if (/(spec|audit|retro|report|design|mockup|proposal|summary|notes|docs?)/.test(name)) return true;
+    return false;
+  }
+
+  function buildDocCardHtml(att, beadId) {
+    const a = att && typeof att === "object" ? att : {};
+    const id = String(a.id || "").trim();
+    const title = truncateText(String(a.title || pathBasename(a.file_path) || "Document").trim(), 120) || "Document";
+    const fmt = docFormatLabel(a);
+    const meta = kindMeta(a.kind);
+    const size = formatBytes(a.size_bytes);
+    const when = formatLocalTimestamp(a.created_at);
+    const summary = truncateText(String(a.summary || "").trim(), 220);
+    const origin = a.source && typeof a.source === "object" ? String(a.source.origin || "").trim() : "";
+    const bits = [meta.label, size, when, authorLabel(a.author), origin ? "via " + origin : ""].filter(Boolean).join(" · ");
+    const escId = escapeHtml(id);
+    const escBead = escapeHtml(String(beadId || "").trim());
+    const escTitle = escapeHtml(title);
+    return '<article class="ba-doc-card" data-ba-doc-att="' + escId + '">'
+      + '<div class="ba-doc-main">'
+      + '<span class="ba-doc-thumb ba-thumb-' + escapeHtml(meta.cls.replace("ba-kind-", "")) + '" aria-hidden="true">' + iconForKind(a.kind) + "</span>"
+      + '<div class="ba-doc-text">'
+      + '<div class="ba-doc-line1">'
+      + '<span class="ba-format-badge ba-fmt-' + escapeHtml(fmt.toLowerCase()) + '" title="' + escTitle + '">' + escapeHtml(fmt) + "</span>"
+      + kindBadgeHtml(a.kind)
+      + stageBadgeHtml(a.stage)
+      + '<span class="ba-doc-title" title="' + escTitle + '">' + escTitle + "</span>"
+      + "</div>"
+      + (summary ? '<div class="ba-doc-summary" title="' + escTitle + '">' + escapeHtml(summary) + "</div>" : "")
+      + (bits ? '<div class="ba-doc-meta">' + escapeHtml(bits) + "</div>" : "")
+      + "</div></div>"
+      + '<div class="ba-doc-actions">'
+      + '<button type="button" class="ba-doc-btn" data-ba-preview="' + escId
+      + '" data-ba-preview-bead="' + escBead
+      + '" title="' + escTitle + '" aria-label="' + escTitle + ' — Preview">' + ICON.eye + "<span>Preview</span></button>"
+      + '<button type="button" class="ba-doc-btn ba-doc-fs-btn" data-ba-preview="' + escId
+      + '" data-ba-preview-bead="' + escBead + '" data-ba-fullscreen="1"'
+      + ' title="' + escTitle + ' — open full screen" aria-label="' + escTitle + ' — Full Screen">' + ICON.expand + "<span>Full Screen</span></button>"
+      + "</div>"
+      + "</article>";
+  }
+
+  // state: {beadId, attachments, loading, error} — same shape as the gallery.
+  function buildDocsReportsHtml(state) {
+    const st = state && typeof state === "object" ? state : {};
+    const beadId = String(st.beadId || "").trim();
+    const all = normalizeAttachmentList(st.attachments);
+    if (st.loading && !all.length) {
+      return '<div class="ba-loading" role="status"><span class="ba-shimmer-line"></span><span class="ba-loading-note">Loading documents…</span></div>';
+    }
+    if (st.error && !all.length) {
+      return '<div class="ba-error" role="alert"><span class="ba-error-msg">' + escapeHtml(truncateText(String(st.error), 200)) + "</span>"
+        + '<button type="button" class="ba-ghost-btn" data-ba-refresh="' + escapeHtml(beadId) + '">Retry</button></div>';
+    }
+    const docs = all.filter(isDocumentAttachment);
+    if (!docs.length) {
+      return '<div class="ba-empty ba-empty-docs">No documents or reports attached yet. HTML reports, Markdown specs, audits, mockups and retros '
+        + "attached to this bead surface here with one-click Preview and Full Screen.</div>";
+    }
+    let html = '<div class="ba-docs-list">';
+    for (const att of docs) {
+      html += buildDocCardHtml(att, beadId);
+    }
+    html += "</div>";
+    return html;
+  }
+
+  // The whole card shell, including the live count badge ("N attached").
+  function buildDocsSectionHtml(beadId, rec) {
+    const id = escapeHtml(String(beadId || "").trim());
+    const r = rec && typeof rec === "object" ? rec : {};
+    const all = normalizeAttachmentList(r.attachments);
+    const docs = all.filter(isDocumentAttachment);
+    const count = docs.length;
+    const countLabel = count + " attached";
+    let countExtra = "";
+    if (all.length && count < all.length) {
+      countExtra = '<span class="ba-docs-count-of" title="' + escapeHtml(count + " of " + all.length + " attachments are documents & reports") + '">/ ' + all.length + "</span>";
+    }
+    return '<div class="bead-show-card ba-docs-card" data-ba-docs-card="' + id + '">'
+      + '<div class="bead-show-card-head ba-docs-head">'
+      + '<span class="ba-docs-head-icon" aria-hidden="true">' + ICON.docs + "</span>"
+      + "<span>Documents &amp; Reports</span>"
+      + '<span class="ba-docs-count" data-ba-docs-count="' + id + '" title="' + escapeHtml(countLabel) + '">' + escapeHtml(countLabel) + "</span>"
+      + countExtra
+      + "</div>"
+      + '<div class="ba-docs-slot" data-ba-docs-slot="' + id + '">' + buildDocsReportsHtml(r) + "</div>"
+      + "</div>";
+  }
+
+  /* ------------------------------------------------------------------
+   * Pure helpers — preview modal Full-Screen state (wp-ew5.4)
+   * applyFullscreenState works on any element-like object (stub-testable
+   * in Node); escapeAction maps the ESC key to the next UX step: while the
+   * preview is Full-Screen it shrinks back to the windowed modal first.
+   * ------------------------------------------------------------------ */
+
+  function applyFullscreenState(el, on) {
+    if (!el || typeof el !== "object") return false;
+    const next = Boolean(on);
+    if (el.classList && typeof el.classList.toggle === "function") {
+      el.classList.toggle("is-fullscreen", next);
+    }
+    if (typeof el.setAttribute === "function") {
+      el.setAttribute("data-fullscreen", next ? "true" : "false");
+    }
+    return next;
+  }
+
+  function escapeAction(state) {
+    const s = state && typeof state === "object" ? state : {};
+    if (s.previewOpen) return s.fullscreen ? "exit-fullscreen" : "close-preview";
+    if (s.pickerOpen) return "close-picker";
+    return "none";
+  }
+
+  function fullscreenBtnInner(active) {
+    const label = active ? "Exit Full Screen" : "Full Screen";
+    return (active ? ICON.collapse : ICON.expand)
+      + '<span class="ba-fullscreen-label">' + escapeHtml(label) + "</span>";
+  }
+
+  function fullscreenToggleHtml(active) {
+    const on = Boolean(active);
+    const label = on ? "Exit Full Screen" : "Full Screen";
+    return '<button type="button" class="ba-ghost-btn ba-fullscreen-btn" data-ba-fullscreen-toggle="1"'
+      + ' aria-pressed="' + (on ? "true" : "false") + '"'
+      + ' title="' + escapeHtml(label) + '"'
+      + ' aria-label="' + escapeHtml(label) + '">'
+      + fullscreenBtnInner(on)
+      + "</button>";
+  }
+
+  /* ------------------------------------------------------------------
    * "Attach to Bead" buttons + source registry
    * The index.html hooks call these builders; they register the source
    * content (chat card raw code / artifact object) under a stable token so
@@ -700,7 +881,10 @@
       uploads: r.uploads,
       canUpload: Boolean(String(r.projectId || "").trim()) || Boolean(r.allowUploadWithoutProject),
     });
-    return '<div class="bead-show-card ba-story-card">'
+    // wp-ew5.4: Documents & Reports leads the bead detail view; the story
+    // and gallery cards below keep their exact existing markup.
+    return buildDocsSectionHtml(beadId, rec)
+      + '<div class="bead-show-card ba-story-card">'
       + '<div class="bead-show-card-head">Progression Story</div>'
       + '<div class="ba-story-slot" data-ba-story-slot="' + id + '">' + storyHtml + "</div>"
       + "</div>"
@@ -786,6 +970,7 @@
       + '<span class="ba-modal-title" data-ba-modal-title></span>'
       + '<span class="ba-modal-badges" data-ba-modal-badges></span>'
       + '<span class="ba-modal-spacer"></span>'
+      + fullscreenToggleHtml(false)
       + '<button type="button" class="ba-ghost-btn" data-ba-modal-download="1" hidden>' + ICON.download + "<span>Download</span></button>"
       + '<button type="button" class="ba-ghost-btn" data-ba-modal-close="1" aria-label="Close preview">' + ICON.close + "<span>Close</span></button>"
       + "</div>"
@@ -967,6 +1152,35 @@
       ".ba-upload-msg{color:var(--dim,#8b8b8b);overflow-wrap:anywhere;min-width:0}",
       ".ba-dropzone-hint{margin-top:10px;padding:8px;border:1px dashed var(--border,rgba(127,127,127,.35));border-radius:8px;color:var(--dim,#8b8b8b);font-size:11.5px;display:flex;gap:6px;align-items:center;justify-content:center;text-align:center}",
       "[data-ba-dropzone].ba-dragover{outline:2px dashed var(--accent,#60a5fa);outline-offset:2px;background:rgba(96,165,250,.06);border-radius:12px}",
+      /* --- documents & reports section (wp-ew5.4) --- */
+      ".ba-docs-card{border-left:3px solid var(--accent,#60a5fa)}",
+      ".ba-docs-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}",
+      ".ba-docs-head-icon{display:inline-flex;align-items:center;color:var(--accent,#60a5fa)}",
+      ".ba-docs-count{display:inline-block;font-size:11px;font-weight:600;color:var(--accent,#60a5fa);border:1px solid var(--accent,#60a5fa);border-radius:999px;padding:0 8px;margin-left:6px;line-height:1.7;white-space:nowrap}",
+      ".ba-docs-count-of{font-size:11px;color:var(--dim,#8b8b8b);white-space:nowrap}",
+      ".ba-docs-list{display:flex;flex-direction:column;gap:8px}",
+      ".ba-doc-card{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--border,rgba(127,127,127,.35));border-radius:10px;background:var(--surface,rgba(127,127,127,.05));padding:10px;min-width:0}",
+      ".ba-doc-main{display:flex;gap:10px;align-items:flex-start;flex:1 1 260px;min-width:0}",
+      ".ba-doc-thumb{flex:0 0 34px;width:34px;height:34px;border-radius:8px;display:grid;place-items:center;background:rgba(127,127,127,.10);color:var(--muted,#9aa0a6);border:1px solid var(--border,rgba(127,127,127,.3))}",
+      ".ba-doc-text{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;gap:4px}",
+      ".ba-doc-line1{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}",
+      ".ba-format-badge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.04em;line-height:1.6;border-radius:5px;padding:1px 6px;border:1px solid;white-space:nowrap}",
+      ".ba-fmt-html{color:#fb923c;border-color:rgba(251,146,60,.5);background:rgba(251,146,60,.12)}",
+      ".ba-fmt-svg{color:#c084fc;border-color:rgba(192,132,252,.5);background:rgba(192,132,252,.12)}",
+      ".ba-fmt-md{color:#60a5fa;border-color:rgba(96,165,250,.5);background:rgba(96,165,250,.12)}",
+      ".ba-fmt-pdf{color:#f87171;border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.12)}",
+      ".ba-fmt-img{color:#2dd4bf;border-color:rgba(45,212,191,.5);background:rgba(45,212,191,.12)}",
+      ".ba-fmt-diff{color:#eab308;border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.12)}",
+      ".ba-fmt-txt{color:#9aa0a6;border-color:rgba(154,160,166,.5);background:rgba(154,160,166,.12)}",
+      ".ba-fmt-file{color:var(--muted,#9aa0a6);border-color:var(--border,rgba(127,127,127,.35));background:rgba(127,127,127,.08)}",
+      ".ba-doc-title{font-weight:600;font-size:13px;line-height:1.4;color:var(--text,#e6e6e6);overflow-wrap:anywhere;min-width:0}",
+      ".ba-doc-summary{font-size:11.5px;line-height:1.5;color:var(--muted,#9aa0a6);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+      ".ba-doc-meta{font-size:11px;color:var(--dim,#8b8b8b);overflow-wrap:anywhere;line-height:1.5}",
+      ".ba-doc-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}",
+      ".ba-doc-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border,rgba(127,127,127,.35));border-radius:8px;padding:4px 10px;font-size:12px;line-height:1.5;background:transparent;color:var(--muted,#9aa0a6);cursor:pointer;white-space:nowrap;min-height:32px}",
+      ".ba-doc-btn:hover{color:var(--accent,#60a5fa);border-color:var(--accent,#60a5fa)}",
+      ".ba-doc-fs-btn{color:var(--accent,#60a5fa);font-weight:600}",
+      ".ba-doc-btn .ba-ic{display:block}",
       /* --- picker popover --- */
       ".ba-popover{position:fixed;z-index:1450;width:min(360px,calc(100vw - 24px));max-height:min(480px,calc(100vh - 32px));display:flex;flex-direction:column;gap:8px;background:var(--surface,#17171c);border:1px solid var(--border-strong,var(--border,rgba(127,127,127,.45)));border-radius:12px;box-shadow:0 14px 38px rgba(0,0,0,.4);padding:10px;font-family:var(--font-sans,inherit);color:var(--text,#e6e6e6)}",
       ".ba-popover[hidden]{display:none}",
@@ -1014,6 +1228,20 @@
       ".ba-modal-status[hidden]{display:none}",
       ".ba-modal-status.is-ok{color:#4ade80}",
       ".ba-modal-status.is-err{color:#f87171}",
+      /* --- preview modal full-screen mode (wp-ew5.4) --- */
+      ".ba-fullscreen-btn .ba-ic{display:block}",
+      ".ba-modal.is-fullscreen{padding:0}",
+      ".ba-modal.is-fullscreen .ba-modal-panel{width:100vw;height:100vh;max-width:100vw;max-height:100vh;border-radius:0;margin:0;inset:0;border:0;box-shadow:none}",
+      ".ba-modal.is-fullscreen .ba-modal-head{padding-top:max(10px,env(safe-area-inset-top));padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right))}",
+      ".ba-modal.is-fullscreen .ba-modal-body{overflow:auto}",
+      ".ba-modal.is-fullscreen .ba-modal-body iframe{width:100%;height:100%;flex:1 1 auto}",
+      ".ba-modal.is-fullscreen .ba-modal-imgwrap{height:100%}",
+      ".ba-modal.is-fullscreen .ba-modal-md{max-width:960px;margin:0 auto}",
+      /* --- light theme parity (three selectors, scaling-charts.js pattern) --- */
+      ':root[data-theme="light"] .ba-docs-card,body.theme-light .ba-docs-card,body.light .ba-docs-card{background:var(--surface,#fffdfa);border-color:var(--border,rgba(32,24,16,.18))}',
+      ':root[data-theme="light"] .ba-doc-card,body.theme-light .ba-doc-card,body.light .ba-doc-card{background:var(--bg,#fff)}',
+      ':root[data-theme="light"] .ba-docs-count,body.theme-light .ba-docs-count,body.light .ba-docs-count{color:var(--accent,#2563eb);border-color:var(--accent,#2563eb)}',
+      ':root[data-theme="light"] .ba-modal.is-fullscreen .ba-modal-panel,body.theme-light .ba-modal.is-fullscreen .ba-modal-panel,body.light .ba-modal.is-fullscreen .ba-modal-panel{background:var(--bg,#fff)}',
       /* --- toast --- */
       ".ba-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;z-index:1550;max-width:min(480px,calc(100vw - 32px));padding:8px 14px;border-radius:999px;font-size:12.5px;line-height:1.5;background:rgba(18,18,22,.94);border:1px solid var(--border-strong,var(--border,rgba(127,127,127,.45)));color:var(--text,#e6e6e6);box-shadow:0 10px 28px rgba(0,0,0,.4);overflow-wrap:anywhere}",
       ".ba-toast[hidden]{display:none}",
@@ -1022,7 +1250,7 @@
       /* --- focus + responsive --- */
       ".ba-popover button:focus-visible,.ba-modal button:focus-visible,.ba-card-main:focus-visible,.ba-attach-btn:focus-visible,.ba-count-pill:focus-visible{outline:2px solid var(--accent,#60a5fa);outline-offset:1px}",
       "@media (max-width:1024px){.ba-grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}.ba-modal-panel{width:96vw;height:86vh}}",
-      "@media (max-width:640px){.ba-attach-label{display:none}.ba-attach-btn{padding:4px 6px}.ba-filter-row{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}.ba-pill{min-height:30px;display:inline-flex;align-items:center}.ba-ghost-btn,.ba-primary-btn,.ba-story-view-btn{min-height:32px}.ba-card-main{padding:9px}.ba-story-time{margin-left:0}.ba-modal{padding:6px}.ba-modal-panel{width:96vw;height:92vh}.ba-popover.ba-pop-sheet{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:70vh}}",
+      "@media (max-width:640px){.ba-attach-label{display:none}.ba-attach-btn{padding:4px 6px}.ba-filter-row{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}.ba-pill{min-height:30px;display:inline-flex;align-items:center}.ba-ghost-btn,.ba-primary-btn,.ba-story-view-btn{min-height:32px}.ba-card-main{padding:9px}.ba-story-time{margin-left:0}.ba-modal{padding:6px}.ba-modal-panel{width:96vw;height:92vh}.ba-doc-card{padding:9px}.ba-doc-actions{width:100%;justify-content:flex-end}.ba-popover.ba-pop-sheet{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:70vh}}",
       "@media (max-width:480px){.ba-grid{grid-template-columns:1fr}.ba-pop-opts{flex-direction:column}}",
       "@media (prefers-reduced-motion:reduce){.ba-shimmer-line{animation:none}.ba-toast{transition:none}}",
     ].join("\n");
@@ -1046,7 +1274,7 @@
     beadStore: Object.create(null), // beadId -> {attachments, story, fetchedAt, lastPaint, projectId, loading, error, filterKind, filterStage, uploads}
     filters: Object.create(null),   // beadId -> {kind, stage, uploads:[]}
     picker: { open: false, anchor: null, token: "", beads: [], query: "", loaderSeq: 0, projectId: "" },
-    preview: { open: false, beadId: "", attId: "", blobUrls: [], lastFocus: null, seq: 0 },
+    preview: { open: false, beadId: "", attId: "", blobUrls: [], lastFocus: null, seq: 0, fullscreen: false },
     uploadTarget: null,
     dragDepth: 0,
     toastTimer: 0,
@@ -1307,6 +1535,12 @@
     }
     const headCount = document.querySelector('[data-ba-head-count="' + id.replace(/"/g, '\\"') + '"]');
     if (headCount && n >= 0) headCount.textContent = String(n);
+    // Documents & Reports live count badge (wp-ew5.4).
+    const docsCount = document.querySelector('[data-ba-docs-count="' + id.replace(/"/g, '\\"') + '"]');
+    if (docsCount && n >= 0 && rec && Array.isArray(rec.attachments)) {
+      const docsN = rec.attachments.filter(isDocumentAttachment).length;
+      docsCount.textContent = docsN + " attached";
+    }
   }
 
   /* ------------------------------------------------------------------
@@ -1940,9 +2174,28 @@
     ui.preview.blobUrls = [];
   }
 
+  // Full-Screen / Maximize toggle on the preview modal (wp-ew5.4). The
+  // element-level state is applied by the pure applyFullscreenState; the
+  // toggle button's icon, label, title and aria-pressed follow the state.
+  function setModalFullscreen(on) {
+    const next = applyFullscreenState(ui.modalEl, on);
+    ui.preview.fullscreen = next;
+    const btn = ui.modalEl && typeof ui.modalEl.querySelector === "function"
+      ? ui.modalEl.querySelector("[data-ba-fullscreen-toggle]")
+      : null;
+    if (!btn) return next;
+    const label = next ? "Exit Full Screen" : "Full Screen";
+    btn.setAttribute("aria-pressed", next ? "true" : "false");
+    btn.setAttribute("title", label);
+    btn.setAttribute("aria-label", label);
+    if (typeof btn.innerHTML === "string") btn.innerHTML = fullscreenBtnInner(next);
+    return next;
+  }
+
   function closePreview() {
     if (!ui.preview.open) return;
     ui.preview.open = false;
+    setModalFullscreen(false); // reset: the next open starts windowed (or per opts)
     ui.preview.seq++;
     revokeBlobUrls();
     if (ui.modalEl) ui.modalEl.hidden = true;
@@ -1994,11 +2247,14 @@
     return /\.(html?|svg|pdf|md|txt|json|ya?ml|csv|diff|patch|png|jpe?g|gif|webp|zip)$/i.test(title) ? title : title + ext;
   }
 
-  function openPreview(beadId, attId) {
+  // opts (optional): { fullscreen: true } opens straight into Full-Screen
+  // (used by the Documents & Reports card's Full Screen button, wp-ew5.4).
+  function openPreview(beadId, attId, opts) {
     if (!hasDom()) return Promise.resolve();
     const bid = String(beadId || "").trim();
     const aid = String(attId || "").trim();
     if (!bid || !aid) return Promise.resolve();
+    const o = opts && typeof opts === "object" ? opts : {};
     ensureModal();
     closePicker(false);
     const rec = getRec(bid);
@@ -2018,6 +2274,7 @@
     const modal = ui.modalEl;
     if (!modal) return Promise.resolve();
     modal.hidden = false;
+    setModalFullscreen(Boolean(o.fullscreen));
     setModalStatus("", "");
     const titleEl = modalPart("[data-ba-modal-title]");
     const badgesEl = modalPart("[data-ba-modal-badges]");
@@ -2221,7 +2478,14 @@
       if (popClose) { closePicker(); return; }
 
       const modalClose = closestEl(target, "[data-ba-modal-close]");
-      if (modalClose) { closePreview(); return; }
+      if (modalClose) { closePreview(); return; } // works from windowed OR full-screen
+
+      const fsToggle = closestEl(target, "[data-ba-fullscreen-toggle]");
+      if (fsToggle && ui.preview.open) {
+        ev.preventDefault();
+        setModalFullscreen(!ui.preview.fullscreen);
+        return;
+      }
 
       const pick = closestEl(target, "[data-ba-pick]");
       if (pick && ui.picker.open) {
@@ -2248,7 +2512,10 @@
         const aid = preview.getAttribute("data-ba-preview");
         let bid = String(preview.getAttribute("data-ba-preview-bead") || "").trim() || beadIdFromSlot(preview);
         if (!bid) bid = currentShowBeadId();
-        openPreview(bid, aid);
+        // The Documents & Reports card's Full Screen button carries
+        // data-ba-fullscreen="1" alongside data-ba-preview (wp-ew5.4).
+        const wantFullscreen = preview.getAttribute("data-ba-fullscreen") === "1";
+        openPreview(bid, aid, wantFullscreen ? { fullscreen: true } : null);
         return;
       }
 
@@ -2318,8 +2585,16 @@
 
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape" && ev.key !== "Esc") return;
-      if (ui.preview.open) { closePreview(); return; }
-      if (ui.picker.open) { closePicker(); return; }
+      // Full-Screen first: Escape shrinks back to the windowed modal before
+      // it ever closes the preview (wp-ew5.4).
+      const action = escapeAction({
+        previewOpen: ui.preview.open,
+        pickerOpen: ui.picker.open,
+        fullscreen: ui.preview.fullscreen,
+      });
+      if (action === "exit-fullscreen") { setModalFullscreen(false); return; }
+      if (action === "close-preview") { closePreview(); return; }
+      if (action === "close-picker") { closePicker(); return; }
     });
 
     document.addEventListener("dragover", function (ev) {
@@ -2459,6 +2734,15 @@
     buildUploadRowsHtml: buildUploadRowsHtml,
     buildGalleryHtml: buildGalleryHtml,
     buildShowCardsHtml: buildShowCardsHtml,
+    // wp-ew5.4: Documents & Reports + Full-Screen preview helpers
+    docFormatLabel: docFormatLabel,
+    isDocumentAttachment: isDocumentAttachment,
+    buildDocCardHtml: buildDocCardHtml,
+    buildDocsReportsHtml: buildDocsReportsHtml,
+    buildDocsSectionHtml: buildDocsSectionHtml,
+    applyFullscreenState: applyFullscreenState,
+    escapeAction: escapeAction,
+    fullscreenToggleHtml: fullscreenToggleHtml,
     chatCardAttachHtml: chatCardAttachHtml,
     artifactAttachHtml: artifactAttachHtml,
     artifactToken: artifactToken,

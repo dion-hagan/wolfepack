@@ -6,6 +6,9 @@ Layers
    are ``require``'d in plain Node (no DOM, no network): constants vs the merged
    wp-ew5.1 backend contract, sanitizers, HTML builders, fence wording, upload
    payloads and Node-safety of the UMD wrapper. Skipped when node is absent.
+   wp-ew5.4 extends the driver with the Documents & Reports section builders,
+   the preview-modal Full-Screen toggle state (element-stub, no DOM) and the
+   Escape-key decision table.
 2. Static integration tests — the six index.html hook points, the script tag,
    preserved DOM ids/attributes, and a zero-DOM-loss diff audit (every removed
    line must be one of the three known hook-modified lines whose content is
@@ -387,6 +390,148 @@ check("node_safety_no_dom", () => {
   eq(ba.beadShowHtml({ id: "x" }, {}, "x"), "", "beadShowHtml must be inert without DOM");
 });
 
+/* --- wp-ew5.4: Documents & Reports section --- */
+check("doc_format_label", () => {
+  eq(ba.docFormatLabel({ mime_type: "text/html", file_path: "reports/weekly.html" }), "HTML");
+  eq(ba.docFormatLabel({ mime_type: "text/markdown", title: "spec.md" }), "MD");
+  eq(ba.docFormatLabel({ mime_type: "image/svg+xml" }), "SVG");
+  eq(ba.docFormatLabel({ mime_type: "image/png" }), "IMG");
+  eq(ba.docFormatLabel({ title: "paper.pdf" }), "PDF");
+  eq(ba.docFormatLabel({ mime_type: "text/plain", file_path: "notes.txt" }), "TXT");
+  eq(ba.docFormatLabel({ title: "changes.diff" }), "DIFF");
+  eq(ba.docFormatLabel({}), "FILE");
+  eq(ba.docFormatLabel(null), "FILE");
+});
+
+check("is_document_attachment", () => {
+  assert(ba.isDocumentAttachment({ id: "1", mime_type: "text/html" }), "html report is a document");
+  assert(ba.isDocumentAttachment({ id: "2", title: "launch-spec.md" }), "markdown doc");
+  assert(ba.isDocumentAttachment({ id: "3", kind: "report" }), "report kind");
+  assert(ba.isDocumentAttachment({ id: "4", mime_type: "application/pdf" }), "pdf");
+  assert(ba.isDocumentAttachment({ id: "5", kind: "mockup", mime_type: "image/png" }), "mockup image");
+  assert(ba.isDocumentAttachment({ id: "6", kind: "other", title: "security-audit-2026.html" }), "audit html");
+  assert(!ba.isDocumentAttachment({ id: "7", kind: "screenshot", title: "shot.png", mime_type: "image/png" }), "plain screenshot excluded");
+  assert(!ba.isDocumentAttachment({ id: "8", kind: "diff", title: "changes.diff" }), "diff excluded");
+  assert(!ba.isDocumentAttachment({ id: "9", kind: "other", title: "bundle.zip", mime_type: "application/zip" }), "binary excluded");
+  eq(ba.isDocumentAttachment(null), false);
+});
+
+check("docs_reports_section", () => {
+  const state = { beadId: "wp-5", attachments: [
+    { id: "d1", kind: "report", stage: "build", title: "Weekly <b>Report</b>", mime_type: "text/html",
+      summary: "All green", size_bytes: 2048, created_at: "2026-12-22T09:00:00Z",
+      author: { handle: "torin", kind: "human" }, source: { origin: "chat_card" } },
+    { id: "d2", kind: "doc", stage: "review", title: "spec.md", mime_type: "text/markdown" },
+    { id: "s1", kind: "screenshot", stage: "build", title: "shot.png", mime_type: "image/png" },
+  ] };
+  const html = ba.buildDocsReportsHtml(state);
+  has(html, "ba-docs-list");
+  has(html, 'data-ba-doc-att="d1"');
+  has(html, 'data-ba-doc-att="d2"');
+  assert(html.indexOf('data-ba-doc-att="s1"') === -1, "screenshot leaked into documents");
+  has(html, "ba-format-badge");
+  has(html, "ba-fmt-html");
+  has(html, "ba-fmt-md");
+  has(html, ">HTML<");
+  has(html, ">MD<");
+  has(html, "ba-kind-report");
+  has(html, "ba-stage-build");
+  has(html, "Weekly &lt;b&gt;Report&lt;/b&gt;"); // title XSS-escaped
+  assert(html.indexOf("<b>Report</b>") === -1, "unescaped title markup");
+  has(html, "All green");
+  has(html, "via chat_card");
+  has(html, 'data-ba-preview="d1"');
+  has(html, 'data-ba-preview-bead="wp-5"');
+  has(html, 'data-ba-fullscreen="1"');
+  has(html, "Full Screen");
+  has(html, "Preview");
+  const empty = ba.buildDocsReportsHtml({ beadId: "wp-5", attachments: [] });
+  has(empty, "ba-empty-docs");
+  has(empty, "No documents or reports");
+  const loading = ba.buildDocsReportsHtml({ beadId: "wp-5", loading: true, attachments: [] });
+  has(loading, "ba-loading");
+  const err = ba.buildDocsReportsHtml({ beadId: "wp-5", error: "boom", attachments: [] });
+  has(err, "ba-error");
+  has(err, "Retry");
+});
+
+check("docs_section_in_show_cards", () => {
+  const html = ba.buildShowCardsHtml("wp-6", {
+    attachments: [
+      { id: "r1", kind: "report", stage: "build", title: "Audit report.html", mime_type: "text/html" },
+      { id: "p1", kind: "screenshot", stage: "build", title: "shot.png", mime_type: "image/png" },
+    ],
+    story: [], projectId: "p1",
+  });
+  has(html, "ba-docs-card");
+  has(html, "Documents &amp; Reports");
+  has(html, 'data-ba-docs-count="wp-6"');
+  has(html, 'data-ba-docs-slot="wp-6"');
+  has(html, "1 attached");
+  has(html, "/ 2"); // count-of-total hint when documents < all attachments
+  // the documents section leads the bead view; existing cards are preserved
+  assert(html.indexOf("ba-docs-card") < html.indexOf("ba-story-card"), "docs must lead");
+  assert(html.indexOf("ba-story-card") < html.indexOf("ba-gallery-card"), "story before gallery");
+  has(html, "Progression Story");
+  has(html, "Attachments");
+  has(html, 'data-ba-head-count="wp-6"');
+  const evil = ba.buildShowCardsHtml('wp"onload=alert(1)', { attachments: [{ id: "a", kind: "doc", title: "x.md" }], story: [], projectId: "" });
+  assert(evil.indexOf('data-ba-docs-count="wp"onload') === -1, "attribute breakout in docs section");
+  has(evil, 'data-ba-docs-count="wp&quot;onload=alert(1)"');
+});
+
+/* --- wp-ew5.4: preview modal Full-Screen toggle --- */
+check("modal_fullscreen_button", () => {
+  const m = ba.modalHtml();
+  has(m, "data-ba-fullscreen-toggle");
+  has(m, 'aria-pressed="false"');
+  has(m, 'title="Full Screen"');
+  has(m, "ba-fullscreen-label");
+  has(m, ">Full Screen<");
+  // every existing modal marker is preserved
+  has(m, "data-ba-modal-title");
+  has(m, "data-ba-modal-badges");
+  has(m, "data-ba-modal-download");
+  has(m, "data-ba-modal-close");
+  has(m, "data-ba-modal-body");
+  has(m, "data-ba-modal-status");
+  const on = ba.fullscreenToggleHtml(true);
+  has(on, 'aria-pressed="true"');
+  has(on, "Exit Full Screen");
+  has(on, 'title="Exit Full Screen"');
+  const off = ba.fullscreenToggleHtml(false);
+  has(off, 'aria-pressed="false"');
+  has(off, ">Full Screen<");
+  assert(off.indexOf("Exit Full Screen") === -1, "off state must not say Exit");
+});
+
+check("fullscreen_state_toggle", () => {
+  const calls = [];
+  const stub = {
+    classList: { toggle: function (cls, on) { calls.push([cls, Boolean(on)]); } },
+    setAttribute: function (k, v) { calls.push([k, String(v)]); },
+  };
+  eq(ba.applyFullscreenState(stub, true), true);
+  eq(calls.length, 2);
+  eq(calls[0], ["is-fullscreen", true]);
+  eq(calls[1], ["data-fullscreen", "true"]);
+  calls.length = 0;
+  eq(ba.applyFullscreenState(stub, false), false);
+  eq(calls[0], ["is-fullscreen", false]);
+  eq(calls[1], ["data-fullscreen", "false"]);
+  calls.length = 0;
+  eq(ba.applyFullscreenState(null, true), false, "null element is a no-op");
+  eq(calls.length, 0);
+});
+
+check("escape_action", () => {
+  eq(ba.escapeAction({ previewOpen: true, pickerOpen: false, fullscreen: true }), "exit-fullscreen");
+  eq(ba.escapeAction({ previewOpen: true, pickerOpen: false, fullscreen: false }), "close-preview");
+  eq(ba.escapeAction({ previewOpen: false, pickerOpen: true }), "close-picker");
+  eq(ba.escapeAction({}), "none");
+  eq(ba.escapeAction(null), "none");
+});
+
 for (const r of results) {
   if (r.ok) console.log("CHECK|" + r.name + "|PASS");
   else console.log("CHECK|" + r.name + "|FAIL|" + r.msg.replace(/\r?\n/g, " "));
@@ -510,6 +655,18 @@ def test_module_show_cards(node_results):
 
 def test_module_node_safety(node_results):
     _assert_check(node_results, "node_safety_no_dom")
+
+
+def test_module_documents_reports(node_results):
+    for name in ("doc_format_label", "is_document_attachment",
+                 "docs_reports_section", "docs_section_in_show_cards"):
+        _assert_check(node_results, name)
+
+
+def test_module_fullscreen_toggle(node_results):
+    for name in ("modal_fullscreen_button", "fullscreen_state_toggle",
+                 "escape_action"):
+        _assert_check(node_results, name)
 
 
 def test_all_node_checks_passed(node_results):
@@ -722,6 +879,88 @@ def test_no_dangerous_sinks():
     assert "eval(" not in MODULE_SRC
     assert "new Function(" not in MODULE_SRC
     assert "document.write" not in MODULE_SRC
+
+
+# ---------------------------------------------------------------------------
+# 3b. wp-ew5.4 static audits: Documents & Reports + Full-Screen preview modal
+# ---------------------------------------------------------------------------
+
+def test_documents_reports_section_css():
+    assert "ba-docs-card" in MODULE_SRC
+    assert "Documents &amp; Reports" in MODULE_SRC
+    assert "ba-docs-count" in MODULE_SRC
+    assert "attached" in MODULE_SRC
+    assert "data-ba-docs-slot" in MODULE_SRC
+    assert "data-ba-doc-att" in MODULE_SRC
+    assert "ba-format-badge" in MODULE_SRC
+    for fmt in ("ba-fmt-html", "ba-fmt-md", "ba-fmt-svg", "ba-fmt-pdf",
+                "ba-fmt-img", "ba-fmt-txt"):
+        assert fmt in MODULE_SRC, "missing format badge style: " + fmt
+    assert "ba-doc-btn" in MODULE_SRC
+    assert "ba-doc-fs-btn" in MODULE_SRC
+    assert 'data-ba-fullscreen="1"' in MODULE_SRC
+    assert "ba-doc-summary" in MODULE_SRC
+    assert "ba-doc-meta" in MODULE_SRC
+
+
+def test_fullscreen_toggle_css_and_markers():
+    # toggle button markup + accessible state
+    assert "data-ba-fullscreen-toggle" in MODULE_SRC
+    assert "aria-pressed" in MODULE_SRC
+    assert "Full Screen" in MODULE_SRC
+    assert "Exit Full Screen" in MODULE_SRC
+    # full-viewport expansion rules
+    assert ".ba-modal.is-fullscreen" in MODULE_SRC
+    assert "width:100vw" in MODULE_SRC
+    assert "height:100vh" in MODULE_SRC
+    assert "max-width:100vw" in MODULE_SRC
+    assert "max-height:100vh" in MODULE_SRC
+    assert "border-radius:0" in MODULE_SRC
+    assert "margin:0" in MODULE_SRC
+    assert "inset:0" in MODULE_SRC
+    # state is mirrored onto data-fullscreen for hooks/tests
+    assert 'setAttribute("data-fullscreen"' in MODULE_SRC
+    assert '"is-fullscreen"' in MODULE_SRC
+    # sandboxed HTML reports fill the screen; markdown gets a reading column
+    assert "flex:1 1 auto" in MODULE_SRC
+    assert "max-width:960px" in MODULE_SRC
+    # safe-area padding on phones/tablets, no horizontal overflow
+    assert "env(safe-area-inset-top)" in MODULE_SRC
+    assert "env(safe-area-inset-left)" in MODULE_SRC
+    assert "env(safe-area-inset-right)" in MODULE_SRC
+
+
+def test_fullscreen_escape_then_close():
+    # ESC wiring: full-screen shrinks first (modal stays open), second ESC
+    # closes; the close button works from either state; close resets state.
+    assert "escapeAction({" in MODULE_SRC
+    assert "exit-fullscreen" in MODULE_SRC
+    assert "close-preview" in MODULE_SRC
+    assert 'action === "exit-fullscreen"' in MODULE_SRC
+    assert 'action === "close-preview"' in MODULE_SRC
+    assert "setModalFullscreen(false); // reset" in MODULE_SRC
+    # openPreview accepts { fullscreen: true } for direct full-screen opens
+    assert "function openPreview(beadId, attId, opts)" in MODULE_SRC
+    assert "setModalFullscreen(Boolean(o.fullscreen))" in MODULE_SRC
+
+
+def test_light_theme_parity_selectors():
+    # all three light-theme selectors (themes.js / scaling-charts.js pattern)
+    assert ':root[data-theme="light"]' in MODULE_SRC
+    assert "body.theme-light" in MODULE_SRC
+    assert "body.light" in MODULE_SRC
+    # the new surfaces ride the app's theme variables (dark + light parity)
+    for var in ("--bg", "--surface", "--text", "--muted", "--border", "--accent"):
+        assert ("var(" + var + ",") in MODULE_SRC, "missing theme variable: %s" % var
+
+
+def test_fullscreen_no_external_resources():
+    # zero external CDNs: every asset is inline or app-local
+    for cdn in ("cdn.", "unpkg.com", "jsdelivr", "cdnjs."):
+        assert cdn not in MODULE_SRC, "external CDN reference: " + cdn
+    # no hardcoded PT/PST/PDT timezone literals (Intl local time only)
+    for tz in ('"PT"', '"PST"', '"PDT"', "'PT'", "'PST'", "'PDT'"):
+        assert tz not in MODULE_SRC, "hardcoded timezone literal: " + tz
 
 
 # ---------------------------------------------------------------------------

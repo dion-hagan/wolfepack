@@ -23,6 +23,10 @@ Coverage
 2. Preview controls: HTML attachments open in a hard-sandboxed iframe
    (``sandbox="allow-scripts"``, no same-origin), image attachments render
    as blob URLs, the modal stays inside the viewport, Escape closes it.
+   wp-ew5.4 adds: the prominent Documents & Reports section (count badge,
+   format/kind/stage pills, Preview + Full Screen actions) and the preview
+   modal's Full-Screen toggle (100vw x 100vh, aria-pressed, Escape exits
+   full-screen before closing, state resets on close).
 3. Attach controls: the chat-card attach button opens the bead picker
    (bottom sheet on phones), the mocked bead list renders, search filters
    it, and a successful pick POSTs, toasts and updates the count pills on
@@ -463,6 +467,83 @@ def test_preview_modal_and_sandbox(ba_page):
     assert src.startswith("blob:"), src
     page.locator(".ba-modal-head [data-ba-modal-close]").click()
     modal.wait_for(state="hidden", timeout=5000)
+
+
+# ---------------------------------------------------------------------------
+# 2b. wp-ew5.4: Documents & Reports section + Full-Screen preview modal
+# ---------------------------------------------------------------------------
+
+
+def test_documents_reports_section_live(ba_page):
+    page = ba_page
+    # prominent section leads the bead view, with the live count badge
+    docs_card = page.locator(".ba-docs-card")
+    assert docs_card.count() == 1
+    assert docs_card.get_attribute("data-ba-docs-card") == "wp-1"
+    assert "Documents & Reports" in page.locator(".ba-docs-head").inner_text()
+    assert page.locator('[data-ba-docs-count="wp-1"]').inner_text() == "1 attached"
+    # only the HTML report surfaces; the screenshot stays gallery-only
+    doc_cards = page.locator(".ba-docs-list .ba-doc-card")
+    assert doc_cards.count() == 1
+    assert doc_cards.first.get_attribute("data-ba-doc-att") == "att-html"
+    # format badge + kind/stage pills + real title + one-click actions
+    assert page.locator(".ba-doc-card .ba-format-badge.ba-fmt-html").count() == 1
+    assert page.locator(".ba-doc-card .ba-kind-badge.ba-kind-report").count() == 1
+    assert page.locator(".ba-doc-card .ba-stage-badge.ba-stage-build").count() == 1
+    assert "Weekly report" in page.locator(".ba-doc-title").first.inner_text()
+    assert page.locator('.ba-doc-card [data-ba-preview="att-html"]:not([data-ba-fullscreen])').count() == 1
+    assert page.locator('.ba-doc-card [data-ba-fullscreen="1"]').count() == 1
+    # the section sits above the Progression Story card
+    show_html = page.locator("#show-slot").inner_html()
+    assert show_html.index("ba-docs-card") < show_html.index("ba-story-card")
+    _assert_no_h_overflow(page)
+
+
+def test_fullscreen_toggle_and_escape(ba_page):
+    page = ba_page
+    modal = page.locator(".ba-modal")
+    toggle = page.locator("[data-ba-fullscreen-toggle]")
+    vw = page.viewport_size["width"]
+    vh = page.viewport_size["height"]
+    # open the HTML report from the docs card's Preview button (windowed)
+    page.locator('.ba-doc-card [data-ba-preview="att-html"]:not([data-ba-fullscreen])').click()
+    modal.wait_for(state="visible", timeout=5000)
+    page.locator(".ba-modal-body iframe").wait_for(state="visible", timeout=5000)
+    assert toggle.get_attribute("aria-pressed") == "false"
+    assert "Full Screen" in toggle.inner_text()
+    # toggle on: is-fullscreen class + data-fullscreen + label flip
+    toggle.click()
+    assert modal.evaluate("el => el.classList.contains('is-fullscreen')")
+    assert modal.get_attribute("data-fullscreen") == "true"
+    assert toggle.get_attribute("aria-pressed") == "true"
+    assert "Exit Full Screen" in toggle.inner_text()
+    box = page.locator(".ba-modal-panel").bounding_box()
+    assert box and box["width"] >= vw - 1 and box["height"] >= vh - 1, box
+    # Escape exits Full-Screen first; the modal stays open
+    page.keyboard.press("Escape")
+    assert not modal.evaluate("el => el.classList.contains('is-fullscreen')")
+    assert modal.get_attribute("data-fullscreen") == "false"
+    assert modal.is_visible()
+    assert toggle.get_attribute("aria-pressed") == "false"
+    # second Escape closes the modal
+    page.keyboard.press("Escape")
+    modal.wait_for(state="hidden", timeout=5000)
+    # the docs card's Full Screen button opens directly in Full-Screen
+    page.locator('.ba-doc-card [data-ba-fullscreen="1"]').click()
+    modal.wait_for(state="visible", timeout=5000)
+    assert modal.evaluate("el => el.classList.contains('is-fullscreen')")
+    assert toggle.get_attribute("aria-pressed") == "true"
+    # the close button works straight from Full-Screen
+    page.locator(".ba-modal-head [data-ba-modal-close]").click()
+    modal.wait_for(state="hidden", timeout=5000)
+    # reopening after a full-screen close starts windowed (state reset)
+    page.locator('.ba-doc-card [data-ba-preview="att-html"]:not([data-ba-fullscreen])').click()
+    modal.wait_for(state="visible", timeout=5000)
+    assert not modal.evaluate("el => el.classList.contains('is-fullscreen')")
+    assert toggle.get_attribute("aria-pressed") == "false"
+    page.locator(".ba-modal-head [data-ba-modal-close]").click()
+    modal.wait_for(state="hidden", timeout=5000)
+    _assert_no_h_overflow(page)
 
 
 # ---------------------------------------------------------------------------
