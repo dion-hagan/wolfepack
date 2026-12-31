@@ -80,6 +80,8 @@
   var SHIFT_1_REDIRECT = "den_lead_shift_1";
   var SHIFT_1_HASH = "#den-lead-shift-1";
   var FORGE_PROFILE_STORAGE_KEY = "wolfeden_onboarding_forge_profile";
+  var PFP_JOB_STORAGE_KEY = "wolfeden_onboarding_pfp_job";
+  var PFP_BANNER_SRC = "/js/onboarding-pfp-banner.js";
   var MIN_TRAITS = 3;
   var MAX_TRAITS = 5;
   var MAX_TRAIT_LENGTH = 40;
@@ -639,6 +641,154 @@
   }
 
   /* ------------------------------------------------------------------------
+   * Async Den Lead portrait job (wp-gwn.1): mirror the pending pfp job in
+   * sessionStorage so it survives the Shift 1 redirect, then hand it to the
+   * lazy-loaded banner module. Every step is best-effort and wrapped in
+   * try/catch — onboarding never waits on, or fails because of, the job.
+   * ------------------------------------------------------------------------ */
+  function persistPfpJob(pfpJob) {
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage && typeof sessionStorage.setItem === "function") {
+        sessionStorage.setItem(PFP_JOB_STORAGE_KEY, JSON.stringify(pfpJob));
+      }
+    } catch (_) {}
+  }
+
+  function readPendingPfpJob() {
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage && typeof sessionStorage.getItem === "function") {
+        var raw = sessionStorage.getItem(PFP_JOB_STORAGE_KEY);
+        if (!raw) return null;
+        var parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function clearPfpJob() {
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage && typeof sessionStorage.removeItem === "function") {
+        sessionStorage.removeItem(PFP_JOB_STORAGE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function watchPfpJob(pfpJob) {
+    var banner = global && global.WolfeDenOnboardingPfpBanner;
+    if (banner && typeof banner.watch === "function") {
+      banner.watch(pfpJob);
+      return true;
+    }
+    return false;
+  }
+
+  var pfpBannerLoading = false;
+  var pfpBannerWaiters = [];
+
+  function flushPfpBannerWaiters() {
+    var waiters = pfpBannerWaiters.slice();
+    pfpBannerWaiters = [];
+    pfpBannerLoading = false;
+    for (var i = 0; i < waiters.length; i += 1) {
+      try {
+        waiters[i]();
+      } catch (_) {}
+    }
+  }
+
+  function injectPfpBannerScript(onReady) {
+    if (typeof document === "undefined" || !document || typeof document.createElement !== "function") return;
+    if (global && global.WolfeDenOnboardingPfpBanner) {
+      if (typeof onReady === "function") onReady();
+      return;
+    }
+    var existing = null;
+    try {
+      if (typeof document.querySelector === "function") {
+        existing = document.querySelector("script[data-wp-pfp-banner]");
+      }
+    } catch (_) {
+      existing = null;
+    }
+    if (pfpBannerLoading || existing) {
+      if (typeof onReady === "function") pfpBannerWaiters.push(onReady);
+      if (existing && !pfpBannerLoading && typeof existing.addEventListener === "function") {
+        pfpBannerLoading = true;
+        existing.addEventListener("load", flushPfpBannerWaiters);
+        existing.addEventListener("error", function () {
+          pfpBannerWaiters = [];
+          pfpBannerLoading = false;
+        });
+      }
+      return;
+    }
+    if (typeof onReady === "function") pfpBannerWaiters.push(onReady);
+    pfpBannerLoading = true;
+    var script = document.createElement("script");
+    script.src = PFP_BANNER_SRC;
+    script.async = true;
+    if (typeof script.setAttribute === "function") {
+      script.setAttribute("data-wp-pfp-banner", "1");
+    }
+    script.addEventListener("load", flushPfpBannerWaiters);
+    script.addEventListener("error", function () {
+      pfpBannerWaiters = [];
+      pfpBannerLoading = false;
+      /* Lazy load failed — the pronoun-emoji PFP fallback simply stays. */
+    });
+    var host = document.head || document.body;
+    if (host && typeof host.appendChild === "function") {
+      host.appendChild(script);
+    } else {
+      pfpBannerWaiters = [];
+      pfpBannerLoading = false;
+    }
+  }
+
+  function startPfpBanner(pfpJob) {
+    if (!pfpJob || typeof pfpJob !== "object") return;
+    var status = String(pfpJob.status || "").trim().toLowerCase();
+    if (status !== "queued" && status !== "pending" && status !== "running") return;
+    try {
+      persistPfpJob(pfpJob);
+    } catch (_) {}
+    try {
+      if (watchPfpJob(pfpJob)) return;
+    } catch (_) {}
+    try {
+      injectPfpBannerScript(function () {
+        try {
+          watchPfpJob(pfpJob);
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
+  function resumePfpBanner() {
+    var pending = null;
+    try {
+      pending = readPendingPfpJob();
+    } catch (_) {}
+    if (!pending) return;
+    try {
+      var banner = global && global.WolfeDenOnboardingPfpBanner;
+      if (banner && typeof banner.resumePending === "function") {
+        banner.resumePending();
+        return;
+      }
+    } catch (_) {}
+    try {
+      injectPfpBannerScript(function () {
+        try {
+          var late = global && global.WolfeDenOnboardingPfpBanner;
+          if (late && typeof late.resumePending === "function") late.resumePending();
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
+  /* ------------------------------------------------------------------------
    * XSS-safe DOM helper (zero innerHTML)
    * ------------------------------------------------------------------------ */
   function el(tag, attrs, children) {
@@ -726,6 +876,9 @@
     }).then(function (data) {
       if (data && typeof data === "object") {
         runtime.state = data;
+        if (data.pfp_job) {
+          startPfpBanner(data.pfp_job);
+        }
       }
       return runtime.state;
     });
@@ -2016,6 +2169,7 @@
     if (runtime.initialized) return;
     runtime.initialized = true;
     ensureDom();
+    resumePfpBanner();
     document.addEventListener("keydown", onKeyDown, true);
     if (global && typeof global.addEventListener === "function") {
       global.addEventListener("hashchange", function () {
@@ -2066,7 +2220,15 @@
       validateForgeSubmission: validateForgeSubmission,
       shouldAutoOpen: shouldAutoOpen,
       shouldShowResumePill: shouldShowResumePill,
-      summarizeProviders: summarizeProviders
+      summarizeProviders: summarizeProviders,
+      PFP_JOB_STORAGE_KEY: PFP_JOB_STORAGE_KEY,
+      PFP_BANNER_SRC: PFP_BANNER_SRC,
+      persistPfpJob: persistPfpJob,
+      readPendingPfpJob: readPendingPfpJob,
+      clearPfpJob: clearPfpJob,
+      startPfpBanner: startPfpBanner,
+      resumePfpBanner: resumePfpBanner,
+      injectPfpBannerScript: injectPfpBannerScript
     }
   };
 });
