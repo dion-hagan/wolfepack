@@ -431,7 +431,7 @@ class TestWave3PlaywrightE2E(unittest.TestCase):
                             self.assertEqual(insp["tabsAria"], "Inspector Tabs")
 
                             # 4. Sidebar rows: timestamp moved to row 1, metadata row hidden,
-                            #    den-lead rows untouched, sync pass idempotent
+                            #    den-lead rows harmonized identically (wp-06a.93), sync pass idempotent
                             rows = page.evaluate(
                                 """() => {
                                   const list = document.getElementById('sessionList');
@@ -460,7 +460,7 @@ class TestWave3PlaywrightE2E(unittest.TestCase):
                                     timeInRow1: time.parentElement === row1,
                                     timeBeforeActions: Array.prototype.indexOf.call(row1.children, time) < Array.prototype.indexOf.call(row1.children, actions),
                                     row2Hidden: getComputedStyle(row.querySelector('.session-row-2')).display === 'none',
-                                    denTimeStays: den.querySelector('.session-time').parentElement === den.querySelector('.session-row-2'),
+                                    denTimeInRow1: den.querySelector('.session-time').parentElement === den.querySelector('.session-row-1'),
                                     idempotent: row1.innerHTML === before,
                                     rowAttached: row.isConnected,
                                   };
@@ -472,7 +472,7 @@ class TestWave3PlaywrightE2E(unittest.TestCase):
                                 self.assertFalse(rows["row2Hidden"], "touch viewports keep de-pilled metadata row visible")
                             else:
                                 self.assertTrue(rows["row2Hidden"], "metadata row must be hidden until hover on pointer viewports")
-                            self.assertTrue(rows["denTimeStays"], "den-lead rows must be excluded from the move")
+                            self.assertTrue(rows["denTimeInRow1"], "den-lead rows must move .session-time to row 1 (wp-06a.93)")
                             self.assertTrue(rows["idempotent"], "second sync pass must be a no-op on session rows")
 
                             # Hover reveal is best-effort (sidebar may be off-canvas on mobile
