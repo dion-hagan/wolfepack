@@ -9,6 +9,8 @@ Thumbs.db
 packages/packrun/runs/
 runs/
 dist/
+packages/desktop/dist/
+node_modules/
 packages/howl/bin/
 *.exe
 __pycache__/

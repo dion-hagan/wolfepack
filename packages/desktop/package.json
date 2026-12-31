@@ -11,7 +11,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/supervisor.test.js",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/supervisor.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/supervisor.js && node --check src/splash.js",
     "pack:win": "electron-builder --win nsis --dir --config electron-builder.yml",
     "dist:win": "electron-builder --win nsis --config electron-builder.yml"
   },

@@ -39,6 +39,7 @@ const STATUS_CHANNEL = "wolfeden:status-update";
 const DEN_HOST = normalizeHost(process.env.WOLFEDEN_HOST || DEFAULT_HOST);
 const DEN_PORT = normalizePort(process.env.WOLFEDEN_PORT || DEFAULT_PORT);
 const DEN_ORIGIN = buildDenOrigin(DEN_HOST, DEN_PORT);
+const IS_SANDBOX = process.env.WOLFEDEN_SANDBOX === "1";
 const SPLASH_PATH = path.join(__dirname, "splash.html");
 const SPLASH_URL = pathToFileURL(SPLASH_PATH).href;
 
@@ -82,6 +83,9 @@ function isTrustedSender(event) {
 }
 
 function getAutoStartEnabled() {
+  if (IS_SANDBOX) {
+    return false;
+  }
   try {
     const settings = app.getLoginItemSettings();
     return Boolean(settings && settings.openAtLogin);
@@ -91,6 +95,13 @@ function getAutoStartEnabled() {
 }
 
 function setAutoStartEnabled(enabled) {
+  if (IS_SANDBOX) {
+    return {
+      ok: false,
+      enabled: false,
+      error: "auto-start disabled in sandbox mode",
+    };
+  }
   try {
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
     updateTrayMenu();
@@ -206,7 +217,8 @@ function updateTrayMenu(statusOverride) {
     {
       label: "Start on Login",
       type: "checkbox",
-      checked: autoStart,
+      enabled: !IS_SANDBOX,
+      checked: IS_SANDBOX ? false : autoStart,
       click: (menuItem) => {
         setAutoStartEnabled(Boolean(menuItem.checked));
       },
@@ -267,7 +279,7 @@ function createMainWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 640,
-    title: "WolfeDen",
+    title: IS_SANDBOX ? "WolfeDen (First-Run Sandbox)" : "WolfeDen",
     backgroundColor: "#161311",
     show: false,
     autoHideMenuBar: true,
@@ -291,7 +303,7 @@ function createMainWindow() {
   });
 
   mainWindow.on("close", (event) => {
-    if (!isQuitting) {
+    if (!isQuitting && !IS_SANDBOX) {
       event.preventDefault();
       mainWindow.hide();
     }
@@ -368,6 +380,11 @@ function registerIpcHandlers() {
 }
 
 function initApp() {
+  const customUserData = (process.env.WOLFEDEN_ELECTRON_USER_DATA || "").trim();
+  if (customUserData) {
+    app.setPath("userData", path.resolve(customUserData));
+  }
+
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
@@ -379,8 +396,8 @@ function initApp() {
   });
 
   app.on("window-all-closed", () => {
-    // Keep alive in the system tray until the user selects Quit WolfeDen.
-    if (isQuitting) {
+    // In sandbox mode, exit cleanly when the window closes instead of hiding in the tray.
+    if (isQuitting || IS_SANDBOX) {
       app.quit();
     }
   });
