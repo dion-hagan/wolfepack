@@ -1,0 +1,114 @@
+# Hourly sweeper releasing expired claimed:agent leases with no linked open PR (wp-4y0.74).
+# Zero repository checkout: runs strictly trusted actions/github-script@v7 API calls.
+name: Lease Reaper
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  reap-expired-leases:
+    name: reap-expired-leases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release expired agent claims without an open PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const LEASE_MARKER = '<!-- wolfepack-lease/v1 -->';
+            const CLAIM_LABEL = 'claimed:agent';
+            const nowMs = Date.now();
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const linkedIssues = new Set();
+            const issueRefRe = /#(\d+)\b/g;
+            for (const pr of openPrs) {
+              const haystack = `${pr.title || ''}\n${pr.body || ''}`;
+              let match;
+              while ((match = issueRefRe.exec(haystack)) !== null) {
+                linkedIssues.add(Number(match[1]));
+              }
+            }
+
+            const claimedIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: CLAIM_LABEL,
+              per_page: 100,
+            });
+
+            let released = 0;
+            for (const issue of claimedIssues) {
+              if (issue.pull_request) continue;
+              if (linkedIssues.has(issue.number)) {
+                core.info(`#${issue.number}: active open PR found; keeping lease.`);
+                continue;
+              }
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+              let latestLease = null;
+              for (let i = comments.length - 1; i >= 0; i -= 1) {
+                const c = comments[i];
+                if (!c.user || c.user.login !== 'github-actions[bot]') continue;
+                if (!c.body || !c.body.includes(LEASE_MARKER)) continue;
+                const match = c.body.match(/```json\s*([\s\S]*?)```/);
+                if (!match) continue;
+                try {
+                  const data = JSON.parse(match[1]);
+                  if (data && data.schema === 'wolfepack-lease/v1') {
+                    latestLease = data;
+                    break;
+                  }
+                } catch (_err) {
+                  // Ignore malformed lease comments.
+                }
+              }
+
+              if (!latestLease || !latestLease.expires_at) {
+                core.info(`#${issue.number}: no parseable wolfepack-lease/v1 comment; skipping.`);
+                continue;
+              }
+              const expiresMs = Date.parse(latestLease.expires_at);
+              if (!Number.isFinite(expiresMs) || expiresMs > nowMs) {
+                core.info(`#${issue.number}: lease still active until ${latestLease.expires_at}.`);
+                continue;
+              }
+
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  name: CLAIM_LABEL,
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `Lease expired at \`${latestLease.expires_at}\` (UTC) for @${latestLease.claimer || 'unknown'} with no linked open PR. \`${CLAIM_LABEL}\` has been removed and this issue is available again.`,
+              });
+              released += 1;
+            }
+
+            core.info(`Lease reaper complete: ${released} expired lease(s) released.`);
