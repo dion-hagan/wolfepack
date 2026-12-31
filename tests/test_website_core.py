@@ -361,7 +361,8 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         founder_html,
     ), "/founder must render locally vendored /static/founder-dion.jpg?v=<12-hex>"
     assert "avatars.githubusercontent.com" not in founder_html
-    assert "github.com/dion-hagan" not in founder_html
+    assert not FORBIDDEN_GITHUB_RE.search(founder_html)
+    assert 'href="https://github.com/dion-hagan/wolfepack"' in founder_html
     assert "$0" not in founder_html, "Founder page must not use '$0' phrasing for local compute"
     assert re.search(r"\bstyle\s*=", founder_html, re.IGNORECASE) is None, (
         "/founder must contain zero inline style= attributes"
@@ -844,8 +845,8 @@ def test_landing_federation_populist_datacenter_section(
 def test_wolfeden_product_screenshots_embedded_and_theme_aware(
     built_dist: pathlib.Path,
 ) -> None:
-    """Verify wp-643.29 Dark/Light WolfeDen screenshots across /, /docs, /concepts, /founder."""
-    stems = ("chat", "tasks", "fleet", "ipad", "mobile")
+    """Verify Dark/Light Desktop WolfeDen screenshots across /, /docs, /concepts, /founder."""
+    stems = ("chat", "cards", "bridge", "tasks", "fleet")
     expected_files = [
         f"wolfeden-{stem}-{theme}.jpg" for stem in stems for theme in ("dark", "light")
     ]
@@ -866,7 +867,7 @@ def test_wolfeden_product_screenshots_embedded_and_theme_aware(
         assert selector in styles_css, f"Missing screenshot theme rule in styles.css: {selector}"
 
     page_expectations = {
-        "index.html": ("chat", "tasks", "fleet", "ipad", "mobile"),
+        "index.html": ("chat", "cards", "bridge", "tasks", "fleet"),
         "docs/index.html": ("fleet",),
         "docs/concepts/index.html": ("tasks",),
         "founder/index.html": ("chat",),
@@ -908,16 +909,69 @@ def test_wolfeden_product_screenshots_embedded_and_theme_aware(
                     f"{rel_path}: {fname} missing descriptive alt text: {tag}"
                 )
 
-    # Landing page carries all 4 editorial monospace figure labels
+    # Landing page carries all 5 desktop figure labels + mobile companion in-progress notice
     landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
     assert 'id="product-preview"' in landing_html
     for label in (
-        "FIG 01 // COMMAND &amp; NESTED PUPS",
-        "FIG 02 // TASKS &amp; BEADS COCKPIT",
-        "FIG 03 // LIVE QUOTAS &amp; ZERO API FEES",
-        "FIG 04 // IPAD &amp; IPHONE",
+        "FIG 01 // COMMAND POST &amp; HTML REPORT CARDS",
+        "FIG 02 // INTERACTIVE ACTION CARDS &amp; TIER-3 LOCKS",
+        "FIG 03 // CROSS-PROJECT #BRIDGE &amp; DISPATCH CARDS",
+        "FIG 04 // TASKS &amp; BEADS COCKPIT",
+        "FIG 05 // LIVE QUOTAS &amp; FREE LOCAL GPU SAVINGS",
+        "MOBILE COMPANION // IOS &amp; IPADOS IN PROGRESS",
     ):
         assert label in landing_html, f"Missing figure label on /: {label!r}"
+    assert "iOS &amp; iPadOS companion app" in landing_html
+    assert "wolfeden-mobile-" not in landing_html
+    assert "wolfeden-ipad-" not in landing_html
+
+
+def test_download_page_and_github_navigation_links(built_dist: pathlib.Path) -> None:
+    """Verify /download installer page by platform, iOS-in-progress notice, and site-wide GitHub links."""
+    download_path = built_dist / "download" / "index.html"
+    assert download_path.is_file(), "Missing built /download/index.html"
+    dl_html = download_path.read_text(encoding="utf-8")
+    assert not FORBIDDEN_GITHUB_RE.search(dl_html)
+    assert not EXTERNAL_CDN_RE.search(dl_html)
+    assert re.search(r"\bstyle\s*=", dl_html, re.IGNORECASE) is None
+    for required in (
+        "Download WolfePack &amp; WolfeDen",
+        "Windows",
+        "macOS",
+        "Linux",
+        "iOS &amp; iPadOS Companion App",
+        "In Progress",
+        "https://github.com/dion-hagan/wolfepack/releases",
+        "https://github.com/dion-hagan/wolfepack",
+        "first-run-sandbox.py",
+    ):
+        assert required in dl_html, f"Missing expected /download content: {required!r}"
+
+    # Manifest, sitemap, and search-index publish /download
+    manifest = json.loads((built_dist / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["routes"]["download"] == "/download"
+    sitemap_xml = (built_dist / "sitemap.xml").read_text(encoding="utf-8")
+    assert "https://wolfepack.dev/download" in sitemap_xml
+    search_index = json.loads((built_dist / "search-index.json").read_text(encoding="utf-8"))
+    assert any(e["route"] == "/download" for e in search_index["entries"])
+
+    # Header and footer expose Download + public GitHub repo links on every main page
+    for rel in ("index.html", "download/index.html", "docs/index.html", "founder/index.html"):
+        page_html = (built_dist / rel).read_text(encoding="utf-8")
+        header_chunk = page_html[
+            page_html.index('<header class="site-header"') : page_html.index("</header>")
+        ]
+        footer_chunk = page_html[
+            page_html.index('<footer class="site-footer"') : page_html.index("</footer>")
+        ]
+        assert 'href="/download"' in header_chunk, f"Header missing /download in {rel}"
+        assert 'href="https://github.com/dion-hagan/wolfepack"' in header_chunk, (
+            f"Header missing GitHub link in {rel}"
+        )
+        assert 'href="/download"' in footer_chunk, f"Footer missing /download in {rel}"
+        assert 'href="https://github.com/dion-hagan/wolfepack"' in footer_chunk, (
+            f"Footer missing GitHub link in {rel}"
+        )
 
 
 def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) -> None:

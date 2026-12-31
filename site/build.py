@@ -1590,6 +1590,7 @@ def _render_shell(
     # Blog" label lives on in the footer nav, breadcrumbs and page titles.
     nav_items = [
         ("home", "Home", "/"),
+        ("download", "Download", "/download"),
         ("benchmarks", "Benchmarks", "/#benchmarks"),
         ("architecture", "Agent OS", "/#architecture"),
         ("blog", "Blog", "/blog"),
@@ -1682,6 +1683,12 @@ def _render_shell(
         </ul>
       </nav>
       <div class="header-actions">
+        <a class="github-link" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer" aria-label="WolfePack on GitHub">
+          <svg class="github-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+          </svg>
+          <span class="github-link-label">GitHub</span>
+        </a>
         <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light theme">
           <span data-theme-icon aria-hidden="true">&#9728;</span>
           <span data-theme-label>Light</span>
@@ -1705,12 +1712,15 @@ def _render_shell(
       </div>
       <nav class="footer-links" aria-label="Footer navigation">
         <a href="/">Home</a>
+        <a href="/download">Download</a>
         <a href="/#benchmarks">Benchmarks</a>
         <a href="/#architecture">Agent OS</a>
         <a href="/blog">Blog</a>
         <a href="/docs">Docs</a>
         <a href="/docs/concepts">Concepts</a>
         <a href="/founder">Founder</a>
+        <a href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/dion-hagan/wolfepack/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="/blog/feed.xml">RSS Feed</a>
         <a href="/sitemap.xml">Sitemap</a>
         <a href="/#early-access">Early Access</a>
@@ -2162,55 +2172,54 @@ def _render_landing_page(
 
     chat_hero_fig = _render_product_shot_figure(
         stem="chat",
-        figure_label="FIG 01 // COMMAND & NESTED PUPS",
-        title="WolfeDen Command Post",
-        caption="De-pilled 2-line sidebar, nested Alpha to Beta to Pup thread tree, unobstructed hearth, and Send Now or Send Later composer.",
-        alt_dark="WolfeDen Command Post interface in dark theme showing the 2-line sidebar, nested Alpha, Beta, and Pup agent threads, and message composer",
-        alt_light="WolfeDen Command Post interface in light theme showing the 2-line sidebar, nested Alpha, Beta, and Pup agent threads, and message composer",
+        figure_label="FIG 01 // COMMAND POST & HTML REPORT CARDS",
+        title="WolfeDen Command Post & Live HTML Executive Cards",
+        caption="Unified desktop sidebar with live Den Lead, nested Alpha-to-Beta-to-Pup threads, tool activity summaries, and theme-aware HTML report cards rendered directly inside chat.",
+        alt_dark="WolfeDen desktop Command Post in dark theme showing the unified sidebar, active Den Lead thread, and a live HTML executive sprint report card",
+        alt_light="WolfeDen desktop Command Post in light theme showing the unified sidebar, active Den Lead thread, and a live HTML executive sprint report card",
         width=2160,
         height=1350,
         extra_class="product-shot-figure--hero",
     )
+    cards_fig = _render_product_shot_figure(
+        stem="cards",
+        figure_label="FIG 02 // INTERACTIVE ACTION CARDS & TIER-3 LOCKS",
+        title="Interactive Decision & Tier-3 Approval Cards",
+        caption="Structured action cards with context pills, recommended rationales, optional rollout notes, and server-enforced human-only approval gates.",
+        alt_dark="WolfeDen desktop chat in dark theme displaying an interactive Tier-3 action card with recommended rollout option and human-only approval controls",
+        alt_light="WolfeDen desktop chat in light theme displaying an interactive Tier-3 action card with recommended rollout option and human-only approval controls",
+        width=2160,
+        height=1350,
+    )
+    bridge_fig = _render_product_shot_figure(
+        stem="bridge",
+        figure_label="FIG 03 // CROSS-PROJECT #BRIDGE & DISPATCH CARDS",
+        title="Cross-Project #bridge & Dispatch Cards",
+        caption="Audited Alpha-to-Alpha handoffs across isolated Project Packs with live Den capacity quotes, one-click Dispatch or Inbox queueing, and Send Now or Send Later holds.",
+        alt_dark="WolfeDen desktop chat in dark theme showing an interactive cross-project #bridge dispatch card with live capacity checks and a held Send Later message",
+        alt_light="WolfeDen desktop chat in light theme showing an interactive cross-project #bridge dispatch card with live capacity checks and a held Send Later message",
+        width=2160,
+        height=1350,
+    )
     tasks_fig = _render_product_shot_figure(
         stem="tasks",
-        figure_label="FIG 02 // TASKS & BEADS COCKPIT",
+        figure_label="FIG 04 // TASKS & BEADS COCKPIT",
         title="Tasks & Beads Cockpit",
         caption="Kanban task flow, active Initiatives, and git-native Beads dependencies tracked across parallel agent worktrees.",
-        alt_dark="WolfeDen Tasks and Beads Cockpit in dark theme displaying the Kanban board and active Initiatives",
-        alt_light="WolfeDen Tasks and Beads Cockpit in light theme displaying the Kanban board and active Initiatives",
+        alt_dark="WolfeDen desktop Tasks and Beads Cockpit in dark theme displaying the Kanban board and active Initiatives",
+        alt_light="WolfeDen desktop Tasks and Beads Cockpit in light theme displaying the Kanban board and active Initiatives",
         width=2160,
         height=1350,
     )
     fleet_fig = _render_product_shot_figure(
         stem="fleet",
-        figure_label="FIG 03 // LIVE QUOTAS & ZERO API FEES",
-        title="Pack Usage & Local GPU Savings",
-        caption="Live multi-provider quota pacing alongside free local GPU run savings so cloud capacity is reserved for hard reasoning.",
-        alt_dark="WolfeDen Pack Usage dashboard in dark theme showing live multi-provider quotas and free local GPU savings",
-        alt_light="WolfeDen Pack Usage dashboard in light theme showing live multi-provider quotas and free local GPU savings",
+        figure_label="FIG 05 // LIVE QUOTAS & FREE LOCAL GPU SAVINGS",
+        title="Pack Usage & Free Local GPU Savings",
+        caption="Live multi-provider quota pacing alongside free local GPU run savings so cloud capacity stays reserved for hard reasoning.",
+        alt_dark="WolfeDen desktop Pack Usage dashboard in dark theme showing live multi-provider quotas and free local GPU savings",
+        alt_light="WolfeDen desktop Pack Usage dashboard in light theme showing live multi-provider quotas and free local GPU savings",
         width=2160,
         height=1350,
-    )
-    ipad_fig = _render_product_shot_figure(
-        stem="ipad",
-        figure_label="IPADOS",
-        title="iPad Command Layout",
-        caption="Split-pane oversight for reviewing active threads, task state, and approvals from the couch.",
-        alt_dark="WolfeDen running on iPad in dark theme with responsive split-pane navigation",
-        alt_light="WolfeDen running on iPad in light theme with responsive split-pane navigation",
-        width=1536,
-        height=1152,
-    )
-    mobile_fig = _render_product_shot_figure(
-        stem="mobile",
-        figure_label="IOS",
-        title="iPhone Cockpit",
-        caption="Compact mobile triage for status scans and approvals away from the desk.",
-        alt_dark="WolfeDen running on iPhone in dark theme with compact mobile navigation",
-        alt_light="WolfeDen running on iPhone in light theme with compact mobile navigation",
-        width=780,
-        height=1688,
-        extra_class="product-shot-figure--mobile",
     )
 
     term_runtime = _term_button(
@@ -2820,16 +2829,23 @@ def _render_landing_page(
         <div class="product-shot-showcase">
           {chat_hero_fig}
           <div class="product-shot-grid">
+            {cards_fig}
+            {bridge_fig}
             {tasks_fig}
             {fleet_fig}
           </div>
-          <div class="product-shot-device-group">
-            {stamped("p", "preview.fig04_label", attrs='class="product-shot-label"')}
-            <div class="product-shot-device-grid">
-              {ipad_fig}
-              {mobile_fig}
+          <aside class="product-shot-mobile-note" aria-label="iOS and iPadOS companion app status">
+            <div class="product-shot-mobile-note-body">
+              {stamped("p", "preview.fig04_label", attrs='class="product-shot-label"')}
+              <p class="product-shot-mobile-note-text">
+                Desktop screenshots shown above. A dedicated native <strong>iOS &amp; iPadOS companion app</strong> for mobile status scans, Tier-3 approvals, and push alerts is actively in progress &mdash; and today you can already reach your local WolfeDen from mobile browsers over private LAN or Tailscale.
+              </p>
             </div>
-          </div>
+            <div class="product-shot-mobile-note-actions">
+              <a class="btn btn-primary btn-sm" href="/download">Download for Desktop &rarr;</a>
+              <a class="btn-link-rule" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">View on GitHub &rarr;</a>
+            </div>
+          </aside>
         </div>
       </div>
     </section>
@@ -2984,11 +3000,11 @@ def _render_founder_page(
     founder_photo_url = html.escape(_static_asset_url("founder-dion.jpg"), quote=True)
     founder_cmd_fig = _render_product_shot_figure(
         stem="chat",
-        figure_label="FIG 01 // COMMAND & NESTED PUPS",
+        figure_label="FIG 01 // COMMAND POST & HTML REPORT CARDS",
         title="WolfeDen Command Post",
-        caption="The ADLC command post in practice: de-pilled sidebar, nested Alpha to Beta to Pup threads, unobstructed hearth, and Send Now or Send Later composer.",
-        alt_dark="WolfeDen Command Post in dark theme showing nested Alpha, Beta, and Pup agent threads and composer",
-        alt_light="WolfeDen Command Post in light theme showing nested Alpha, Beta, and Pup agent threads and composer",
+        caption="The ADLC command post in practice: unified sidebar with live Den Lead, nested Alpha-to-Beta-to-Pup threads, and theme-aware HTML executive report cards.",
+        alt_dark="WolfeDen desktop Command Post in dark theme showing nested Alpha, Beta, and Pup agent threads and a live HTML report card",
+        alt_light="WolfeDen desktop Command Post in light theme showing nested Alpha, Beta, and Pup agent threads and a live HTML report card",
         width=2160,
         height=1350,
     )
@@ -3673,11 +3689,11 @@ def _render_docs_index(
     )
     docs_fleet_fig = _render_product_shot_figure(
         stem="fleet",
-        figure_label="FIG 03 // LIVE QUOTAS & ZERO API FEES",
+        figure_label="FIG 05 // LIVE QUOTAS & FREE LOCAL GPU SAVINGS",
         title="Pack Usage, Live Quotas & Free Local GPU Savings",
         caption="The operational command post documented below: live multi-provider quota pacing paired with free local GPU run savings.",
-        alt_dark="WolfeDen Pack Usage view in dark theme showing live multi-provider quotas and free local GPU savings",
-        alt_light="WolfeDen Pack Usage view in light theme showing live multi-provider quotas and free local GPU savings",
+        alt_dark="WolfeDen desktop Pack Usage view in dark theme showing live multi-provider quotas and free local GPU savings",
+        alt_light="WolfeDen desktop Pack Usage view in light theme showing live multi-provider quotas and free local GPU savings",
         width=2160,
         height=1350,
         extra_class="product-shot-figure--compact",
@@ -3895,11 +3911,11 @@ def _render_concepts_index(
     )
     concepts_tasks_fig = _render_product_shot_figure(
         stem="tasks",
-        figure_label="FIG 02 // TASKS & BEADS COCKPIT",
+        figure_label="FIG 04 // TASKS & BEADS COCKPIT",
         title="Initiatives, Beads DAGs & Multi-Agent Worktrees in Action",
-        caption="Live view of the Tasks and Beads Cockpit coordinating active Initiatives, dependencies, and parallel worktrees.",
-        alt_dark="WolfeDen Tasks and Beads Cockpit in dark theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
-        alt_light="WolfeDen Tasks and Beads Cockpit in light theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
+        caption="Live desktop view of the Tasks and Beads Cockpit coordinating active Initiatives, dependencies, and parallel worktrees.",
+        alt_dark="WolfeDen desktop Tasks and Beads Cockpit in dark theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
+        alt_light="WolfeDen desktop Tasks and Beads Cockpit in light theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
         width=2160,
         height=1350,
         extra_class="product-shot-figure--compact",
@@ -4406,6 +4422,180 @@ def _render_concept_page(
     return page_html, toc_items
 
 
+def _read_repo_version() -> str:
+    version_path = REPO_ROOT / "VERSION"
+    try:
+        raw = version_path.read_text(encoding="utf-8").strip()
+        if raw:
+            return raw
+    except OSError:
+        pass
+    return "1.5.0"
+
+
+def _render_download_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
+    """Render `/download`: platform installers (Windows, macOS, Linux), CLI, and source quick-start."""
+    version = html.escape(_read_repo_version())
+    repo_url = "https://github.com/dion-hagan/wolfepack"
+    releases_url = f"{repo_url}/releases"
+    latest_release_url = f"{repo_url}/releases/latest"
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container">
+        <div class="breadcrumb"><a href="/">Home</a><span>/</span><span>Download</span></div>
+        <p class="section-kicker">Installers &amp; CLI &middot; Open Source</p>
+        <h1 class="section-title">Download WolfePack &amp; WolfeDen</h1>
+        <p class="section-lead">
+          Install the WolfeDen desktop shell and <code>howl</code> CLI on your own machine &mdash;
+          run free local open-weight models alongside Claude Code, Gemini/Antigravity, Codex CLI,
+          and OpenRouter with zero cloud lock-in.
+        </p>
+        <div class="download-hero-actions">
+          <a class="btn btn-primary" href="{releases_url}" target="_blank" rel="noopener noreferrer">View GitHub Releases &rarr;</a>
+          <a class="btn-link-rule" href="{repo_url}" target="_blank" rel="noopener noreferrer">Browse Source on GitHub &rarr;</a>
+        </div>
+        <p class="download-version-meta">Current release tag: v{version} &middot; Desktop preview installers + cross-platform <code>howl</code> binaries</p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="download-platforms-heading">
+      <div class="container">
+        <p class="section-kicker">Desktop &amp; CLI by Platform</p>
+        <h2 id="download-platforms-heading" class="section-title mb-md">Choose Your Platform</h2>
+
+        <div class="download-grid">
+          <article class="download-card">
+            <div class="download-card-head">
+              <h3 class="download-card-os">Windows</h3>
+              <span class="download-card-arch">x64 &middot; Desktop + CLI</span>
+            </div>
+            <p class="download-card-desc">
+              Assisted per-user desktop installer with tray diagnostics, clean process supervision,
+              and bundled <code>howl.exe</code> &mdash; installs under your local user profile with no
+              admin elevation required.
+            </p>
+            <ul class="download-card-artifacts">
+              <li>Desktop installer: <code>WolfeDen-&lt;ver&gt;-win-x64-unsigned.exe</code> (NSIS)</li>
+              <li>Standalone CLI: <code>howl-windows-amd64.exe</code></li>
+              <li>Requires Windows 10/11 (x64) + Python 3.11+</li>
+            </ul>
+            <p class="download-card-note">
+              Early preview desktop builds are unsigned while Windows code signing completes for general availability.
+            </p>
+            <div class="download-card-actions">
+              <a class="btn btn-primary btn-block" href="{releases_url}" target="_blank" rel="noopener noreferrer">Windows Releases &rarr;</a>
+              <a class="btn-link-rule" href="{latest_release_url}" target="_blank" rel="noopener noreferrer">Latest <code>howl</code> binary &rarr;</a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="download-card-head">
+              <h3 class="download-card-os">macOS</h3>
+              <span class="download-card-arch">Universal (Apple Silicon + Intel)</span>
+            </div>
+            <p class="download-card-desc">
+              Universal desktop bundle (<code>arm64</code> + <code>x64</code>) with hardened runtime,
+              unified-memory local inference advisor, and native <code>howl</code> binaries for
+              Apple Silicon and Intel Macs.
+            </p>
+            <ul class="download-card-artifacts">
+              <li>Desktop bundle: <code>WolfeDen-&lt;ver&gt;-mac-universal.dmg</code> / <code>.zip</code></li>
+              <li>Standalone CLI: <code>howl-darwin-arm64</code> &amp; <code>howl-darwin-amd64</code></li>
+              <li>Requires macOS 13+ &amp; Python 3.11+</li>
+            </ul>
+            <p class="download-card-note">
+              Unsigned preview packaging &mdash; Apple notarization is in progress for external GA; building from source takes under two minutes.
+            </p>
+            <div class="download-card-actions">
+              <a class="btn btn-primary btn-block" href="{releases_url}" target="_blank" rel="noopener noreferrer">macOS Releases &rarr;</a>
+              <a class="btn-link-rule" href="{latest_release_url}" target="_blank" rel="noopener noreferrer">Latest <code>howl</code> binary &rarr;</a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="download-card-head">
+              <h3 class="download-card-os">Linux</h3>
+              <span class="download-card-arch">x64 &amp; arm64 &middot; Desktop + CLI</span>
+            </div>
+            <p class="download-card-desc">
+              Portable <code>AppImage</code> and Debian/Ubuntu <code>.deb</code> desktop packages plus
+              static Go <code>howl</code> binaries for workstations, home labs, and headless LAN compute nodes.
+            </p>
+            <ul class="download-card-artifacts">
+              <li>Desktop packages: <code>.AppImage</code> &amp; <code>.deb</code> (<code>x64</code> / <code>arm64</code>)</li>
+              <li>Standalone CLI: <code>howl-linux-amd64</code> &amp; <code>howl-linux-arm64</code></li>
+              <li>Requires glibc Linux + Python 3.11+</li>
+            </ul>
+            <p class="download-card-note">
+              Works identically as a desktop command post or a headless local GPU / LAN PackWire worker node.
+            </p>
+            <div class="download-card-actions">
+              <a class="btn btn-primary btn-block" href="{releases_url}" target="_blank" rel="noopener noreferrer">Linux Releases &rarr;</a>
+              <a class="btn-link-rule" href="{latest_release_url}" target="_blank" rel="noopener noreferrer">Latest <code>howl</code> binary &rarr;</a>
+            </div>
+          </article>
+        </div>
+
+        <aside class="download-mobile-banner" aria-label="iOS and iPadOS companion app status">
+          <div>
+            <span class="charter-wip-tag">Mobile Companion &middot; In Progress</span>
+            <h3>iOS &amp; iPadOS Companion App</h3>
+            <p>
+              A native iOS &amp; iPadOS companion app for remote status checks, Tier-3 human approvals,
+              and push alerts is actively in progress (TestFlight preview upcoming). Today, you can
+              already open your local WolfeDen securely from a phone or tablet browser over your
+              private LAN or Tailscale.
+            </p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="/#early-access">Join Early Access for TestFlight &rarr;</a>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="download-source-heading">
+      <div class="container">
+        <p class="section-kicker">Try It Locally in 60 Seconds</p>
+        <h2 id="download-source-heading" class="section-title mb-md">Run From Source or Launch the Zero-Risk Sandbox</h2>
+        <div class="download-source-grid">
+          <div class="download-source-box">
+            <h3>1. Clone &amp; Launch the Day-0 Sandbox</h3>
+            <p>
+              Explore WolfeDen on an isolated localhost port with synthetic demo data and zero reads or
+              writes to your real workspace.
+            </p>
+            <pre><code>git clone https://github.com/dion-hagan/wolfepack
+cd wolfepack
+python scripts/first-run-sandbox.py</code></pre>
+          </div>
+          <div class="download-source-box">
+            <h3>2. Start Your Live Local Den</h3>
+            <p>
+              Ready to connect your own repos and local or cloud providers? Run the setup check and boot
+              WolfeDen locally on port 4100.
+            </p>
+            <pre><code>howl doctor
+howl den serve</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+
+    return _render_shell(
+        title="Download WolfePack & WolfeDen — Windows, macOS, Linux & CLI",
+        description=(
+            "Download WolfePack & WolfeDen installers and howl CLI binaries for Windows, macOS, "
+            "and Linux, or run from source on GitHub. Native iOS & iPadOS companion app in progress."
+        ),
+        body_html=body,
+        active_nav="download",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path="/download",
+        base_url=base_url,
+    )
+
+
 def _render_404_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
     body = """
     <section class="page-banner">
@@ -4454,6 +4644,7 @@ def _render_sitemap_xml(
 ) -> str:
     entries: list[tuple[str, str, str, str]] = [
         (absolute_url(base_url, "/"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "1.0"),
+        (absolute_url(base_url, "/download"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/blog"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/docs"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/docs/concepts"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
@@ -4678,6 +4869,7 @@ def build_site(
     pages_written = 0
     valid_routes: set[str] = {
         "/",
+        "/download",
         "/blog",
         "/docs",
         "/docs/concepts",
@@ -4783,6 +4975,44 @@ def build_site(
                 "chained to one vendor. Further reading: my Forbes Tech Council essay The Agent Development "
                 "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud "
                 "freedom, and Pack Stride."
+            ),
+        }
+    )
+
+    # Download page (installers by platform + CLI + source quick-start)
+    _write_text(
+        out_dir / "download" / "index.html",
+        _render_download_page(base_url=resolved_base_url),
+    )
+    pages_written += 1
+    search_entries.append(
+        {
+            "type": "page",
+            "title": "Download WolfePack & WolfeDen — Windows, macOS, Linux & CLI",
+            "route": "/download",
+            "slug": "download",
+            "badge": "Download",
+            "category": "Installers & CLI",
+            "section": "Download",
+            "reading_time": "2 min read",
+            "date": _format_iso_date_label(_DEFAULT_DOC_UPDATED_DATE),
+            "summary": (
+                "Download WolfeDen desktop installers and howl CLI binaries for Windows, macOS, "
+                "and Linux, run the Day-0 sandbox from GitHub, or track iOS/iPadOS companion progress."
+            ),
+            "headings": [
+                "Choose Your Platform",
+                "Windows",
+                "macOS",
+                "Linux",
+                "iOS & iPadOS Companion App",
+                "Run From Source or Launch the Zero-Risk Sandbox",
+            ],
+            "body": (
+                "Download WolfePack and WolfeDen desktop installers and howl CLI binaries for "
+                "Windows NSIS exe, macOS Universal dmg/zip Apple Silicon and Intel, Linux AppImage "
+                "and deb, GitHub Releases, git clone source install, first-run sandbox, and native "
+                "iOS and iPadOS companion app in progress."
             ),
         }
     )
@@ -4970,6 +5200,7 @@ def build_site(
             "robots": "/robots.txt",
             "feed": "/blog/feed.xml",
             "search_index": "/search-index.json",
+            "download": "/download",
             "founder": "/founder",
             "concepts": "/docs/concepts",
         },
