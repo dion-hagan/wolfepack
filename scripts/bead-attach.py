@@ -55,10 +55,8 @@ MAX_TITLE_LEN = 200  # beads_attachments.MAX_TITLE_LEN
 MAX_SUMMARY_LEN = 1000  # beads_attachments.MAX_SUMMARY_LEN
 BEAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # beads_attachments.VALID_BEAD_ID_RE
 
-# The --kind / --stage surface from the task spec; the server's VALID_KINDS also
-# carries "doc" (its default when --kind is omitted) and VALID_STAGES defaults to
-# "build" when --stage is omitted.
-CLI_KINDS = ("mockup", "design", "report", "screenshot", "diff", "diagram", "other")
+# Mirrors of server VALID_KINDS / VALID_STAGES ("doc" / "build" when omitted).
+CLI_KINDS = ("mockup", "design", "report", "screenshot", "diff", "diagram", "doc", "other")
 CLI_STAGES = ("scoping", "design", "build", "review", "verification", "closed")
 
 # Mirrors of the pointer-fence secret lists in packages/wolfeden/beads_attachments.py.
