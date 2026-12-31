@@ -248,7 +248,7 @@
     }
 
     var tocLinks = Array.prototype.slice.call(
-      document.querySelectorAll(".toc-list a, .manifesto-toc-list a")
+      document.querySelectorAll(".toc-list a, .guide-toc-list a")
     );
     if (!tocLinks.length) return;
 
@@ -298,9 +298,9 @@
     });
   }
 
-  function initManifestoToc() {
+  function initEssayToc() {
     if (document.querySelector("[data-toc], [data-doc-chapters]")) return;
-    var links = Array.prototype.slice.call(document.querySelectorAll(".manifesto-toc-list a"));
+    var links = Array.prototype.slice.call(document.querySelectorAll(".guide-toc-list a"));
     if (!links.length || typeof window.IntersectionObserver !== "function") return;
     var map = new Map();
     links.forEach(function (link) {
@@ -871,13 +871,245 @@
     });
   }
 
+  function initTermTooltips() {
+    var popover = document.getElementById("termTooltip");
+    if (!popover) return;
+
+    var activeTrigger = null;
+    var hideTimer = null;
+
+    function clearHideTimer() {
+      if (hideTimer) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    }
+
+    function hideTip() {
+      clearHideTimer();
+      popover.classList.remove("is-open");
+      popover.setAttribute("aria-hidden", "true");
+      if (activeTrigger) {
+        activeTrigger.setAttribute("aria-expanded", "false");
+        activeTrigger = null;
+      }
+    }
+
+    function scheduleHideTip() {
+      clearHideTimer();
+      hideTimer = window.setTimeout(hideTip, 160);
+    }
+
+    function positionTip(el) {
+      var rect = el.getBoundingClientRect();
+      var popRect = popover.getBoundingClientRect();
+      var pad = 12;
+      var gap = 8;
+
+      var left = rect.left + (rect.width - popRect.width) / 2;
+      if (left < pad) left = pad;
+      if (left + popRect.width > window.innerWidth - pad) {
+        left = Math.max(pad, window.innerWidth - popRect.width - pad);
+      }
+
+      var top = rect.bottom + gap;
+      if (top + popRect.height > window.innerHeight - pad) {
+        var above = rect.top - popRect.height - gap;
+        if (above >= pad) {
+          top = above;
+        } else {
+          top = Math.max(pad, window.innerHeight - popRect.height - pad);
+        }
+      }
+
+      popover.style.left = Math.round(left) + "px";
+      popover.style.top = Math.round(top) + "px";
+    }
+
+    function showTip(el) {
+      clearHideTimer();
+      var termTitle = el.getAttribute("data-term") || el.textContent.trim();
+      var termDef = el.getAttribute("data-def") || "";
+      var termHref = el.getAttribute("data-href") || "";
+      if (!termDef) return;
+
+      if (activeTrigger && activeTrigger !== el) {
+        activeTrigger.setAttribute("aria-expanded", "false");
+      }
+      activeTrigger = el;
+      el.setAttribute("aria-expanded", "true");
+
+      while (popover.firstChild) {
+        popover.removeChild(popover.firstChild);
+      }
+
+      var head = document.createElement("div");
+      head.className = "term-popover-head";
+      var titleEl = document.createElement("span");
+      titleEl.className = "term-popover-title";
+      titleEl.textContent = termTitle;
+      head.appendChild(titleEl);
+      popover.appendChild(head);
+
+      var bodyEl = document.createElement("p");
+      bodyEl.className = "term-popover-body";
+      bodyEl.textContent = termDef;
+      popover.appendChild(bodyEl);
+
+      if (termHref && termHref.charAt(0) === "/") {
+        var linkEl = document.createElement("a");
+        linkEl.className = "term-popover-link";
+        linkEl.setAttribute("href", termHref);
+        linkEl.textContent = "Learn more →";
+        linkEl.addEventListener("click", hideTip);
+        linkEl.addEventListener("focus", clearHideTimer);
+        linkEl.addEventListener("blur", scheduleHideTip);
+        popover.appendChild(linkEl);
+      }
+
+      popover.classList.add("is-open");
+      popover.setAttribute("aria-hidden", "false");
+      positionTip(el);
+    }
+
+    popover.addEventListener("mouseenter", clearHideTimer);
+    popover.addEventListener("mouseleave", scheduleHideTip);
+
+    var triggers = document.querySelectorAll(".term[data-def]");
+    if (!triggers.length) return;
+
+    Array.prototype.forEach.call(triggers, function (el) {
+      var wasOpenBeforePointer = null;
+      var lastFocusOpenAt = 0;
+      el.setAttribute("aria-expanded", "false");
+      el.setAttribute("aria-describedby", "termTooltip");
+
+      el.addEventListener("pointerdown", function () {
+        wasOpenBeforePointer = activeTrigger === el && popover.classList.contains("is-open");
+      });
+      el.addEventListener("mouseenter", function () { showTip(el); });
+      el.addEventListener("mouseleave", scheduleHideTip);
+      el.addEventListener("focus", function () {
+        if (activeTrigger !== el || !popover.classList.contains("is-open")) {
+          lastFocusOpenAt = Date.now();
+        }
+        showTip(el);
+      });
+      el.addEventListener("blur", scheduleHideTip);
+      el.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var pointerWasOpen = wasOpenBeforePointer;
+        wasOpenBeforePointer = null;
+        if (pointerWasOpen === false) {
+          showTip(el);
+          return;
+        }
+        if (pointerWasOpen === null && Date.now() - lastFocusOpenAt < 300) {
+          showTip(el);
+          return;
+        }
+        if (activeTrigger === el && popover.classList.contains("is-open")) {
+          hideTip();
+        } else {
+          showTip(el);
+        }
+      });
+    });
+
+    document.addEventListener("click", function (ev) {
+      if (!popover.classList.contains("is-open")) return;
+      if (popover.contains(ev.target)) return;
+      if (activeTrigger && activeTrigger.contains(ev.target)) return;
+      hideTip();
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && popover.classList.contains("is-open")) {
+        var prev = activeTrigger;
+        hideTip();
+        if (prev && popover.contains(document.activeElement)) {
+          prev.focus();
+        }
+      }
+    });
+
+    window.addEventListener("scroll", function () {
+      if (activeTrigger && popover.classList.contains("is-open")) {
+        positionTip(activeTrigger);
+      }
+    }, { passive: true });
+
+    window.addEventListener("resize", function () {
+      if (activeTrigger && popover.classList.contains("is-open")) {
+        positionTip(activeTrigger);
+      }
+    });
+  }
+
+  function initUserStoryTabs() {
+    var root = document.getElementById("user-stories");
+    if (!root) return;
+    var tablist = root.querySelector('[role="tablist"]');
+    if (!tablist) return;
+    var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+
+    function activateTab(nextTab, moveFocus) {
+      tabs.forEach(function (tab) {
+        var selected = tab === nextTab;
+        tab.setAttribute("aria-selected", selected ? "true" : "false");
+        tab.setAttribute("tabindex", selected ? "0" : "-1");
+        tab.classList.toggle("is-active", selected);
+
+        var panelId = tab.getAttribute("aria-controls");
+        if (panelId) {
+          var panel = document.getElementById(panelId);
+          if (panel) {
+            if (selected) {
+              panel.removeAttribute("hidden");
+            } else {
+              panel.setAttribute("hidden", "");
+            }
+          }
+        }
+      });
+      if (moveFocus) {
+        nextTab.focus();
+      }
+    }
+
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener("click", function () {
+        activateTab(tab, false);
+      });
+      tab.addEventListener("keydown", function (ev) {
+        var targetIndex = null;
+        if (ev.key === "ArrowRight") {
+          targetIndex = (index + 1) % tabs.length;
+        } else if (ev.key === "ArrowLeft") {
+          targetIndex = (index - 1 + tabs.length) % tabs.length;
+        } else if (ev.key === "Home") {
+          targetIndex = 0;
+        } else if (ev.key === "End") {
+          targetIndex = tabs.length - 1;
+        }
+        if (targetIndex !== null) {
+          ev.preventDefault();
+          activateTab(tabs[targetIndex], true);
+        }
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initMobileNav();
     initWaitlistForm();
     initCopyCodeButtons();
     initResponsiveToc();
-    initManifestoToc();
+    initEssayToc();
+    initTermTooltips();
+    initUserStoryTabs();
     initSiteSearch();
     initFounderPawTooltip();
     initCommitTicker();

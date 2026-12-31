@@ -21,6 +21,10 @@
   --accent-ink: #140c06;
   --accent-soft: rgba(232, 134, 62, 0.08);
   --accent-line: rgba(232, 134, 62, 0.48);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.12);
+  --amber-border: rgba(245, 158, 11, 0.42);
+  --popover-bg: #1c1814;
   --teal: #5bc2d9;
   --teal-soft: rgba(91, 194, 217, 0.08);
   --sage: #58c285;
@@ -61,6 +65,10 @@
   --accent-ink: #fdfbf7;
   --accent-soft: rgba(191, 79, 18, 0.065);
   --accent-line: rgba(191, 79, 18, 0.45);
+  --amber: #b45309;
+  --amber-soft: rgba(180, 83, 9, 0.09);
+  --amber-border: rgba(180, 83, 9, 0.36);
+  --popover-bg: #fdfbf7;
   --teal: #0d6d85;
   --teal-soft: rgba(13, 109, 133, 0.07);
   --sage: #177240;
@@ -2179,7 +2187,7 @@ details[open] > .toc-summary .toc-chevron {
 
 .founder-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-top: 40px;
 }
@@ -2206,6 +2214,10 @@ details[open] > .toc-summary .toc-chevron {
 
 .founder-stat:nth-child(3) {
   border-top-color: var(--sage);
+}
+
+.founder-stat:nth-child(4) {
+  border-top-color: var(--amber);
 }
 
 .founder-stat-value {
@@ -2516,6 +2528,7 @@ details[open] > .toc-summary .toc-chevron {
     justify-self: center;
   }
   .founder-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-top: 32px;
   }
   .founder-comparison-table th,
@@ -4441,7 +4454,7 @@ details[open] > .toc-summary .toc-chevron {
 }
 
 /* ==========================================================================
-   v2 De-Pilled Editorial Manifesto Landing Page (wp-643.30)
+   v2 De-Pilled Editorial Landing Page (wp-643.30, wp-643.35)
    Exact tonal planes, hairline ledgers, connected Command Spine,
    precision telemetry strip, reading index, and sole framed waitlist box.
    Zero external CDN dependencies. Full Dark & Light parity.
@@ -6082,5 +6095,377 @@ table.ledger-table td.col-os {
   }
   .product-shot-caption {
     padding: 12px 14px 14px;
+  }
+}
+
+/* ==========================================================================
+   Populist What/Why/How Pass: Term Tooltips, Electricity Callout &
+   Interactive User Stories (`wp-643.35`)
+   Pure semantic variables, AA contrast Dark & Light, zero inline styles.
+   ========================================================================== */
+
+button.term,
+.term {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px dotted var(--amber);
+  border-radius: 2px;
+  color: var(--text);
+  font: inherit;
+  line-height: inherit;
+  padding: 0 1px;
+  margin: 0;
+  cursor: pointer;
+  display: inline;
+  text-align: inherit;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.term:hover,
+button.term:focus-visible,
+.term:hover,
+.term:focus-visible {
+  background: var(--amber-soft);
+  color: var(--amber);
+  outline: none;
+}
+
+button.term:focus-visible,
+.term:focus-visible {
+  box-shadow: 0 0 0 2px var(--amber-border);
+}
+
+.term-popover {
+  position: fixed;
+  z-index: 1000;
+  top: 0;
+  left: 0;
+  max-width: min(330px, calc(100vw - 24px));
+  background: var(--popover-bg);
+  color: var(--text);
+  border: 1px solid var(--amber-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.term-popover.is-open {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.term-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.term-popover-title {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: 0.02em;
+}
+
+.term-popover-body {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.term-popover-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--amber);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+
+.term-popover-link:hover,
+.term-popover-link:focus-visible {
+  color: var(--text);
+  border-bottom-color: var(--amber);
+}
+
+/* Electricity Metaphor Editorial Callout */
+.electricity-callout {
+  margin: 26px 0 30px;
+  padding: 22px 24px;
+  border-top: 2px solid var(--amber);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--surface);
+}
+
+.electricity-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 10px;
+}
+
+.electricity-quote {
+  margin: 0 0 20px;
+  padding: 0 0 18px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2.3vw, 1.56rem);
+  font-style: italic;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.electricity-beats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.electricity-beat {
+  min-width: 0;
+}
+
+.electricity-num {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}
+
+.electricity-beat h3 {
+  font-family: var(--font-sans);
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--text);
+  margin: 0 0 6px;
+}
+
+.electricity-beat p {
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-soft);
+  margin: 0;
+}
+
+/* Interactive "Which Best Describes You?" Band */
+.user-stories-band {
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  padding: 56px 0;
+  scroll-margin-top: 64px;
+}
+
+.story-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  margin-top: 8px;
+}
+
+.story-tab {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  border-top: 2px solid transparent;
+  border-right: 1px solid var(--border);
+  padding: 16px 18px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--muted);
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.story-tab:last-child {
+  border-right: 0;
+}
+
+.story-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.story-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.story-tab.is-active,
+.story-tab[aria-selected="true"] {
+  background: var(--surface);
+  border-top-color: var(--amber);
+  color: var(--text);
+}
+
+.story-tab-num {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.story-tab.is-active .story-tab-num,
+.story-tab[aria-selected="true"] .story-tab-num {
+  color: var(--amber);
+}
+
+.story-tab-title {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: inherit;
+}
+
+.story-tab-sub {
+  font-size: 0.78rem;
+  line-height: 1.38;
+  color: var(--muted);
+}
+
+.story-panels {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.story-panel {
+  padding: 26px 28px 28px;
+}
+
+.story-panel[hidden] {
+  display: none;
+}
+
+.story-panel-lead {
+  font-family: var(--font-display);
+  font-size: 1.22rem;
+  line-height: 1.38;
+  color: var(--text);
+  margin: 0 0 22px;
+  max-width: 66ch;
+}
+
+.story-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.story-col {
+  min-width: 0;
+}
+
+.story-col-label {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 8px;
+}
+
+.story-col p:last-child {
+  font-size: 0.9rem;
+  line-height: 1.62;
+  color: var(--text-soft);
+  margin: 0;
+}
+
+.story-col code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+[data-theme="light"] .electricity-kicker,
+[data-theme="light"] .electricity-num,
+[data-theme="light"] .story-col-label,
+[data-theme="light"] .story-tab.is-active .story-tab-num,
+[data-theme="light"] .story-tab[aria-selected="true"] .story-tab-num,
+[data-theme="light"] .term-popover-title,
+[data-theme="light"] .term-popover-link {
+  color: var(--amber);
+}
+
+@media (max-width: 1024px) {
+  .story-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .story-tab:nth-child(2) {
+    border-right: 0;
+  }
+  .story-tab:nth-child(1),
+  .story-tab:nth-child(2) {
+    border-bottom: 1px solid var(--border);
+  }
+  .electricity-beats,
+  .story-columns {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .user-stories-band {
+    padding: 40px 0;
+  }
+  .electricity-callout {
+    padding: 18px 16px;
+  }
+  .story-tabs {
+    grid-template-columns: 1fr;
+  }
+  .story-tab {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 14px 16px;
+    min-height: 44px;
+  }
+  .story-tab:last-child {
+    border-bottom: 0;
+  }
+  .story-panel {
+    padding: 20px 18px 22px;
+  }
+  .story-panel-lead {
+    font-size: 1.08rem;
   }
 }

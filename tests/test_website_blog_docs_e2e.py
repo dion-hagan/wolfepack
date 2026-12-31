@@ -313,7 +313,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert len(founder_entries) == 1
         assert founder_entries[0]["type"] == "page"
         founder_blob = json.dumps(founder_entries[0], ensure_ascii=False)
-        for term in ("Dion Hagan", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
+        for term in ("Dion Hagan", "Harvard", "Computer Science at Harvard", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
             assert term in founder_blob, f"Missing {term!r} in search-index.json /founder entry"
         assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
         assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
@@ -441,6 +441,9 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 ]
                 assert 'href="/founder"' in header_html, "Missing /founder link in header nav"
                 assert 'href="/founder"' in footer_html, "Missing /founder link in footer nav"
+                assert "manifesto" not in header_html.lower(), "Header nav must not say manifesto"
+                assert "manifesto" not in footer_html.lower(), "Footer nav must not say manifesto"
+                assert "manifesto" not in page_text.lower(), "Landing page must not say manifesto"
 
                 early_access_at = page_text.index('id="early-access"')
                 early_access_html = page_text[
