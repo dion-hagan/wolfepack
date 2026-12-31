@@ -21,6 +21,7 @@
 
 **Engineering Blog**
 - [Blog Index](Blog)
+  - [24 · 2027: Act Now or Never — We Have Numbers](2027-Act-Now-Or-Never-We-The-People-Have-Numbers)
   - [23 · PackWire: One AI Fabric (In Progress)](PackWire-The-Protocol-That-Turns-Idle-Machines-Into-One-AI-Fabric)
   - [22 · The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon)
   - [21 · PackGrid: Pooling Every Idle Machine](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio)

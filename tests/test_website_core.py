@@ -1036,7 +1036,7 @@ def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) 
         )
         section_keys.append(card_keys[0])
 
-    assert first_card_seen == "23", f"Story 23 must render first on /blog, got {first_card_seen}"
+    assert first_card_seen == "24", f"Story 24 must render first on /blog, got {first_card_seen}"
     assert section_keys == sorted(section_keys, reverse=True), (
         f"blog sections not sorted newest-first: {section_keys}"
     )
@@ -1051,7 +1051,7 @@ def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) 
     feed_links = [item.findtext("link") or "" for item in feed_root.findall("./channel/item")]
     assert len(feed_links) == EXPECTED_POST_COUNT
     feed_order = [route_to_num[link] for link in feed_links]
-    assert feed_order[0][1] == 23, f"RSS feed must lead with Story 23, got {feed_order[0]}"
+    assert feed_order[0][1] == 24, f"RSS feed must lead with Story 24, got {feed_order[0]}"
     assert feed_order == sorted(feed_order, reverse=True), (
         f"RSS feed not sorted newest-first: {feed_order}"
     )
@@ -1085,7 +1085,7 @@ def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) 
         if post_m and current_sec is not None:
             wiki_sections[current_sec].append(int(post_m.group(1)))
 
-    assert wiki_sections["Engineering Case Studies & Benchmarks"] == list(range(23, 13, -1))
+    assert wiki_sections["Engineering Case Studies & Benchmarks"] == list(range(24, 13, -1))
     assert wiki_sections["Vision & Philosophy"] == list(range(13, 9, -1))
     assert wiki_sections["Stories From Our `v1.2.0` Engineering Sprint"] == list(range(9, 0, -1))
 
@@ -1100,7 +1100,7 @@ def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) 
             break
         sidebar_nums.append(int(m.group(1)))
         idx += 1
-    assert sidebar_nums == list(range(23, 0, -1))
+    assert sidebar_nums == list(range(24, 0, -1))
 
 
 # ---------------------------------------------------------------------------

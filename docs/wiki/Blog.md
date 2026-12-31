@@ -10,6 +10,11 @@ Most AI write-ups show a cherry-picked screenshot and hide the messy engineering
 
 ## Engineering Case Studies & Benchmarks
 
+### 24 · [2027: Act Now or Never — We the People Have Numbers](2027-Act-Now-Or-Never-We-The-People-Have-Numbers)
+*Vision & Manifesto · New Year's Eve 2026 · 6 min read*
+
+On New Year's Eve 2026, cloud concentration collides with the looming RSI inflection while everyday people get pulled into culture-war distractions that leave three mega-clouds holding the keys. Grounded in verified late-2026 receipts — **`81.7%`** of runs at **`$0`**, **`28` consecutive green PRs at `$0`**, and an **`~89%`** drop in paid API spend — here is our concrete five-front 2027 plan to make distributed human leverage beat closed monopolies.
+
 ### 23 · [PackWire: The Protocol That Turns Idle Machines Into One AI Fabric (In Progress)](PackWire-The-Protocol-That-Turns-Idle-Machines-Into-One-AI-Fabric)
 *Distributed Compute & Networking · In Progress (`RFC-002`) · 9 min read*
 
