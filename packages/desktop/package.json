@@ -1,0 +1,22 @@
+{
+  "name": "wolfeden-desktop",
+  "version": "1.5.0",
+  "description": "Thin Electron desktop shell for WolfeDen (delegates supervision to howl den serve)",
+  "private": true,
+  "license": "MIT",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/supervisor.test.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/supervisor.js",
+    "pack:win": "electron-builder --win nsis --dir --config electron-builder.yml",
+    "dist:win": "electron-builder --win nsis --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}
