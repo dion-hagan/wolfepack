@@ -307,11 +307,13 @@ class TestClassicUnifiedLayoutE2E(_HermeticE2EServerMixin, unittest.TestCase):
                 browser.close()
 
     def test_retired_team_den_controls_hidden_across_views(self) -> None:
+        # wp-06a.96: ".td-hdr-health-pill" left this list - the pill is no longer
+        # retired. It is the unified Pack Health + Zero-Drop Recovery control,
+        # asserted mounted + visible below.
         retired_selectors = [
             ".td-filters-toggle-row",
             ".td-hub-shortcuts",
             ".td-pane-back-bar",
-            ".td-hdr-health-pill",
             ".td-hdr-roster-btn",
             ".td-density-toggle-btn",
             ".td-typing-presence",
@@ -389,6 +391,8 @@ class TestClassicUnifiedLayoutE2E(_HermeticE2EServerMixin, unittest.TestCase):
                                       });
                                     }
                                   }
+                                  const pill = document.getElementById("tdHeaderHealthPill");
+                                  const pillCs = pill ? getComputedStyle(pill) : null;
                                   const filters = document.getElementById("tdFiltersCollapsible");
                                   const navTabs = document.getElementById("navTabs");
                                   const navCs = navTabs ? getComputedStyle(navTabs) : null;
@@ -407,6 +411,9 @@ class TestClassicUnifiedLayoutE2E(_HermeticE2EServerMixin, unittest.TestCase):
                                     : [];
                                   return {
                                     retired,
+                                    pillMounted: Boolean(pill),
+                                    pillDisplay: pillCs ? pillCs.display : null,
+                                    pillInHeader: Boolean(pill && pill.closest("#threadHeader")),
                                     filtersExists: Boolean(filters),
                                     filtersDisplay: filters ? getComputedStyle(filters).display : null,
                                     navTabsExists: Boolean(navTabs),
@@ -440,6 +447,13 @@ class TestClassicUnifiedLayoutE2E(_HermeticE2EServerMixin, unittest.TestCase):
                                     0,
                                     f"[{label}] {item['sel']}#{item['id']} height={item['height']}",
                                 )
+
+                            # wp-06a.96: the health pill is NOT retired - it is the unified
+                            # Pack Health + Zero-Drop Recovery control, mounted inside the
+                            # main thread header and visible in every view and viewport.
+                            self.assertTrue(state["pillMounted"], f"[{label}] #tdHeaderHealthPill missing (zero-DOM-loss)")
+                            self.assertNotEqual(state["pillDisplay"], "none", f"[{label}] #tdHeaderHealthPill must stay visible")
+                            self.assertTrue(state["pillInHeader"], f"[{label}] #tdHeaderHealthPill must sit inside #threadHeader")
 
                             # Classic filters wrapper must remain mounted and visible on Desktop
                             self.assertTrue(state["filtersExists"], f"[{label}] #tdFiltersCollapsible missing")

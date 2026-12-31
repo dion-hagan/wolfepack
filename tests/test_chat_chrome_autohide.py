@@ -102,8 +102,7 @@ _JS_SM_DEFAULTS_PURITY = r'''
 // --- wp-obl SM: defaults, state factory, purity ---
 const D = CHAT_CHROME_AUTOHIDE_DEFAULTS;
 assert.strictEqual(D.minOverflowPx, 160);
-assert.strictEqual(D.hideDownPx, 85);
-assert.strictEqual(D.revealUpPx, 38);
+assert.strictEqual(D.hideScrollPx, 20);
 assert.strictEqual(D.pauseResetMs, 600);
 assert.strictEqual(D.cooldownMs, 400);
 assert.strictEqual(D.topEdgePx, 40);
@@ -124,9 +123,9 @@ assert.strictEqual(s0.lastReason, "init");
 assert.deepStrictEqual(snap(s0.opts), snap(CHAT_CHROME_AUTOHIDE_DEFAULTS));
 
 // opts merging: only finite numbers are accepted, everything else falls back.
-const s1 = createChatChromeAutoHideState({ hideDownPx: 200, revealUpPx: "nope", cooldownMs: NaN, minOverflowPx: Infinity });
-assert.strictEqual(s1.opts.hideDownPx, 200);
-assert.strictEqual(s1.opts.revealUpPx, 38);
+const s1 = createChatChromeAutoHideState({ hideScrollPx: 200, revealUpPx: "nope", cooldownMs: NaN, minOverflowPx: Infinity });
+assert.strictEqual(s1.opts.hideScrollPx, 200);
+assert.strictEqual(s1.opts.revealUpPx, undefined, "the retired revealUpPx key is ignored (wp-06a.96)");
 assert.strictEqual(s1.opts.cooldownMs, 400);
 assert.strictEqual(s1.opts.minOverflowPx, 160);
 assert.strictEqual(createChatChromeAutoHideState(null).enabled, true);
@@ -142,6 +141,7 @@ const events = [
   scrollEvent(220, 1200),
   scrollEvent(40, 1300),
   { type: "reveal", reason: "hover-top", nowMs: 1300 },
+  { type: "idle-restore", nowMs: 1350 },
   { type: "reset", scrollTop: 0, nowMs: 1400, reason: "thread-switch" },
   { type: "sync-scroll", scrollTop: 10, nowMs: 1500 },
   { type: "guard", guards: { composerFocused: true }, nowMs: 1600 },
@@ -196,11 +196,11 @@ st2 = stepChatChromeAutoHide(st2, scrollEvent(96, 100, { scrollHeight: 661 }));
 assert.strictEqual(st2.hidden, true, "overflow=161 activates hiding");
 assert.strictEqual(st2.lastReason, "scroll-down");
 
-// overflow=400: 80 -> 165 (+85) hides exactly at the threshold.
+// overflow=400: 80 -> 100 (+20) hides exactly at the threshold.
 let st3 = createChatChromeAutoHideState();
 st3 = stepChatChromeAutoHide(st3, scrollEvent(80, 0, { scrollHeight: 900 }));
-st3 = stepChatChromeAutoHide(st3, scrollEvent(165, 100, { scrollHeight: 900 }));
-assert.strictEqual(st3.hidden, true, "overflow=400 hides at +85");
+st3 = stepChatChromeAutoHide(st3, scrollEvent(100, 100, { scrollHeight: 900 }));
+assert.strictEqual(st3.hidden, true, "overflow=400 hides at +20");
 
 // While hidden, chromeHeight keeps a medium-height thread stable: the raw
 // overflow (150) is below the gate, but 150 + 80 chrome = 230 is above it.
@@ -227,85 +227,87 @@ console.log("SM_OVERFLOW_GATE_OK");
 '''
 
 _JS_SM_HIDE_THRESHOLD = r'''
-// --- wp-obl SM: down hide threshold (hideDownPx = 85) ---
+// --- wp-obl SM: hide threshold in either direction (hideScrollPx = 20, wp-06a.96) ---
 // One event below the threshold does not hide.
 let a = createChatChromeAutoHideState();
 a = stepChatChromeAutoHide(a, scrollEvent(100, 0));
-a = stepChatChromeAutoHide(a, scrollEvent(184, 100)); // +84
-assert.strictEqual(a.hidden, false, "+84 must not hide");
-assert.strictEqual(a.downAccum, 84);
+a = stepChatChromeAutoHide(a, scrollEvent(119, 100)); // +19
+assert.strictEqual(a.hidden, false, "+19 must not hide");
+assert.strictEqual(a.downAccum, 19);
 
-// Exactly +85 hides.
+// Exactly +20 hides.
 let b = createChatChromeAutoHideState();
 b = stepChatChromeAutoHide(b, scrollEvent(100, 0));
-b = stepChatChromeAutoHide(b, scrollEvent(185, 100)); // +85
-assert.strictEqual(b.hidden, true, "+85 must hide");
+b = stepChatChromeAutoHide(b, scrollEvent(120, 100)); // +20
+assert.strictEqual(b.hidden, true, "+20 must hide");
 assert.strictEqual(b.lastReason, "scroll-down");
 assert.strictEqual(b.downAccum, 0, "the hide transition zeroes the accumulators");
 
-// Accumulation across events: 40 + 44 = 84 stays visible.
+// Accumulation across events: 10 + 9 = 19 stays visible.
 let c = createChatChromeAutoHideState();
 c = stepChatChromeAutoHide(c, scrollEvent(100, 0));
-c = stepChatChromeAutoHide(c, scrollEvent(140, 100)); // +40
-assert.strictEqual(c.downAccum, 40);
+c = stepChatChromeAutoHide(c, scrollEvent(110, 100)); // +10
+assert.strictEqual(c.downAccum, 10);
 assert.strictEqual(c.hidden, false);
-c = stepChatChromeAutoHide(c, scrollEvent(184, 200)); // +44 -> 84
-assert.strictEqual(c.hidden, false, "40 + 44 = 84px must not hide");
-assert.strictEqual(c.downAccum, 84);
+c = stepChatChromeAutoHide(c, scrollEvent(119, 200)); // +9 -> 19
+assert.strictEqual(c.hidden, false, "10 + 9 = 19px must not hide");
+assert.strictEqual(c.downAccum, 19);
 
-// Accumulation across events: 40 + 45 = 85 hides.
+// Accumulation across events: 10 + 10 = 20 hides.
 let d = createChatChromeAutoHideState();
 d = stepChatChromeAutoHide(d, scrollEvent(100, 0));
-d = stepChatChromeAutoHide(d, scrollEvent(140, 100)); // +40
-d = stepChatChromeAutoHide(d, scrollEvent(185, 200)); // +45 -> 85
-assert.strictEqual(d.hidden, true, "40 + 45 = 85px must hide");
+d = stepChatChromeAutoHide(d, scrollEvent(110, 100)); // +10
+d = stepChatChromeAutoHide(d, scrollEvent(120, 200)); // +10 -> 20
+assert.strictEqual(d.hidden, true, "10 + 10 = 20px must hide");
 assert.strictEqual(d.lastReason, "scroll-down");
 
 console.log("SM_HIDE_THRESHOLD_OK");
 '''
 
 _JS_SM_PAUSE_REVERSAL = r'''
-// --- wp-obl SM: reading pause reset + direction reversal ---
-// A 650ms gap (> 600) resets the accumulation: 50 at t=100, then 50 at t=750.
+// --- wp-obl SM: reading pause reset + direction reversal (wp-06a.96 deltas) ---
+// Deltas stay under the 20px hide threshold so only the pause/reversal logic
+// decides the outcome. A 650ms gap (> 600) resets: 15 at t=100, then 15 at t=750.
 let a = createChatChromeAutoHideState();
 a = stepChatChromeAutoHide(a, scrollEvent(100, 0));
-a = stepChatChromeAutoHide(a, scrollEvent(150, 100)); // +50
-assert.strictEqual(a.downAccum, 50);
-a = stepChatChromeAutoHide(a, scrollEvent(200, 750)); // gap 650 > 600 -> reset
-assert.strictEqual(a.downAccum, 50, "only the post-pause delta counts");
+a = stepChatChromeAutoHide(a, scrollEvent(115, 100)); // +15
+assert.strictEqual(a.downAccum, 15);
+a = stepChatChromeAutoHide(a, scrollEvent(130, 750)); // gap 650 > 600 -> reset
+assert.strictEqual(a.downAccum, 15, "only the post-pause delta counts");
 assert.strictEqual(a.hidden, false, "the reading pause must prevent the hide");
 
 // A 601ms gap resets too.
 let a2 = createChatChromeAutoHideState();
 a2 = stepChatChromeAutoHide(a2, scrollEvent(100, 0));
-a2 = stepChatChromeAutoHide(a2, scrollEvent(150, 100));
-a2 = stepChatChromeAutoHide(a2, scrollEvent(200, 701)); // gap 601 > 600
-assert.strictEqual(a2.downAccum, 50);
+a2 = stepChatChromeAutoHide(a2, scrollEvent(115, 100));
+a2 = stepChatChromeAutoHide(a2, scrollEvent(130, 701)); // gap 601 > 600
+assert.strictEqual(a2.downAccum, 15);
 assert.strictEqual(a2.hidden, false);
 
-// Exactly a 600ms gap does NOT reset (the condition is > 600): 50 + 50 = 100 hides.
+// Exactly a 600ms gap does NOT reset (the condition is > 600): 15 + 15 = 30 hides.
 let b = createChatChromeAutoHideState();
 b = stepChatChromeAutoHide(b, scrollEvent(100, 0));
-b = stepChatChromeAutoHide(b, scrollEvent(150, 100));
-b = stepChatChromeAutoHide(b, scrollEvent(200, 700)); // gap 600, not > 600
+b = stepChatChromeAutoHide(b, scrollEvent(115, 100));
+b = stepChatChromeAutoHide(b, scrollEvent(130, 700)); // gap 600, not > 600
 assert.strictEqual(b.hidden, true, "a 600ms gap must not reset the accumulation");
 assert.strictEqual(b.lastReason, "scroll-down");
 
-// Direction reversal resets: 60 down, 10 up, 60 down stays visible; +25 more hides.
+// Direction reversal resets: 15 down, 10 up, 15 down stays visible; +10 more hides.
 let c = createChatChromeAutoHideState();
 c = stepChatChromeAutoHide(c, scrollEvent(100, 0));
-c = stepChatChromeAutoHide(c, scrollEvent(160, 100)); // +60
-assert.strictEqual(c.downAccum, 60);
+c = stepChatChromeAutoHide(c, scrollEvent(115, 100)); // +15
+assert.strictEqual(c.downAccum, 15);
 assert.strictEqual(c.hidden, false);
-c = stepChatChromeAutoHide(c, scrollEvent(150, 200)); // -10 reverses
+c = stepChatChromeAutoHide(c, scrollEvent(105, 200)); // -10 reverses
 assert.strictEqual(c.downAccum, 0, "reversal resets the down accumulator");
 assert.strictEqual(c.upAccum, 10);
-c = stepChatChromeAutoHide(c, scrollEvent(210, 300)); // +60 again
+assert.strictEqual(c.hidden, false, "10px up is below the 20px hide threshold");
+c = stepChatChromeAutoHide(c, scrollEvent(120, 300)); // +15 again
 assert.strictEqual(c.upAccum, 0);
-assert.strictEqual(c.downAccum, 60);
-assert.strictEqual(c.hidden, false, "60px after a reversal must not hide");
-c = stepChatChromeAutoHide(c, scrollEvent(235, 400)); // +25 -> 85
-assert.strictEqual(c.hidden, true, "60 + 25 = 85px after a reversal hides");
+assert.strictEqual(c.downAccum, 15);
+assert.strictEqual(c.hidden, false, "15px after a reversal must not hide");
+c = stepChatChromeAutoHide(c, scrollEvent(130, 400)); // +10 -> 25
+assert.strictEqual(c.hidden, true, "15 + 10 = 25px after a reversal hides");
 assert.strictEqual(c.lastReason, "scroll-down");
 
 console.log("SM_PAUSE_AND_REVERSAL_OK");
@@ -319,25 +321,30 @@ st = stepChatChromeAutoHide(st, scrollEvent(185, 1000)); // hides at t=1000
 assert.strictEqual(st.hidden, true);
 assert.strictEqual(st.lastTransitionMs, 1000);
 
-// Inside the cooldown (t=1200, t=1399) up scrolls neither reveal nor leave
-// accumulators behind that could bounce later.
+// Inside the cooldown (t=1200, t=1399) scrolls neither hide nor reveal and
+// leave no accumulators behind that could bounce later.
 st = stepChatChromeAutoHide(st, scrollEvent(125, 1200)); // -60, cooldown 200 < 400
-assert.strictEqual(st.hidden, true, "cooldown blocks the reveal");
+assert.strictEqual(st.hidden, true, "cooldown keeps the chrome hidden");
 assert.strictEqual(st.upAccum, 0, "cooldown zeroes accumulators (no delayed bounce)");
 st = stepChatChromeAutoHide(st, scrollEvent(115, 1399)); // -10, cooldown 399 < 400
 assert.strictEqual(st.hidden, true);
 assert.strictEqual(st.upAccum, 0);
 
-// Exactly 400ms after the transition, 38px up reveals.
+// Exactly 400ms after the transition an up scroll no longer reveals: since
+// wp-06a.96 only edges, guards, pills, the pin or idle-restore bring the
+// chrome back. The accumulator still tracks the upward intent.
 st = stepChatChromeAutoHide(st, scrollEvent(77, 1400)); // -38
-assert.strictEqual(st.hidden, false, "400ms after the hide, 38px up reveals");
-assert.strictEqual(st.lastReason, "scroll-up");
-assert.strictEqual(st.lastTransitionMs, 1400);
+assert.strictEqual(st.hidden, true, "an up scroll cannot reveal while hidden");
+assert.strictEqual(st.lastReason, "scroll-down");
+assert.strictEqual(st.lastTransitionMs, 1000, "no transition happened");
+assert.strictEqual(st.upAccum, 38);
 
-// After the reveal, a down scroll inside 400ms does not re-hide.
-st = stepChatChromeAutoHide(st, scrollEvent(177, 1600)); // +100, cooldown 200 < 400
+// A manual reveal re-arms; the cooldown still blocks a quick re-hide.
+st = stepChatChromeAutoHide(st, { type: "reveal", reason: "hover-top", nowMs: 1450 });
+assert.strictEqual(st.hidden, false);
+st = stepChatChromeAutoHide(st, scrollEvent(190, 1600)); // +75, cooldown 150 < 400
 assert.strictEqual(st.hidden, false, "cooldown blocks the re-hide");
-st = stepChatChromeAutoHide(st, scrollEvent(262, 1900)); // +85 past the cooldown
+st = stepChatChromeAutoHide(st, scrollEvent(275, 1900)); // +85, cooldown 450 >= 400
 assert.strictEqual(st.hidden, true, "after the cooldown the auto-hide re-arms");
 assert.strictEqual(st.lastReason, "scroll-down");
 
@@ -387,11 +394,15 @@ assert.strictEqual(st.hidden, true, "no false reveal after compensation");
 assert.strictEqual(st.upAccum, 0);
 assert.strictEqual(st.downAccum, 5);
 
-// Contrast: without the sync the same real scroll looks like a 67px up jump.
+// Contrast: without the sync the same real scroll is measured from the stale
+// 500 baseline. An up jump can never reveal since wp-06a.96, but the stale
+// baseline makes the NEXT real scroll mis-measure — that is why sync-scroll
+// exists.
 let st2 = hideAt500();
 st2 = stepChatChromeAutoHide(st2, scrollEvent(433, 1450)); // delta = 433 - 500 = -67
-assert.strictEqual(st2.hidden, false, "the raw jump would falsely reveal (why sync-scroll exists)");
-assert.strictEqual(st2.lastReason, "scroll-up");
+assert.strictEqual(st2.hidden, true, "a raw upward jump cannot reveal while hidden");
+assert.strictEqual(st2.lastReason, "scroll-down");
+assert.strictEqual(st2.lastScrollTop, 433, "the position still tracks the real scroll");
 
 // sync-scroll clamps negatives and keeps the position when scrollTop is absent.
 let st3 = createChatChromeAutoHideState();
@@ -403,8 +414,8 @@ assert.strictEqual(st3.lastScrollTop, 0, "sync-scroll without scrollTop keeps th
 
 console.log("SM_SYNC_SCROLL_OK");
 '''
-_JS_SM_REVEAL_ASYMMETRY = r'''
-// --- wp-obl SM: asymmetric up reveal (revealUpPx = 38) ---
+_JS_SM_HIDE_SYMMETRY = r'''
+// --- wp-obl SM: bidirectional hide (hideScrollPx = 20) + idle restore (wp-06a.96) ---
 function hiddenAt185() {
   let st = createChatChromeAutoHideState();
   st = stepChatChromeAutoHide(st, scrollEvent(100, 0));
@@ -413,37 +424,67 @@ function hiddenAt185() {
   return st;
 }
 
-// 37px up stays hidden; the next 1px reveals (38 total).
-let a = hiddenAt185();
-a = stepChatChromeAutoHide(a, scrollEvent(148, 600)); // -37
-assert.strictEqual(a.hidden, true, "37px up must stay hidden");
-assert.strictEqual(a.upAccum, 37);
-a = stepChatChromeAutoHide(a, scrollEvent(147, 700)); // -1 -> 38
-assert.strictEqual(a.hidden, false, "38px up reveals");
-assert.strictEqual(a.lastReason, "scroll-up");
+// Down: 19px does not hide; 1px more (20 total) hides with reason scroll-down.
+let a = createChatChromeAutoHideState();
+a = stepChatChromeAutoHide(a, scrollEvent(100, 0));
+a = stepChatChromeAutoHide(a, scrollEvent(119, 100)); // +19
+assert.strictEqual(a.hidden, false, "19px down must not hide");
+a = stepChatChromeAutoHide(a, scrollEvent(120, 200)); // +1 -> 20
+assert.strictEqual(a.hidden, true, "19 + 1 = 20px down hides");
+assert.strictEqual(a.lastReason, "scroll-down");
 
-// Split as 20 + 18 = 38 it reveals on the second event.
-let b = hiddenAt185();
-b = stepChatChromeAutoHide(b, scrollEvent(165, 600)); // -20
-assert.strictEqual(b.hidden, true);
-assert.strictEqual(b.upAccum, 20);
-b = stepChatChromeAutoHide(b, scrollEvent(147, 700)); // -18 -> 38
-assert.strictEqual(b.hidden, false, "20 + 18 = 38px up reveals");
+// Up: 19px does not hide; 1px more (20 total) hides with reason scroll-up.
+let b = createChatChromeAutoHideState();
+b = stepChatChromeAutoHide(b, scrollEvent(100, 0));
+b = stepChatChromeAutoHide(b, scrollEvent(81, 100)); // -19
+assert.strictEqual(b.hidden, false, "19px up must not hide");
+assert.strictEqual(b.upAccum, 19);
+b = stepChatChromeAutoHide(b, scrollEvent(80, 200)); // -1 -> 20
+assert.strictEqual(b.hidden, true, "19 + 1 = 20px up hides");
 assert.strictEqual(b.lastReason, "scroll-up");
 
-// A single 38px up reveals at once.
+// Split upward accumulation: 10 + 10 = 20 hides with reason scroll-up.
+let e = createChatChromeAutoHideState();
+e = stepChatChromeAutoHide(e, scrollEvent(100, 0));
+e = stepChatChromeAutoHide(e, scrollEvent(90, 100)); // -10
+e = stepChatChromeAutoHide(e, scrollEvent(80, 200)); // -10 -> 20
+assert.strictEqual(e.hidden, true, "10 + 10 = 20px up hides");
+assert.strictEqual(e.lastReason, "scroll-up");
+
+// While hidden, an up scroll never reveals: wp-06a.96 removed the asymmetric
+// 38px up reveal. Only edges, guards, pills, the pin or idle restore show the
+// chrome again.
 let c = hiddenAt185();
-c = stepChatChromeAutoHide(c, scrollEvent(147, 600)); // -38
-assert.strictEqual(c.hidden, false);
-assert.strictEqual(c.lastReason, "scroll-up");
+c = stepChatChromeAutoHide(c, scrollEvent(147, 600)); // -38 up
+assert.strictEqual(c.hidden, true, "an up scroll cannot reveal while hidden");
+assert.strictEqual(c.lastReason, "scroll-down");
+assert.strictEqual(c.upAccum, 38);
 
-// Asymmetry: visible, 37px down does not hide (the reveal needs 38, the hide 85).
-let d = createChatChromeAutoHideState();
-d = stepChatChromeAutoHide(d, scrollEvent(100, 0));
-d = stepChatChromeAutoHide(d, scrollEvent(137, 100)); // +37
-assert.strictEqual(d.hidden, false, "37px down must not hide");
+// Idle restore: hidden chrome fades back with reason idle-restore.
+let d = hiddenAt185();
+d = stepChatChromeAutoHide(d, scrollEvent(147, 1600)); // up while hidden: no-op
+assert.strictEqual(d.hidden, true);
+d = stepChatChromeAutoHide(d, { type: "idle-restore", nowMs: 2400 });
+assert.strictEqual(d.hidden, false, "idle restore reveals hidden chrome");
+assert.strictEqual(d.lastReason, "idle-restore");
+assert.strictEqual(d.lastTransitionMs, 2400);
+assert.strictEqual(d.downAccum, 0);
+assert.strictEqual(d.upAccum, 0, "idle restore resets the accumulators");
 
-console.log("SM_REVEAL_ASYMMETRY_OK");
+// Idle restore while visible is a no-op: reason and transition stay untouched.
+let f = createChatChromeAutoHideState();
+f = stepChatChromeAutoHide(f, { type: "idle-restore", nowMs: 500 });
+assert.strictEqual(f.hidden, false);
+assert.strictEqual(f.lastReason, "init");
+assert.strictEqual(f.lastTransitionMs, null, "no transition happened");
+
+// Idle restore is a pure reveal branch: it fires whenever the state is hidden.
+let g = createChatChromeAutoHideState({ enabled: false });
+g.hidden = true;
+g = stepChatChromeAutoHide(g, { type: "idle-restore", nowMs: 900 });
+assert.strictEqual(g.hidden, false, "idle restore reveals regardless of the pin");
+
+console.log("SM_HIDE_SYMMETRY_OK");
 '''
 
 _JS_SM_EDGES = r'''
@@ -501,7 +542,7 @@ let e = createChatChromeAutoHideState();
 e = stepChatChromeAutoHide(e, scrollEvent(0, 0));
 assert.strictEqual(e.lastScrollTop, 0);
 assert.strictEqual(e.hidden, false);
-e = stepChatChromeAutoHide(e, scrollEvent(40, 100)); // +40 < 85
+e = stepChatChromeAutoHide(e, scrollEvent(40, 100)); // +40 lands in the top zone (scrollTop <= 40), so it cannot hide
 assert.strictEqual(e.hidden, false);
 
 console.log("SM_EDGES_OK");
@@ -540,7 +581,7 @@ for (const g of GUARD_NAMES) {
   // (a) Visible: a 120px down scroll with the guard does not hide.
   let st = createChatChromeAutoHideState();
   st = stepChatChromeAutoHide(st, scrollEvent(100, 0));
-  st = stepChatChromeAutoHide(st, scrollEvent(220, 100, { guards: guards })); // +120 >= 85
+  st = stepChatChromeAutoHide(st, scrollEvent(220, 100, { guards: guards })); // +120 >= 20
   assert.strictEqual(st.hidden, false, g + ": the guard must prevent the hide");
   assert.strictEqual(st.downAccum, 0, g + ": the guard zeroes the accumulators");
   assert.strictEqual(st.lastScrollTop, 220, g + ": the scroll position is still tracked");
@@ -567,10 +608,14 @@ for (const g of GUARD_NAMES) {
   assert.strictEqual(h3.hidden, true, g + ": an inactive guard must not reveal");
   h3 = stepChatChromeAutoHide(h3, scrollEvent(240, 200, { guards: { notAGuard: true } }));
   assert.strictEqual(h3.hidden, true, g + ": an unknown guard key must not reveal");
-  // After the cooldown the normal 38px reveal still works.
+  // After the cooldown an up scroll still cannot reveal: wp-06a.96 reserves
+  // reveals for edges, guards, pills, the pin and idle restore.
   h3 = stepChatChromeAutoHide(h3, scrollEvent(202, 600)); // -38
-  assert.strictEqual(h3.hidden, false, "the normal reveal is unaffected by the guard check");
-  assert.strictEqual(h3.lastReason, "scroll-up");
+  assert.strictEqual(h3.hidden, true, "an up scroll cannot reveal while hidden");
+  assert.strictEqual(h3.lastReason, "scroll-down");
+  assert.strictEqual(h3.upAccum, 38);
+  h3 = stepChatChromeAutoHide(h3, { type: "reveal", reason: "hover-top", nowMs: 700 });
+  assert.strictEqual(h3.hidden, false, "a manual reveal is unaffected by the guard check");
 }
 
 console.log("SM_GUARDS_OK");
@@ -946,7 +991,7 @@ function assertClose(actual, expected, msg) {
 }
 
 // Hides the chrome from a clean baseline: re-baseline at 100, step past the
-// reset grace cooldown, then scroll +85px down (the hide threshold).
+// reset grace cooldown, then scroll +85px down (well past the 20px threshold).
 function makeHidden() {
   E.threadScroll.scrollTop = 100;
   chatChromeAutoHide.reset("test-baseline");
@@ -985,17 +1030,17 @@ assert.strictEqual(E.chatChromeShowBtn.getAttribute("tabindex"), "-1");
 assert.strictEqual(E.chatChromeComposeBtn.getAttribute("tabindex"), "-1");
 assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"));
 
-// A sub-threshold scroll keeps the chrome; 85px hides it and arms the pill.
+// A sub-threshold scroll keeps the chrome; 20px hides it and arms the pill.
 setHiddenThread();
 advance(500);
 E.threadScroll.scrollTop = 100; fireScroll(); // baseline gets recorded
 advance(100);
-E.threadScroll.scrollTop = 140; fireScroll(); // +40 < 85
-assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"), "a 40px scroll keeps the chrome");
+E.threadScroll.scrollTop = 115; fireScroll(); // +15 < 20
+assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"), "a 15px scroll keeps the chrome");
 assert.strictEqual(E.chatChromePill.getAttribute("aria-hidden"), "true");
 advance(100);
-E.threadScroll.scrollTop = 185; fireScroll(); // +45 -> accumulated 85 -> hides
-assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"), "an 85px scroll hides the chrome");
+E.threadScroll.scrollTop = 135; fireScroll(); // +20 -> accumulated 35 -> hides
+assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"), "a 20px scroll hides the chrome");
 assert.strictEqual(E.chatChromePill.getAttribute("aria-hidden"), "false");
 assert.strictEqual(E.chatChromeShowBtn.getAttribute("tabindex"), "0");
 assert.strictEqual(E.chatChromeComposeBtn.getAttribute("tabindex"), "0");
@@ -1066,14 +1111,17 @@ assert.strictEqual(E.threadScroll.scrollTop, 118, "no compensation while the sta
 assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"), "a 5px scroll keeps it hidden");
 assert.strictEqual(chatChromeAutoHide.getState().hidden, true);
 
-// A 38px up scroll reveals: +72px synchronous compensation.
+// An up scroll while hidden cannot reveal (wp-06a.96); the hover strip can:
+// +72px synchronous compensation.
 advance(100);
-E.threadScroll.scrollTop = 80; fireScroll(); // -38 -> reveals
-assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"));
+E.threadScroll.scrollTop = 80; fireScroll(); // -38 up: stays hidden
+assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"), "an up scroll keeps it hidden");
+assert.strictEqual(chatChromeAutoHide.getState().lastReason, "scroll-down");
+E.chatChromeHoverTop.__dispatch("pointerenter", {});
+assertRevealedDom();
 assert.strictEqual(E.threadScroll.scrollTop, 80 + 72, "synchronous +72px compensation on reveal");
 assert.strictEqual(chatChromeAutoHide.getState().lastScrollTop, 152);
-assert.strictEqual(chatChromeAutoHide.getState().lastReason, "scroll-up");
-assertRevealedDom();
+assert.strictEqual(chatChromeAutoHide.getState().lastReason, "hover-top");
 
 console.log("CTL_REDUCED_MOTION_OK");
 '''
@@ -1150,7 +1198,7 @@ assert.strictEqual(chatChromeAutoHide.getState().lastReason, "hover-top");
 assert.strictEqual(E.threadScroll.scrollTop, 185); // no offset change: top stays 120
 
 advance(450); // t=1050 -> past the 400ms cooldown from the reveal
-E.threadScroll.scrollTop = 300; fireScroll(); // +115 in one delta >= 85 (gap 450 <= 600)
+E.threadScroll.scrollTop = 300; fireScroll(); // +115 in one delta >= 20 (gap 450 <= 600)
 assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"), "a 115px scroll hides again");
 assert.strictEqual(E.threadScroll.scrollTop, 300 - 72);
 
@@ -1296,7 +1344,7 @@ for (const c of guardCases) {
   chatChromeAutoHide.reset("prevent-" + c.name);
   c.revealNow();
   advance(450); // past the reset grace
-  E.threadScroll.scrollTop = 220; // +120 >= 85
+  E.threadScroll.scrollTop = 220; // +120 >= 20
   fireScroll();
   assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"),
     c.name + ": the guard must prevent the hide");
@@ -1435,9 +1483,9 @@ class TestChatChromeStaticInvariants(unittest.TestCase):
         css = self.css
         # The three chrome regions share one transition recipe.
         self.assertIn(".header,\n.thread-routing-banner,\n.composer-wrap {", css)
-        # 7 transition properties on the chrome regions + the hover strips +
-        # the pill + its buttons all use the same 260ms easing.
-        self.assertGreaterEqual(css.count("260ms cubic-bezier(0.22, 1, 0.36, 1)"), 10)
+        # 8 transition properties on the chrome regions + the hover strips +
+        # the pill + its buttons all use the same 170ms easing (wp-06a.96).
+        self.assertGreaterEqual(css.count("170ms cubic-bezier(0.22, 1, 0.36, 1)"), 10)
         # Collapsed header + routing banner.
         self.assertIn(".main.chat-chrome-hidden .header,\n.main.chat-chrome-hidden .thread-routing-banner {", css)
         for frag in (
@@ -1708,7 +1756,7 @@ class TestChatChromeStateMachineNodeExecution(unittest.TestCase):
         self._run_js_block(_JS_SM_OVERFLOW_GATE, "SM_OVERFLOW_GATE_OK",
                            "run_wp_obl_sm_overflow.js")
 
-    def test_hide_threshold_85px(self):
+    def test_hide_threshold_20px(self):
         self._run_js_block(_JS_SM_HIDE_THRESHOLD, "SM_HIDE_THRESHOLD_OK",
                            "run_wp_obl_sm_threshold.js")
 
@@ -1724,9 +1772,9 @@ class TestChatChromeStateMachineNodeExecution(unittest.TestCase):
         self._run_js_block(_JS_SM_SYNC_SCROLL, "SM_SYNC_SCROLL_OK",
                            "run_wp_obl_sm_sync.js")
 
-    def test_reveal_asymmetry_38px(self):
-        self._run_js_block(_JS_SM_REVEAL_ASYMMETRY, "SM_REVEAL_ASYMMETRY_OK",
-                           "run_wp_obl_sm_asymmetry.js")
+    def test_bidirectional_hide_and_idle_restore(self):
+        self._run_js_block(_JS_SM_HIDE_SYMMETRY, "SM_HIDE_SYMMETRY_OK",
+                           "run_wp_obl_sm_symmetry.js")
 
     def test_top_and_bottom_edges(self):
         self._run_js_block(_JS_SM_EDGES, "SM_EDGES_OK",

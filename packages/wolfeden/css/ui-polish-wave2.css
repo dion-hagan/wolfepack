@@ -58,11 +58,12 @@ body.light {
 }
 
 /* Retired Team Den controls kept mounted for zero-DOM-loss compatibility (wp-06a.92).
-   #tdFiltersCollapsible intentionally remains visible because it wraps Classic sidebar filters. */
+   #tdFiltersCollapsible intentionally remains visible because it wraps Classic sidebar filters.
+   .td-hdr-health-pill is NOT retired: wp-06a.96 unifies Pack Health + Zero-Drop
+   Recovery inside #tdHeaderHealthPill in the main thread header. */
 .td-filters-toggle-row,
 .td-hub-shortcuts,
 .td-pane-back-bar,
-.td-hdr-health-pill,
 .td-hdr-roster-btn,
 .td-density-toggle-btn,
 .td-typing-presence,
@@ -685,4 +686,149 @@ html[data-ui-mode="power"] #mobileUiModeToggle {
   .wp-w2-changes-spinner {
     animation: none;
   }
+}
+
+/* --------------------------------------------------------------------------
+   6. Chat Chrome Health Consolidation (wp-06a.96)
+   --------------------------------------------------------------------------
+   - The always-on ghost strip is gone: #cockpitHealthStrip is display:none
+     unless the unified header pill opens it as a tray (.is-health-expanded,
+     toggled by #tdHeaderHealthPill click / Escape / chat-chrome hide).
+   - .main.chat-chrome-hidden collapses ALL FOUR chrome targets (thread
+     header, routing banner, health tray, composer) to zero with the same
+     170ms crisp fade the inline wp-obl recipe defines; ID selectors beat the
+     inline class rules, !important beats the inline is-collapsed rules, and
+     the tray rule precedes the collapse rule so hiding wins by order.
+   -------------------------------------------------------------------------- */
+#cockpitHealthStrip:not(.is-health-expanded) {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+}
+
+#cockpitHealthStrip.is-health-expanded {
+  display: flex !important;
+  height: auto !important;
+  min-height: 36px;
+  max-height: none;
+  padding: 4px 12px;
+  margin: 0;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+  background: var(--w2-plane);
+  border-bottom: 1px solid var(--w2-rule);
+  box-shadow: none;
+  position: relative;
+  z-index: 30;
+  overflow: visible; /* the Pulse popover must escape the tray */
+}
+
+/* The collapsed strip hides these pills inline (equal specificity, later
+   sheet); the expanded tray must show them again, hence !important. */
+#cockpitHealthStrip.is-health-expanded #cockpitPrCiPill,
+#cockpitHealthStrip.is-health-expanded #cockpitGuardPill,
+#cockpitHealthStrip.is-health-expanded #cockpitOpenBeadsBtn,
+#cockpitHealthStrip.is-health-expanded #cockpitZeroDropPill {
+  display: inline-flex !important;
+}
+
+/* Full collapse of every chrome target while the chat chrome is hidden.
+   Declared after the tray rule: equal importance, later wins the tray. */
+.main.chat-chrome-hidden #threadHeader,
+.main.chat-chrome-hidden #threadRoutingBanner,
+.main.chat-chrome-hidden #cockpitHealthStrip,
+.main.chat-chrome-hidden #composerWrap {
+  max-height: 0 !important;
+  min-height: 0 !important;
+  height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-top-width: 0 !important;
+  border-bottom-width: 0 !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+}
+
+/* Unified health pill in the main thread header (replaces the ghost strip). */
+#tdHeaderHealthPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--w2-rule-strong);
+  background: var(--w2-elev);
+  color: var(--w2-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 320px;
+  flex-shrink: 1;
+  transition: background 170ms ease, border-color 170ms ease;
+}
+#tdHeaderHealthPill:hover { background: var(--w2-hover); }
+#tdHeaderHealthPill:focus-visible {
+  outline: 2px solid var(--w2-ember);
+  outline-offset: 2px;
+}
+#tdHeaderHealthPill .td-health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--w2-sage);
+}
+#tdHeaderHealthPill[data-tone="warn"] .td-health-dot { background: var(--w2-warn); }
+#tdHeaderHealthPill[data-tone="danger"] .td-health-dot { background: var(--w2-danger); }
+#tdHeaderHealthPill[data-tone="warn"] { border-color: rgba(232, 184, 92, 0.45); }
+#tdHeaderHealthPill[data-tone="danger"] { border-color: rgba(228, 116, 112, 0.5); }
+#tdHeaderHealthPill .td-health-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+:root[data-theme="light"] #tdHeaderHealthPill,
+body.theme-light #tdHeaderHealthPill,
+body.light #tdHeaderHealthPill {
+  background: #fffdf9;
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #1e293b;
+}
+:root[data-theme="light"] #tdHeaderHealthPill[data-tone="warn"],
+body.theme-light #tdHeaderHealthPill[data-tone="warn"],
+body.light #tdHeaderHealthPill[data-tone="warn"] {
+  border-color: rgba(154, 100, 0, 0.4);
+}
+:root[data-theme="light"] #tdHeaderHealthPill[data-tone="danger"],
+body.theme-light #tdHeaderHealthPill[data-tone="danger"],
+body.light #tdHeaderHealthPill[data-tone="danger"] {
+  border-color: rgba(173, 45, 40, 0.4);
+}
+
+@media (max-width: 1024px) {
+  #tdHeaderHealthPill { max-width: 220px; }
+  #cockpitHealthStrip.is-health-expanded { padding: 4px 8px; gap: 5px; }
+}
+@media (max-width: 768px) {
+  #tdHeaderHealthPill { max-width: 150px; font-size: 11px; padding: 0 8px; height: 26px; }
+  #tdHeaderHealthPill .td-health-dot { width: 7px; height: 7px; }
+  #cockpitHealthStrip.is-health-expanded { min-height: 34px; padding: 4px 6px; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tdHeaderHealthPill { transition: none; }
 }
