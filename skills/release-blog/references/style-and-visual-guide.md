@@ -127,9 +127,10 @@ Open every generated image via `read_file` and verify:
 
 ## 3. Dark-Mode-Safe Bespoke SVG Diagrams
 
-GitHub Wiki renders Markdown in both Light and Dark themes. Never use transparent SVG
-backgrounds or thin black lines that vanish in dark mode — always build every diagram on a
-self-contained rounded dark editorial card.
+`wolfepack.dev` (compiled from `docs/wiki/` via `site/build.py`) renders posts in both
+Light and Dark themes. Never use transparent SVG backgrounds or thin black lines that
+vanish in dark mode — always build every diagram on a self-contained rounded dark
+editorial card (`#181512`).
 
 ### SVG Design Tokens
 
@@ -152,7 +153,7 @@ self-contained rounded dark editorial card.
 - **Fonts:** Use system-safe stacks only (`system-ui, -apple-system, sans-serif` for prose;
   `ui-monospace, monospace` for numbers, badges, and command names).
 - **XML Safety:** Escape `&` as `&amp;` and `->` as `-&gt;` so `xml.etree.ElementTree`
-  (run by `scripts/publish-wiki.py`) parses with zero errors.
+  parses every SVG with zero errors before building `site/build.py` for `wolfepack.dev`.
 - **Anti-Overlap Layout Discipline:**
   - Leave >= 16 px horizontal padding inside boxes and >= 12 px vertical gap between rows.
   - Keep titles `font-size="18"`, subtitles `12`, card titles `12`, body lines `10.5–11`
@@ -187,6 +188,7 @@ Hard rules:
 - Zero private `_underscore` symbols, raw line numbers, commit SHAs, or unverified metrics.
 - Every SVG must use the #181512 dark card canvas, pass `xml.etree.ElementTree.parse`, and
   have zero clipped or overlapping labels.
-- Do not run `publish-wiki.py --push`; Editor-in-Chief handles final QC, index updates, and
-  publishing.
+- Do not commit, merge, or deploy to `https://wolfepack.dev` (and do not run retired
+  `publish-wiki.py --push`); Editor-in-Chief handles final QC, index/`_STORY_PUBLISH_DATES`
+  updates, PR merge, and live DigitalOcean App Platform deployment.
 ```

@@ -3,19 +3,23 @@ name: release-blog
 description: >-
   Turn a shipped release's engineering milestones, retros, and benchmarks into
   story-first Engineering Blog posts with bespoke 16:9 mid-century editorial hero
-  illustrations and dark-mode-safe SVG diagrams, then validate and publish them
-  to the GitHub Wiki. Use at the end of each major release (e.g., v1.3.0,
-  v2.0.0) or whenever the human owner asks to write, refresh, or publish
-  release engineering blog stories.
+  illustrations and dark-mode-safe SVG diagrams, build and test the wolfepack.dev
+  site, and deploy live to https://wolfepack.dev.
 roles: [den_lead, alpha]
 ---
 
 # /release-blog — Post-Release Engineering Blog Pipeline
 
 Turn a completed release into a flagship collection of narrative engineering blog posts
-published to `docs/wiki/` and the live GitHub Wiki — calibrated to the storytelling depth
+published live to **`https://wolfepack.dev`** — calibrated to the storytelling depth
 and craft of **Airbnb Tech** (*"Beyond the MLP"*), **Stripe Press**, and **The New Yorker**
 tech essays.
+
+> **Source vs. live destination:** **`https://wolfepack.dev`** is the primary release
+> destination. `docs/wiki/` remains the **canonical Markdown + assets source directory**
+> compiled by `site/build.py` into `/blog/<slug>`, `/docs/<slug>`, and `/assets/*`.
+> GitHub Wiki publishing (`publish-wiki.py --push`) is **retired for now** in favor of
+> `wolfepack.dev`.
 
 Read [`references/style-and-visual-guide.md`](references/style-and-visual-guide.md) before
 briefing writers or illustrators; it holds the full prose rubric, hero illustration prompt
@@ -42,7 +46,7 @@ template, dark-canvas SVG design tokens, and parallel delegation briefs.
 - Immediately after tagging a major or minor release (e.g., `v1.3.0`, `v2.0.0`) once the
   release `/retro` and pre-release benchmark scorecard have landed.
 - Whenever the human owner asks to write a release blog series or refresh existing
-  engineering blog posts in `docs/wiki/`.
+  engineering blog posts in `docs/wiki/` for `https://wolfepack.dev`.
 
 ## Role Split (Editor-in-Chief Pattern)
 
@@ -50,8 +54,9 @@ Follow Standing Rules #1 and #5:
 
 - **Alpha / Den Lead (Editor-in-Chief):** Mines verified facts, curates the story slate,
   dispatches parallel writers and illustrators within pack concurrency limits, performs
-  the final editorial + visual QC pass, updates the Blog Index and Sidebar, commits, and
-  publishes to GitHub Wiki.
+  the final editorial + visual QC pass, updates the Blog Index, Sidebar, `_STORY_PUBLISH_DATES`,
+  and site tests, merges the PR to `main`, deploys live to **`https://wolfepack.dev`**
+  (DigitalOcean App Platform), and verifies live `HTTP 200` URLs.
 - **Writer Workers (2–3 parallel Betas or Pups):** Draft 2–3 posts each plus their paired
   bespoke SVG diagrams from an evidence-backed brief.
 - **Illustrator Subagents (parallel `image-generator`):** Generate 16:9 editorial hero
@@ -134,8 +139,8 @@ Do **not** skip inspection before committing. As Editor-in-Chief, check every de
 2. **Audit every SVG diagram**:
    - Valid XML (properly escaped `&amp;`, `&lt;`, `&gt;`), clean `viewBox="0 0 900 H"`,
      `role="img"`, and descriptive `aria-label`.
-   - Solid dark rounded card background (`#181512`) so it looks intentional on both GitHub
-     Light and Dark mode.
+   - Solid dark rounded card background (`#181512`) so it looks intentional on both Light
+     and Dark mode on `wolfepack.dev`.
    - No colliding labels, clipped text, or numbers contradicting the prose.
 3. **Editorial pass on every Markdown post**:
    - Strong opening hook, organic section headings (no boilerplate templates or
@@ -145,7 +150,7 @@ Do **not** skip inspection before committing. As Editor-in-Chief, check every de
    - UTF-8 without BOM and LF line endings everywhere.
    - Zero secrets, API keys, live ngrok URLs, personal emails, or private paths.
 
-## Step 5 — Update Blog Index, Sidebar & Continuity Links
+## Step 5 — Update Blog Index, Sidebar, Site Publish Date & Continuity Links
 
 1. Add a new release section at the **top** of `docs/wiki/Blog.md` (above prior release
    sections so readers see the newest release first, or chronologically if the index is
@@ -156,35 +161,61 @@ Do **not** skip inspection before committing. As Editor-in-Chief, check every de
 3. Stitch continuity links: update the **last post of the previous release** so its bottom
    `[Next: ... →]` link points cleanly to the first post of the new release, and verify
    every new post's `[← Previous]` · `[Engineering Blog Index](Blog)` · `[Next →]` footer.
+4. **Register deterministic publish dates (mandatory):** Add each new post's ISO date
+   entry (`"NN": "YYYY-MM-DD"`) to `_STORY_PUBLISH_DATES` in `site/build.py` so `/blog/`,
+   sitemap `<lastmod>`, and `/blog/feed.xml` RSS order the new story first cleanly inside
+   Docker builds without `.git`.
+5. **Update newest-first site test assertions:** Update `tests/test_website_core.py`
+   (`first_card_seen`, `feed_order`, `wiki_sections`, and `sidebar_nums`) so CI stays
+   green.
 
-## Step 6 — Validate, Commit & Publish Live
+## Step 6 — Build, Validate, Merge & Deploy Live to `https://wolfepack.dev`
 
-1. **Run the wiki validator and dry-run diff** (checks broken wiki/image links, SVG XML
-   parsing, LF line endings, and public-repo secret/PII patterns):
+GitHub Wiki publishing (`publish-wiki.py --push`) is **retired for now** — do **not**
+push to GitHub Wiki. Ship every release blog series through `wolfepack.dev`:
+
+1. **Build & verify `wolfepack.dev` locally:**
 
 ```bash
-python <wolfepack-path>/scripts/publish-wiki.py
+python <wolfepack-path>/site/build.py
+pytest <wolfepack-path>/tests/test_website_core.py -q
+python <wolfepack-path>/scripts/check-generic-copy.py --strict
 ```
 
-Fix every reported error before proceeding.
+   - Confirm the build reports the expected post count, zero missing assets/links, and the
+     new post(s) present in `site/dist/manifest.json`.
+   - Verify every new SVG passes `xml.etree.ElementTree.parse`, and every modified file
+     uses UTF-8 (no BOM) and LF line endings.
+   - Fix every reported error before proceeding.
 
-2. **Commit & push canonical sources to the repo** (`docs/wiki/` Markdown + `assets/`):
-   - Stage only the blog files and assets (never sweep unrelated untracked specs or local
+2. **Commit, open PR, pass CI, and merge to `main`:**
+   - Stage only the blog Markdown files, assets, `site/build.py` publish-date entries, and
+     `tests/test_website_core.py` updates (never sweep unrelated untracked specs or local
      scratch files).
-   - Commit with a clear summary (e.g., `Add v1.3.0 Engineering Blog stories, hero illustrations, and SVG diagrams`)
-     and push to `main` (or open a PR if working on a feature branch).
+   - Commit with a clear summary (e.g., `Add v1.3.0 Engineering Blog stories, hero illustrations, and SVG diagrams`),
+     open a PR, wait for CI to pass, and merge to `main`.
 
-3. **Publish live to GitHub Wiki** (`publish-wiki.py --push` automatically rewrites
-   relative `assets/...` paths to absolute `raw.githubusercontent.com/wiki/...` URLs so
-   images render cleanly on both `/wiki` and `/wiki/<Page>`):
+3. **Deploy live to `https://wolfepack.dev` on DigitalOcean App Platform (MANDATORY):**
+   `wolfepack-site` uses a `git:` source without `deploy_on_push`, so **merging to `main`
+   alone does NOT deploy!** Trigger or verify the App Platform deployment explicitly:
 
 ```bash
-python <wolfepack-path>/scripts/publish-wiki.py --push --message "Publish vX.Y.Z Engineering Blog stories"
+doctl apps create-deployment a859057f-49b7-481b-8821-5c6c251e8112 --wait
+# Or inspect an already-active deployment:
+doctl apps list-deployments a859057f-49b7-481b-8821-5c6c251e8112
 ```
 
-4. **Clean up & report to the human owner**:
+4. **Verify live HTTP 200 on `https://wolfepack.dev`:**
+   Confirm `HTTP 200` on every published route and asset:
+   - `https://wolfepack.dev/blog/`
+   - `https://wolfepack.dev/blog/<slug>`
+   - `https://wolfepack.dev/assets/blog-NN-hero.jpg`
+   - `https://wolfepack.dev/assets/blog-NN-diagram.svg`
+
+5. **Clean up & report to the human owner:**
    - Remove any temporary blog worktree (`git worktree remove ...`).
    - Update your WolfeDen sidebar preview (`--kind done`).
-   - Share the live **Blog Index URL**, 2–3 suggested "first reads" to test the vibe, the
-     commit SHAs (repo + wiki), and a brief reminder to glance at light/dark rendering if
-     desired.
+   - Share the live **`https://wolfepack.dev/blog/...`** URLs (NOT GitHub Wiki URLs),
+     2–3 suggested "first reads" to test the vibe, the merged commit SHA, and the
+     DigitalOcean deployment confirmation (plus a brief reminder to glance at light/dark
+     rendering if desired).
