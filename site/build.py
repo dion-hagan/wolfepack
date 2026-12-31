@@ -3117,6 +3117,299 @@ def _render_founder_page(
     )
 
 
+def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
+    """Render the unlisted `/charter` WIP Cooperative Charter page (noindex, unlinked)."""
+    body = """
+    <section class="founder-hero charter-hero">
+      <div class="container">
+        <div class="charter-wip-banner" role="note" aria-label="Working draft notice">
+          <span class="charter-wip-tag">WORKING DRAFT &middot; v0.1 &middot; UNLISTED PREVIEW</span>
+          <p>
+            This is a <strong>work-in-progress Cooperative Charter</strong> outlining how we intend
+            to structure, govern, and share surplus at WolfePack. It is a living constitutional
+            draft &mdash; not yet ratified legal bylaws &mdash; shared early so future members can
+            inspect and sharpen the principles before our Founding Pack convenes.
+          </p>
+        </div>
+
+        <div class="charter-hero-copy measure">
+          <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Draft Charter &middot; Worker- &amp; Member-Owned AI Compute</span>
+          <h1>The WolfePack Cooperative Charter &mdash; <em>Seize the Means of Inference</em></h1>
+          <p class="founder-lead">
+            For thirty years, developers built the modern world in the open &mdash; only to have
+            a handful of cloud landlords lock that collective craft behind metered APIs forever.
+            WolfePack is being built as a <strong>worker- and member-owned AI engineering and
+            compute cooperative</strong>: funded by member dues and real software outcomes,
+            protected by a permanent asset lock, and engineered so the Pack owns its own engine.
+          </p>
+        </div>
+
+        <div class="founder-stats" aria-label="Cooperative charter principles at a glance">
+          <article class="founder-stat">
+            <span class="founder-stat-value">1 Member = 1 Vote</span>
+            <span class="founder-stat-label">Democratic governance that cannot be bought by outside capital</span>
+          </article>
+          <article class="founder-stat">
+            <span class="founder-stat-value">$0 VC &middot; $0 Crypto</span>
+            <span class="founder-stat-label">Funded by member dues, surplus, and real engineering &mdash; never tokens</span>
+          </article>
+          <article class="founder-stat">
+            <span class="founder-stat-value">Local-First</span>
+            <span class="founder-stat-label">Core harness stays free and unthrottled on your own silicon forever</span>
+          </article>
+          <article class="founder-stat">
+            <span class="founder-stat-value">Asset-Locked</span>
+            <span class="founder-stat-label">Bylaws permanently bar hostile buyouts and enshittification</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section founder-inflection-section" aria-labelledby="charter-preamble-heading">
+      <div class="container">
+        <div class="founder-inflection measure">
+          <p class="section-kicker">Preamble</p>
+          <h2 id="charter-preamble-heading" class="section-title">Why a Cooperative Instead of Another Cloud Landlord</h2>
+          <p>
+            Open-weights models have crossed the threshold. A workstation GPU sitting on your desk
+            &mdash; or a handful of teammates pooling idle silicon over an encrypted wire &mdash;
+            can already execute the vast majority of bounded coding, testing, and code review at
+            <strong>$0 marginal token cost</strong>, reserving frontier cloud models strictly for
+            the hard architectural calls where they earn their keep.
+          </p>
+          <p>
+            The bottleneck is no longer magic weights locked in a billionaire&rsquo;s data center.
+            It is <strong>orchestration, security, and solidarity</strong>: how builders coordinate
+            fleets of agents without thrashing their repos, pool idle silicon safely, and share
+            attested cloud compute for developers who do not own a GPU &mdash; without turning into
+            the next VC-backed landlord waiting to hike prices the second you are hooked.
+          </p>
+          <blockquote class="charter-quote">
+            &ldquo;The lone wolf gets billed by the token. The Pack owns the mountain.&rdquo;
+          </blockquote>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="charter-membership-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Membership &amp; Governance</p>
+            <h2 id="charter-membership-heading" class="section-title">Two Member Classes, One Shared Utility</h2>
+            <p class="section-lead">
+              High-performing cooperatives separate <strong>democratic strategic governance</strong>
+              (board elections, constitutional red lines, annual surplus allocation) from
+              <strong>delegated operational execution</strong> (empowered engineering leadership
+              free to ship daily without committee gridlock).
+            </p>
+          </div>
+        </div>
+        <div class="table-wrap founder-table-wrap">
+          <table class="founder-comparison-table">
+            <thead>
+              <tr>
+                <th scope="col">Member Class</th>
+                <th scope="col">Who Joins</th>
+                <th scope="col">Governance &amp; Voting</th>
+                <th scope="col">Economic Share &amp; Patronage</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Class A &middot; Worker-Owners</th>
+                <td data-label="Who Joins">Core engineers, security stewards, and operators building WolfePack (after a 6&ndash;12 month candidacy)</td>
+                <td data-label="Governance &amp; Voting"><strong>1 worker = 1 vote</strong>; holds majority board stewardship (target 65&ndash;75%) to safeguard technical craft and mission</td>
+                <td data-label="Economic Share &amp; Patronage">Transparent base pay bounded by a public pay-ratio cap (target &le;2:1) + equal patronage share per full-time hour worked</td>
+              </tr>
+              <tr>
+                <th scope="row">Class B &middot; Builder &amp; Compute Members</th>
+                <td data-label="Who Joins">Developers paying Cloud Pup membership dues and/or contributing overnight Mode-1 GPU inference to opt-in OSS</td>
+                <td data-label="Governance &amp; Voting"><strong>1 member = 1 vote</strong> in Class B assembly; elects minority board seats (target 25&ndash;35%) and votes on constitutional red lines</td>
+                <td data-label="Economic Share &amp; Patronage">Annual Subchapter T patronage rebates proportional to dues paid and verified Night-Shift GPU hours donated (cash credit or burst bonus)</td>
+              </tr>
+              <tr>
+                <th scope="row">Enterprise Sovereign Orgs</th>
+                <td data-label="Who Joins">Companies licensing zero-egress internal workstation &amp; GPU pooling under standard B2B contracts</td>
+                <td data-label="Governance &amp; Voting">Non-voting commercial counterparties (clean SOC2, SLA, and procurement boundary)</td>
+                <td data-label="Economic Share &amp; Patronage">Standard annual licensing; surplus generated flows back into the co-op reserve, worker pool, and developer member rebates</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="charter-articles-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Constitutional Red Lines</p>
+            <h2 id="charter-articles-heading" class="section-title">Five Draft Articles That Cannot Be Sold Out</h2>
+          </div>
+        </div>
+        <div class="creed-grid charter-articles-grid">
+          <article class="creed-card">
+            <span class="creed-num">Article I &middot; Sovereignty</span>
+            <h3>Local-First Forever</h3>
+            <p>
+              Core local orchestration (<code>howl</code>, WolfeDen, Basalt/vLLM routing, and
+              Gate 0 guardrails) remains open and <strong>$0 on your own silicon</strong>. The
+              co-op will never kneecap local mode to push members onto paid cloud slots.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">Article II &middot; Zero-Trust Compute</span>
+            <h3>Hard Private-IP Wall</h3>
+            <p>
+              Untrusted peer GPUs execute <strong>Mode-1 Pure Inference Relay</strong> (stateless
+              tensor math, zero remote code execution) on <strong>opt-in public OSS repos
+              only</strong>. Private code stays local, inside trusted Guilds, or inside
+              hardware-attested TEEs.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">Article III &middot; Integrity</span>
+            <h3>No Crypto Tokens, Ever</h3>
+            <p>
+              We reject speculative coins, tokenomics, and Sybil farming. Compute incentives run
+              strictly on closed-loop, non-transferable burst credits and legal cooperative
+              patronage dividends.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">Article IV &middot; Open Books</span>
+            <h3>Radical Public Ledger</h3>
+            <p>
+              Members receive transparent open-book accounting: exact GPU cluster lease costs,
+              member dues collected, worker pay bands and pay ratio, reserve balance, and the
+              annual patronage rebate pool.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">Article V &middot; Permanence</span>
+            <h3>Anti-Capture Asset Lock</h3>
+            <p>
+              Our bylaws permanently prohibit conversion into a private VC-controlled corporation
+              or private windfall liquidation. Any dissolution surplus transfers exclusively to
+              another cooperative or open-source foundation.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">Article VI &middot; Solidarity</span>
+            <h3>Accessible Dues &amp; OSS Grants</h3>
+            <p>
+              Entry memberships stay accessible, paired with <strong>$0 Solidarity Grants</strong>
+              for vetted open-source maintainers, students, and lower-income builders funded
+              transparently by Night-Shift capacity and organizational tiers.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section founder-inflection-section" aria-labelledby="charter-surplus-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Surplus &amp; Patronage</p>
+            <h2 id="charter-surplus-heading" class="section-title">Where Surplus Goes When the Fleet Profits</h2>
+            <p class="section-lead">
+              After paying fair worker-owner salaries, H200 leases, security audits, and operating
+              costs, net annual surplus follows a transparent cooperative waterfall &mdash; never
+              siphoned to outside shareholders.
+            </p>
+          </div>
+        </div>
+        <div class="creed-grid">
+          <article class="creed-card">
+            <span class="creed-num">30% &middot; Collective Reserve</span>
+            <h3>Permanent Co-op Treasury</h3>
+            <p>
+              Retained permanently inside the asset-locked cooperative to weather downturns,
+              fund independent security audits, and keep infrastructure debt-light.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">70% &middot; Patronage Pool</span>
+            <h3>Shared by Contribution</h3>
+            <p>
+              Distributed under cooperative tax principles (Subchapter T) between
+              <strong>Class A Worker-Owners</strong> (by hours worked) and
+              <strong>Class B Members</strong> (by dues paid and verified Night-Shift GPU hours).
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">ICAs &middot; Self-Funding Growth</span>
+            <h3>Cash + Revolving Capital</h3>
+            <p>
+              Each annual patronage allocation pays a direct cash share alongside credits to
+              members&rsquo; Internal Capital Accounts &mdash; funding next year&rsquo;s GPUs
+              without VC and revolving back to members in cash over 3&ndash;5 years.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="charter-wip-status-heading">
+      <div class="container">
+        <div class="founder-inflection measure">
+          <p class="section-kicker">Draft Status</p>
+          <h2 id="charter-wip-status-heading" class="section-title">What Is Still Being Finalized Before Ratification</h2>
+          <p>
+            Because this charter is a <strong>living work in progress (v0.1)</strong>, several
+            formal legal details are actively being reviewed with cooperative counsel before our
+            Founding Pack ratifies v1.0:
+          </p>
+          <ul class="charter-open-list">
+            <li><strong>Legal wrapper:</strong> Multi-Stakeholder Limited Cooperative Association (LCA) vs. Delaware corporation operating on a cooperative basis under IRC Subchapter T.</li>
+            <li><strong>Exact governance ratios:</strong> Final Class A / Class B board seat split, candidacy duration, and transparent worker pay-ratio cap.</li>
+            <li><strong>Founding Pack launch mechanics:</strong> Capped annual Founding Membership cohort terms, patronage formula weights for Night-Shift GPU donors, and open-book ledger cadence.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="charter-next-heading">
+      <div class="container">
+        <div class="further-reading-card">
+          <h2 id="charter-next-heading" class="section-title">Explore WolfePack</h2>
+          <div class="further-reading-links">
+            <a class="reading-link-card" href="/">
+              <strong>WolfePack Home</strong>
+              <span class="reading-link-note">Sovereign Agent OS, benchmarks &amp; architecture</span>
+            </a>
+            <a class="reading-link-card" href="/founder">
+              <strong>Founder Story</strong>
+              <span class="reading-link-note">From Airbnb CI/CD &amp; Spinnaker to ADLC &amp; WolfeDen</span>
+            </a>
+            <a class="reading-link-card is-cta" href="/#early-access">
+              <strong>Join Early Access</strong>
+              <span class="reading-link-note">Follow the build and Founding Pack announcements</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+
+    return _render_shell(
+        title="Cooperative Charter (Working Draft v0.1) · WolfePack",
+        description=(
+            "Working draft of the WolfePack Cooperative Charter: a worker- and member-owned "
+            "AI compute and engineering cooperative built with local-first software, open books, "
+            "and a permanent asset lock."
+        ),
+        body_html=body,
+        active_nav="",
+        og_image="/assets/blog-13-hero.jpg",
+        canonical_path="/charter",
+        base_url=base_url,
+        robots_meta="noindex, nofollow",
+    )
+
+
 def _blog_post_newest_first_key(post: BlogPost) -> tuple[str, int, str]:
     num_str = str(post.number or "").strip()
     num_val = int(num_str) if num_str.isdigit() else -1
@@ -4356,6 +4649,7 @@ def build_site(
         "/docs",
         "/docs/concepts",
         "/founder",
+        "/charter",
         "/404",
         "/favicon.svg",
         "/favicon.ico",
@@ -4447,6 +4741,13 @@ def build_site(
 
     # 404 page
     _write_text(out_dir / "404.html", _render_404_page(base_url=resolved_base_url))
+    pages_written += 1
+
+    # Unlisted WIP Cooperative Charter page (intentionally omitted from nav, sitemap & search)
+    _write_text(
+        out_dir / "charter" / "index.html",
+        _render_charter_page(base_url=resolved_base_url),
+    )
     pages_written += 1
 
     # Blog index + individual blog posts
