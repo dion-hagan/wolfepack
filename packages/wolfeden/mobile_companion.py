@@ -376,6 +376,39 @@ class NotificationPrefsStore:
             _atomic_write_json(self.prefs_path, state)
             return True, {"ok": True, "device_id": dev, "prefs": dict(current)}, 200
 
+    def clear(self, device_id: str) -> bool:
+        """Delete stored notification preferences for a single revoked device."""
+        dev = str(device_id or "").strip()
+        if not dev:
+            return False
+        with self._lock:
+            state = self._load_unlocked()
+            devices = state.get("devices")
+            if not isinstance(devices, dict) or dev not in devices:
+                return False
+            del devices[dev]
+            _atomic_write_json(self.prefs_path, state)
+            return True
+
+    def clear_devices(self, device_ids: list[str] | tuple[str, ...]) -> int:
+        """Delete stored notification preferences for the given device IDs."""
+        targets = {str(did or "").strip() for did in (device_ids or ()) if str(did or "").strip()}
+        if not targets:
+            return 0
+        with self._lock:
+            state = self._load_unlocked()
+            devices = state.get("devices")
+            if not isinstance(devices, dict):
+                return 0
+            removed = 0
+            for dev in targets:
+                if dev in devices:
+                    del devices[dev]
+                    removed += 1
+            if removed:
+                _atomic_write_json(self.prefs_path, state)
+            return removed
+
 
 # ---------------------------------------------------------------------------
 # Module singletons

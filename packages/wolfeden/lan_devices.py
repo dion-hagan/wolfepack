@@ -457,12 +457,17 @@ class DevicePairingRegistry:
                     else {}
                 )
                 if key_b64:
-                    return {
+                    out: dict[str, Any] = {
                         "version": 1,
                         "signing_key_b64": key_b64,
                         "devices": devices,
                         "revoked_epochs": revoked,
                     }
+                    if isinstance(raw.get("revoked_at"), dict):
+                        out["revoked_at"] = raw["revoked_at"]
+                    if isinstance(raw.get("last_revoked_all_at"), str):
+                        out["last_revoked_all_at"] = raw["last_revoked_all_at"]
+                    return out
         state = {
             "version": 1,
             "signing_key_b64": _b64url_encode(secrets.token_bytes(32)),
@@ -1383,36 +1388,113 @@ class DevicePairingRegistry:
                 200,
             )
 
-    def revoke_all_devices(
+    def self_revoke_device(
         self,
+        device_id: str,
         *,
-        reason: str = "hub_token_rotated",
+        reason: str = "device_self_unlink",
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
+        did = str(device_id or "").strip()
+        reason_clean = str(reason or "device_self_unlink").strip()[:64] or "device_self_unlink"
+        if not did:
+            return {
+                "ok": False,
+                "revoked": False,
+                "already_revoked": False,
+                "error": "invalid_device_id",
+                "code": "invalid_device_id",
+            }
         with self._lock:
             state = self._load_state_unlocked()
-            count = len(state["devices"])
+            rec = state["devices"].get(did)
+            if not isinstance(rec, dict):
+                already = did in (state.get("revoked_epochs") or {})
+                return {
+                    "ok": already,
+                    "revoked": False,
+                    "already_revoked": already,
+                    "device_id": did,
+                    "revoked_by": "self",
+                    "error": None if already else "device_not_found",
+                    "code": "already_revoked" if already else "device_not_found",
+                }
+            label = str(rec.get("label") or "")
+            old_epoch = int(rec.get("epoch") or 1)
+            revoked_at = _iso_utc(ts)
+            del state["devices"][did]
+            state["revoked_epochs"][did] = max(
+                int(state["revoked_epochs"].get(did) or 0),
+                old_epoch + 1,
+            )
+            revoked_at_map = state.setdefault("revoked_at", {})
+            if isinstance(revoked_at_map, dict):
+                revoked_at_map[did] = revoked_at
+            self._save_state_unlocked(state)
+            self._audit(
+                "mobile_device_self_revoked",
+                now=ts,
+                device_id=did,
+                label=label,
+                revoked_by="self",
+                reason=reason_clean,
+            )
+            return {
+                "ok": True,
+                "revoked": True,
+                "already_revoked": False,
+                "device_id": did,
+                "label": label,
+                "revoked_by": "self",
+                "reason": reason_clean,
+                "revoked_at": revoked_at,
+            }
+
+    def revoke_all_devices(
+        self,
+        *,
+        actor: str = "human",
+        reason: str = "emergency_revoke_all",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else float(now)
+        actor_clean = str(actor or "human").strip()[:64] or "human"
+        reason_clean = str(reason or "emergency_revoke_all").strip()[:64] or "emergency_revoke_all"
+        with self._lock:
+            state = self._load_state_unlocked()
+            device_ids = sorted(str(did) for did in state["devices"].keys())
+            count = len(device_ids)
+            revoked_at = _iso_utc(ts)
+            revoked_at_map = state.setdefault("revoked_at", {})
             for did, rec in state["devices"].items():
                 old_epoch = int(rec.get("epoch") or 1) if isinstance(rec, dict) else 1
                 state["revoked_epochs"][did] = max(
                     int(state["revoked_epochs"].get(did) or 0),
                     old_epoch + 1,
                 )
+                if isinstance(revoked_at_map, dict):
+                    revoked_at_map[did] = revoked_at
+            state["last_revoked_all_at"] = revoked_at
             state["devices"] = {}
             state["signing_key_b64"] = _b64url_encode(secrets.token_bytes(32))
             self._pending.clear()
             self._save_state_unlocked(state)
             self._audit(
-                "all_devices_revoked",
+                "mobile_devices_revoked_all",
                 now=ts,
-                reason=str(reason or "hub_token_rotated")[:64],
-                count=count,
+                actor=actor_clean,
+                reason=reason_clean,
+                revoked_count=count,
+                device_ids=device_ids,
             )
             return {
                 "ok": True,
                 "revoked_count": count,
-                "reason": str(reason or "hub_token_rotated")[:64],
+                "revoked_device_ids": device_ids,
+                "actor": actor_clean,
+                "reason": reason_clean,
+                "revoked_at": revoked_at,
             }
 
     def list_audit_events(
