@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>About — Leading the Pack · WolfeDen</title>
 <meta name="description" content="Why multi-agent AI needs a command post, not another chat box — WolfeDen's vision, its tiered chain of command, and the animated assembly line that ships a Bead from idea to main.">
-<meta name="theme-color" content="#161311">
+<meta name="theme-color" content="#f8f5ef">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <link rel="stylesheet" href="/css/adlc-tree.css">
@@ -14,12 +14,12 @@
 (function () {
   try {
     var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
-    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    var theme = (stored === "light" || stored === "dark") ? stored : "light";
     document.documentElement.setAttribute("data-theme", theme);
     if (theme === "light") document.documentElement.classList.add("theme-light");
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
-  } catch (e) { /* private mode: stay dark */ }
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f8f5ef" : "#0b0a09");
+  } catch (e) { /* private mode: stay light */ }
 })();
 </script>
 <script>
@@ -91,50 +91,50 @@
 </script>
 <style>
 :root {
-  --bg: #161311;
-  --surface: #1f1b18;
-  --surface-2: #28221d;
-  --border: rgba(255, 224, 194, 0.10);
-  --border-strong: rgba(255, 224, 194, 0.22);
-  --text: #f3ece4;
-  --muted: #b5a99b;
-  --dim: #9e9386;
-  --amber: #e89c52;
-  --emerald: #6bc48c;
+  --bg: #0b0a09;
+  --surface: #191613;
+  --surface-2: #1c1814;
+  --border: rgba(245, 239, 230, 0.10);
+  --border-strong: rgba(245, 239, 230, 0.20);
+  --text: #f4eee5;
+  --muted: #8c8276;
+  --dim: #5e564d;
+  --amber: #e8863e;
+  --emerald: #58c285;
   --sky: #64bdd6;
   --violet: #b494ef;
-  --danger: #e47470;
-  --topbar-bg: rgba(22, 19, 17, 0.92);
-  --hero-frame: #100d0b;
-  --code-bg: #141110;
-  --diagram-frame-bg: #181512;
+  --danger: #eb7368;
+  --topbar-bg: rgba(11, 10, 9, 0.92);
+  --hero-frame: #100e0c;
+  --code-bg: #100e0c;
+  --diagram-frame-bg: #14110f;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --radius: 14px;
   --radius-sm: 9px;
 }
 
-/* Warm-parchment light theme. All three selectors are kept in parity with the
-   app shell (:root[data-theme], body.theme-light, body.light). */
+/* Warm Ivory & Ember light theme (Core fresh-user default). All three selectors
+   are kept in parity with the app shell (:root[data-theme], body.theme-light, body.light). */
 :root[data-theme="light"],
 body.theme-light,
 body.light {
-  --bg: #f4eee3;
-  --surface: #fdfaf3;
-  --surface-2: #efe6d6;
-  --border: rgba(96, 66, 34, 0.16);
-  --border-strong: rgba(96, 66, 34, 0.30);
-  --text: #2b2118;
-  --muted: #5f4f3d;
-  --dim: #665645;
-  --amber: #8f4c09;
-  --emerald: #1c6a40;
+  --bg: #f8f5ef;
+  --surface: #fdfbf7;
+  --surface-2: #f0ebe2;
+  --border: rgba(24, 20, 16, 0.11);
+  --border-strong: rgba(24, 20, 16, 0.24);
+  --text: #171310;
+  --muted: #675c51;
+  --dim: #988b7d;
+  --amber: #bf4f12;
+  --emerald: #177240;
   --sky: #14647a;
   --violet: #6242b3;
-  --danger: #a8332e;
-  --topbar-bg: rgba(247, 241, 230, 0.93);
-  --hero-frame: #e7dcc8;
-  --code-bg: #f6efe1;
+  --danger: #b42b23;
+  --topbar-bg: rgba(248, 245, 239, 0.93);
+  --hero-frame: #e8e1d4;
+  --code-bg: #f0ebe2;
 }
 
 * { box-sizing: border-box; }
@@ -1329,12 +1329,12 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
     try {
       var stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
       if (stored === "light" || stored === "dark") return stored;
-    } catch (e) { /* storage unavailable: default dark */ }
-    return "dark";
+    } catch (e) { /* storage unavailable: default light */ }
+    return "light";
   }
 
   function currentTheme() {
-    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
   }
 
   function applyTheme(theme) {
@@ -1353,7 +1353,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
       themeToggle.setAttribute("aria-pressed", isLight ? "true" : "false");
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+    if (meta) meta.setAttribute("content", isLight ? "#f8f5ef" : "#0b0a09");
   }
 
   function persistTheme(theme) {

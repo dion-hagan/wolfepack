@@ -22,18 +22,48 @@
   const COLOR_THEME_KEY = "wolfeden_color_theme";
   const BG_OPACITY_KEY = "wolfeden_theme_bg_opacity";
   const BASE_THEME_KEYS = ["wolfeden_theme", "wolfeden_about_theme"];
+  const DEFAULT_META_COLORS = { light: "#f8f5ef", dark: "#0b0a09" };
+  /* Gate 3 graduated plugin themes folded into Core "default" (wp-06a.101). */
+  const GRADUATED_THEME_SCHEMES = {
+    "wolfepack-dev": "dark",
+    "wolfepack-dev-light": "light",
+  };
 
-  /* Canonical theme registry — exact token values from the v1 spec table. */
+  /* Canonical theme registry — Warm Ivory & Ember / Obsidian & Ember Core default
+   * plus the 5 custom themes (6 backgrounds). */
   const THEMES = {
     "default": {
       id: "default",
       label: "Default",
-      blurb: "Classic Obsidian Dark & Warm Light",
+      blurb: "Warm Ivory & Ember (Light) / Obsidian & Ember (Dark)",
       scheme: null,
-      metaColor: null,
-      swatch: "linear-gradient(135deg, #231e1a 0%, #2c2520 55%, #e89c52 100%)",
+      metaColor: "#f8f5ef",
+      swatch: "linear-gradient(135deg, #f8f5ef 0%, #fdfbf7 52%, #bf4f12 100%)",
       bgAsset: null,
-      tokens: null,
+      tokens: {
+        light: {
+          bg: "#f8f5ef", sidebar: "#e8e1d4", surface: "#fdfbf7",
+          surface2: "#f0ebe2", elevated: "#fdfbf7", hover: "#e6dfd2",
+          border: "rgba(24, 20, 16, 0.11)", borderStrong: "rgba(24, 20, 16, 0.24)",
+          text: "#171310", muted: "#675c51", dim: "#988b7d",
+          accent: "#bf4f12", claude: "#bf4f12", accent2: "#b45309",
+          ok: "#177240", warn: "#b45309", danger: "#b42b23",
+          accentSoft: "rgba(191, 79, 18, 0.065)", accentLine: "rgba(191, 79, 18, 0.45)",
+          metaColor: "#f8f5ef",
+          swatch: "linear-gradient(135deg, #f8f5ef 0%, #fdfbf7 52%, #bf4f12 100%)",
+        },
+        dark: {
+          bg: "#0b0a09", sidebar: "#100e0c", surface: "#191613",
+          surface2: "#1c1814", elevated: "#1c1814", hover: "#241f1a",
+          border: "rgba(245, 239, 230, 0.10)", borderStrong: "rgba(245, 239, 230, 0.20)",
+          text: "#f4eee5", muted: "#8c8276", dim: "#5e564d",
+          accent: "#e8863e", claude: "#e8863e", accent2: "#f59e0b",
+          ok: "#58c285", warn: "#f59e0b", danger: "#eb7368",
+          accentSoft: "rgba(232, 134, 62, 0.08)", accentLine: "rgba(232, 134, 62, 0.48)",
+          metaColor: "#0b0a09",
+          swatch: "linear-gradient(135deg, #0b0a09 0%, #191613 52%, #e8863e 100%)",
+        },
+      },
     },
     "green-day": {
       id: "green-day",
@@ -265,17 +295,35 @@
     return normalizeBgOpacity(readStore(BG_OPACITY_KEY));
   }
 
-  /* The base scheme to restore when falling back to "default": the user's
-   * saved classic preference, else the currently applied data-theme. */
-  function readSavedBaseScheme() {
+  function readExplicitBaseScheme() {
     for (let i = 0; i < BASE_THEME_KEYS.length; i++) {
       const stored = readStore(BASE_THEME_KEYS[i]);
       if (stored === "light" || stored === "dark") return stored;
     }
+    return null;
+  }
+
+  /* The base scheme to restore when falling back to "default": the user's
+   * saved classic preference, else the currently applied data-theme, else
+   * "light" for fresh users (wp-06a.101). */
+  function readSavedBaseScheme() {
+    const stored = readExplicitBaseScheme();
+    if (stored) return stored;
     const rootEl = docRoot();
     const cur = rootEl && rootEl.getAttribute ? rootEl.getAttribute("data-theme") : null;
     if (cur === "light" || cur === "dark") return cur;
-    return "dark";
+    return "light";
+  }
+
+  function migrateGraduatedColorTheme(raw) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!Object.prototype.hasOwnProperty.call(GRADUATED_THEME_SCHEMES, id)) return null;
+    const fallbackScheme = GRADUATED_THEME_SCHEMES[id];
+    const explicitBase = readExplicitBaseScheme();
+    const targetScheme = explicitBase || fallbackScheme;
+    writeStore(COLOR_THEME_KEY, "default");
+    if (!explicitBase) writeStore(BASE_THEME_KEYS[0], fallbackScheme);
+    return { from: id, theme: "default", scheme: targetScheme, preservedExplicitBase: !!explicitBase };
   }
 
   function setMetaThemeColor(color) {
@@ -324,6 +372,7 @@
     }
 
     if (id !== "default" && def.metaColor) setMetaThemeColor(def.metaColor);
+    else if (id === "default") setMetaThemeColor(DEFAULT_META_COLORS[scheme] || DEFAULT_META_COLORS.light);
     if (opts.persist !== false) writeStore(COLOR_THEME_KEY, id);
 
     refreshPickerUI();
@@ -424,7 +473,10 @@
 
   function isValidPluginThemeId(id) {
     if (typeof id !== "string") return false;
-    return THEME_ID_RE.test(id) && !BUILTIN_IDS.has(id) && !RESERVED_THEME_IDS.has(id);
+    return THEME_ID_RE.test(id)
+      && !BUILTIN_IDS.has(id)
+      && !RESERVED_THEME_IDS.has(id)
+      && !Object.prototype.hasOwnProperty.call(GRADUATED_THEME_SCHEMES, id);
   }
 
   function sanitizePluginTheme(raw) {
@@ -820,9 +872,17 @@
    * so re-applying here restores the custom palette before first paint. */
   function boot() {
     const saved = readStore(COLOR_THEME_KEY);
+    const migrated = migrateGraduatedColorTheme(saved);
+    if (migrated) {
+      applyColorTheme("default", { scheme: migrated.scheme, persist: false });
+      refreshPickerUI();
+      return;
+    }
     const id = saved ? normalizeColorTheme(saved) : "default";
     if (id !== "default") {
       applyColorTheme(id, { persist: false });
+    } else if (!docRoot() || !docRoot().getAttribute || !docRoot().getAttribute("data-theme")) {
+      applyColorTheme("default", { scheme: readSavedBaseScheme(), persist: false });
     }
     refreshPickerUI();
   }
@@ -1288,10 +1348,14 @@
     BG_OPACITY_MODES: BG_OPACITY_MODES,
     COLOR_THEME_KEY: COLOR_THEME_KEY,
     BG_OPACITY_KEY: BG_OPACITY_KEY,
+    DEFAULT_META_COLORS: DEFAULT_META_COLORS,
+    GRADUATED_THEME_SCHEMES: GRADUATED_THEME_SCHEMES,
     PLUGIN_THEMES_ENDPOINT: PLUGIN_THEMES_ENDPOINT,
     PLUGIN_STYLE_ID: PLUGIN_STYLE_ID,
     normalizeColorTheme: normalizeColorTheme,
     normalizeBgOpacity: normalizeBgOpacity,
+    migrateGraduatedColorTheme: migrateGraduatedColorTheme,
+    readSavedBaseScheme: readSavedBaseScheme,
     getActiveColorTheme: getActiveColorTheme,
     getActiveBgOpacity: getActiveBgOpacity,
     applyColorTheme: applyColorTheme,

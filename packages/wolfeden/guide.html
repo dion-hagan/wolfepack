@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WolfeDen Guide — Living Product Manual, Glossary &amp; FAQ</title>
-<meta name="theme-color" content="#161311">
+<meta name="theme-color" content="#f8f5ef">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <link rel="stylesheet" href="/css/adlc-tree.css">
@@ -13,12 +13,12 @@
 (function () {
   try {
     var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
-    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    var theme = (stored === "light" || stored === "dark") ? stored : "light";
     document.documentElement.setAttribute("data-theme", theme);
     if (theme === "light") document.documentElement.classList.add("theme-light");
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
-  } catch (e) { /* private mode: stay dark */ }
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f8f5ef" : "#0b0a09");
+  } catch (e) { /* private mode: stay light */ }
 })();
 </script>
 <script>
@@ -91,42 +91,42 @@
 <style>
 :root {
   color-scheme: dark;
-  --bg: #161311;
-  --surface: #1f1b18;
-  --surface-2: #28221d;
-  --surface-3: #322a24;
-  --border: rgba(255, 224, 194, 0.11);
-  --border-strong: rgba(255, 224, 194, 0.24);
-  --text: #f3ece4;
-  --muted: #c2b6a8;
-  --dim: #aba092;
-  --amber: #efa45b;
-  --amber-soft: rgba(239, 164, 91, 0.14);
-  --amber-border: rgba(239, 164, 91, 0.36);
-  --emerald: #6ecc92;
-  --emerald-soft: rgba(110, 204, 146, 0.13);
-  --emerald-border: rgba(110, 204, 146, 0.34);
+  --bg: #0b0a09;
+  --surface: #191613;
+  --surface-2: #1c1814;
+  --surface-3: #241f1a;
+  --border: rgba(245, 239, 230, 0.10);
+  --border-strong: rgba(245, 239, 230, 0.20);
+  --text: #f4eee5;
+  --muted: #9e9386;
+  --dim: #7b7064;
+  --amber: #e8863e;
+  --amber-soft: rgba(232, 134, 62, 0.12);
+  --amber-border: rgba(232, 134, 62, 0.42);
+  --emerald: #58c285;
+  --emerald-soft: rgba(88, 194, 133, 0.13);
+  --emerald-border: rgba(88, 194, 133, 0.34);
   --sky: #6ec4dd;
   --sky-soft: rgba(110, 196, 221, 0.13);
   --sky-border: rgba(110, 196, 221, 0.32);
   --violet: #c0a3f5;
   --violet-soft: rgba(192, 163, 245, 0.13);
   --violet-border: rgba(192, 163, 245, 0.32);
-  --coral: #f0857e;
-  --coral-soft: rgba(240, 133, 126, 0.13);
-  --coral-border: rgba(240, 133, 126, 0.34);
-  --code-bg: #110e0c;
-  --code-head-bg: #26201b;
-  --code-text: #efe5d8;
-  --diagram-bg: #14110f;
-  --diagram-node: #28221d;
-  --diagram-node-alt: #1f1b18;
-  --diagram-text: #f3ece4;
-  --diagram-sub: #c2b6a8;
-  --diagram-stroke: rgba(255, 224, 194, 0.24);
-  --diagram-caption: #c4b8aa;
-  --popover-bg: #2b231d;
-  --mobile-bar-bg: rgba(22, 19, 17, 0.94);
+  --coral: #eb7368;
+  --coral-soft: rgba(235, 115, 104, 0.13);
+  --coral-border: rgba(235, 115, 104, 0.34);
+  --code-bg: #100e0c;
+  --code-head-bg: #1c1814;
+  --code-text: #f4eee5;
+  --diagram-bg: #100e0c;
+  --diagram-node: #1c1814;
+  --diagram-node-alt: #191613;
+  --diagram-text: #f4eee5;
+  --diagram-sub: #a89d90;
+  --diagram-stroke: rgba(245, 239, 230, 0.20);
+  --diagram-caption: #b0a497;
+  --popover-bg: #1c1814;
+  --mobile-bar-bg: rgba(11, 10, 9, 0.94);
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --radius: 14px;
@@ -138,43 +138,43 @@
 body.theme-light,
 body.light {
   color-scheme: light;
-  --bg: #f4eee3;
-  --surface: #fdfaf3;
-  --surface-2: #efe6d6;
-  --surface-3: #e5dac5;
-  --border: rgba(96, 66, 34, 0.17);
-  --border-strong: rgba(96, 66, 34, 0.32);
-  --text: #221913;
-  --muted: #4f4134;
-  --dim: #5e5041;
-  --amber: #8a4706;
-  --amber-soft: rgba(138, 71, 6, 0.11);
-  --amber-border: rgba(138, 71, 6, 0.36);
-  --emerald: #176238;
-  --emerald-soft: rgba(23, 98, 56, 0.10);
-  --emerald-border: rgba(23, 98, 56, 0.34);
+  --bg: #f8f5ef;
+  --surface: #fdfbf7;
+  --surface-2: #f0ebe2;
+  --surface-3: #e6dfd2;
+  --border: rgba(24, 20, 16, 0.11);
+  --border-strong: rgba(24, 20, 16, 0.24);
+  --text: #171310;
+  --muted: #5c5146;
+  --dim: #73675b;
+  --amber: #bf4f12;
+  --amber-soft: rgba(191, 79, 18, 0.08);
+  --amber-border: rgba(191, 79, 18, 0.42);
+  --emerald: #177240;
+  --emerald-soft: rgba(23, 114, 64, 0.10);
+  --emerald-border: rgba(23, 114, 64, 0.34);
   --sky: #115b70;
   --sky-soft: rgba(17, 91, 112, 0.10);
   --sky-border: rgba(17, 91, 112, 0.30);
   --violet: #5839a8;
   --violet-soft: rgba(88, 57, 168, 0.10);
   --violet-border: rgba(88, 57, 168, 0.30);
-  --coral: #a32e27;
-  --coral-soft: rgba(163, 46, 39, 0.10);
-  --coral-border: rgba(163, 46, 39, 0.32);
-  --code-bg: #f6efe1;
-  --code-head-bg: #ebe1d0;
-  --code-text: #221913;
-  --diagram-bg: #f6efe1;
-  --diagram-node: #fdfaf3;
-  --diagram-node-alt: #efe6d6;
-  --diagram-text: #221913;
-  --diagram-sub: #4f4134;
-  --diagram-stroke: rgba(96, 66, 34, 0.28);
-  --diagram-caption: #4f4134;
-  --popover-bg: #fdfaf3;
-  --mobile-bar-bg: rgba(247, 241, 230, 0.95);
-  --shadow-lg: 0 18px 44px rgba(42, 28, 16, 0.20);
+  --coral: #b42b23;
+  --coral-soft: rgba(180, 43, 35, 0.10);
+  --coral-border: rgba(180, 43, 35, 0.32);
+  --code-bg: #f0ebe2;
+  --code-head-bg: #e8e1d4;
+  --code-text: #171310;
+  --diagram-bg: #f0ebe2;
+  --diagram-node: #fdfbf7;
+  --diagram-node-alt: #e8e1d4;
+  --diagram-text: #171310;
+  --diagram-sub: #5c5146;
+  --diagram-stroke: rgba(24, 20, 16, 0.24);
+  --diagram-caption: #5c5146;
+  --popover-bg: #fdfbf7;
+  --mobile-bar-bg: rgba(248, 245, 239, 0.95);
+  --shadow-lg: 0 18px 44px rgba(24, 20, 16, 0.18);
 }
 
 * { box-sizing: border-box; }
@@ -2907,7 +2907,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <tbody>
               <tr><td><code>ui.slots</code></td><td>1.0.0</td><td>L2</td><td>The 14 named slots below (<code>js/plugin-slots.js</code>, shell modules)</td><td><code>local.hue-alerts</code> &mdash; <code>header.status</code> pill</td></tr>
               <tr><td><code>ui.bridge</code></td><td>1.0.0</td><td>L2</td><td>Origin-locked iframe &harr; shell channel</td><td><code>local.hue-alerts</code></td></tr>
-              <tr><td><code>ui.themes</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/themes</code></td><td><code>local.wolfepack-dev-theme</code> &mdash; dark + light pair</td></tr>
+              <tr><td><code>ui.themes</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/themes</code></td><td><code>local.wolfepack-dev-theme</code> &mdash; reference pair (graduated to Core default)</td></tr>
               <tr><td><code>http.plugin_router</code></td><td>1.0.0</td><td>L3</td><td><code>/api/plugins/&lt;id&gt;/*</code> fenced routes</td><td><code>local.hue-alerts</code> &mdash; <code>/status</code>, <code>/trigger</code></td></tr>
               <tr><td><code>events.schema</code></td><td>1.1.0</td><td>L3</td><td>Read-only typed bus: beads, projects, pulse, inbox, scheduler</td><td><code>plugin_router.py</code> + spec &sect;4</td></tr>
               <tr><td><code>skills.manifest</code></td><td>1.0.0</td><td>L1</td><td><code>&lt;plugin_id&gt;:&lt;name&gt;</code> skills via sync-skills registry</td><td><code>local.hue-alerts:set-lights</code></td></tr>
@@ -3004,7 +3004,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="callout start-rec">
         <span class="callout-title">7. Where to Start (Our Recommendation)</span>
-        <p>Start at <strong>L0</strong>: copy <code>plugins/local.wolfepack-dev-theme/</code> into <code>~/.wolfepack/plugins/</code>, tweak two color tokens, and restart&mdash;that is the whole loop. Verify with <code>--safe-mode</code> (bundled plugins only) that your pack never breaks a clean boot. When it is worth sharing, run the 3-Gate Export Scrubber (<code>python packages/wolfeden/plugin_export.py &lt;plugin-id&gt;</code>) and follow the public docs&rsquo; <strong>Building &amp; Upstreaming Plugins</strong> walkthrough on <a href="https://wolfepack.dev/docs/building-and-upstreaming-plugins" target="_blank" rel="noopener noreferrer">wolfepack.dev/docs</a> to turn it into a community PR with zero core diff.</p>
+        <p>Start at <strong>L0</strong>: copy the reference manifest in <code>plugins/local.wolfepack-dev-theme/</code> (its palette graduated into the Core default theme in <code>wp-06a.101</code>) into <code>~/.wolfepack/plugins/</code> with a new plugin/theme ID, tweak two color tokens, and restart&mdash;that is the whole loop. Verify with <code>--safe-mode</code> (bundled plugins only) that your pack never breaks a clean boot. When it is worth sharing, run the 3-Gate Export Scrubber (<code>python packages/wolfeden/plugin_export.py &lt;plugin-id&gt;</code>) and follow the public docs&rsquo; <strong>Building &amp; Upstreaming Plugins</strong> walkthrough on <a href="https://wolfepack.dev/docs/building-and-upstreaming-plugins" target="_blank" rel="noopener noreferrer">wolfepack.dev/docs</a> to turn it into a community PR with zero core diff.</p>
       </div>
 
       <div class="callout field-note">

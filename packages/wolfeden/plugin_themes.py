@@ -40,6 +40,7 @@ import plugin_contracts as pc
 __all__ = [
     "THEMES_SCHEMA",
     "THEMES_ROUTE_PATH",
+    "GRADUATED_THEME_PLUGIN_IDS",
     "default_bundled_plugins_dir",
     "default_user_plugins_dir",
     "discover_themes",
@@ -48,6 +49,13 @@ __all__ = [
 
 THEMES_SCHEMA = "wolfeden-plugin-themes.v1"
 THEMES_ROUTE_PATH = "/api/plugins/themes"
+
+#: Theme plugins whose palettes graduated into Core default (Gate 3, wp-06a.101).
+#: Omitted from live discovery so the picker never shows a duplicate entry
+#: alongside Core "default"; manifests remain on disk as ui.themes references.
+GRADUATED_THEME_PLUGIN_IDS: frozenset[str] = frozenset({
+    "local.wolfepack-dev-theme",
+})
 
 #: Hard cap on a single plugin.json read during discovery (defence in depth).
 _MAX_MANIFEST_BYTES = 1_000_000
@@ -206,7 +214,13 @@ def _normalize_plugin_themes(manifest: dict[str, Any], source: str) -> list[dict
     return records
 
 
-def _scan_root(root: Path, source: str, errors: list[dict[str, str]]) -> list[dict[str, Any]]:
+def _scan_root(
+    root: Path,
+    source: str,
+    errors: list[dict[str, str]],
+    *,
+    include_graduated: bool = False,
+) -> list[dict[str, Any]]:
     """Collect normalized theme records from ``<root>/*/plugin.json``.
 
     Never raises: a missing/unreadable root yields nothing, and each bad
@@ -278,6 +292,8 @@ def _scan_root(root: Path, source: str, errors: list[dict[str, str]]) -> list[di
                     f"preflight verdict {preflight.get('verdict')!r}",
                 )
                 continue
+            if not include_graduated and str(data.get("id") or "") in GRADUATED_THEME_PLUGIN_IDS:
+                continue  # Graduated into Core default; avoid duplicate picker entry.
             themes.extend(_normalize_plugin_themes(data, source))
         except OSError as exc:
             _record_error(
@@ -322,12 +338,16 @@ def discover_themes(
     *,
     bundled_dir: Path | str | None = None,
     user_dir: Path | str | None = None,
+    include_graduated: bool = False,
 ) -> dict[str, Any]:
     """Build the frozen ``wolfeden-plugin-themes.v1`` payload.
 
     Bundled themes are listed first; a user theme with the same id overrides
-    its bundled counterpart (first-seen position is kept). Explicit
-    ``bundled_dir``/``user_dir`` arguments exist for hermetic tests.
+    its bundled counterpart (first-seen position is kept). Graduated theme
+    plugins (see :data:`GRADUATED_THEME_PLUGIN_IDS`) are omitted unless
+    ``include_graduated=True`` so the live picker never duplicates Core
+    ``default``. Explicit ``bundled_dir``/``user_dir`` arguments exist for
+    hermetic tests.
     """
     errors: list[dict[str, str]] = []
     bundled_root = Path(bundled_dir) if bundled_dir is not None else default_bundled_plugins_dir()
@@ -335,7 +355,7 @@ def discover_themes(
 
     merged: dict[str, dict[str, Any]] = {}
     for root, source in ((bundled_root, "bundled"), (user_root, "user")):
-        for record in _scan_root(root, source, errors):
+        for record in _scan_root(root, source, errors, include_graduated=include_graduated):
             merged[str(record.get("id"))] = record
 
     return {

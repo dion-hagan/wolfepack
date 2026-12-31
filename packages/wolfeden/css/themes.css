@@ -222,7 +222,7 @@ html[data-theme-bg-opacity="rich"],
   pointer-events: none;
   z-index: -1;
   background-image:
-    radial-gradient(ellipse 88% 72% at 50% 44%, var(--bg, #161311) 0%, transparent 72%),
+    radial-gradient(ellipse 88% 72% at 50% 44%, var(--bg, #f8f5ef) 0%, transparent 72%),
     var(--theme-bg-image, none);
   background-size: cover;
   background-position: center;
@@ -304,7 +304,7 @@ html[data-theme-bg-opacity="rich"],
   height: 12px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.35);
-  background: linear-gradient(135deg, #231e1a 0%, #2c2520 55%, #e89c52 100%);
+  background: linear-gradient(135deg, #f8f5ef 0%, #fdfbf7 52%, #bf4f12 100%);
   flex-shrink: 0;
 }
 

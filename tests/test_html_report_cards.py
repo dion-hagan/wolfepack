@@ -419,21 +419,21 @@ console.log("HTML_REPORT_MESSAGE_HANDLER_OK");
 _JS_THEME_SYNC = r'''
 const assert = require("assert");
 
-// a. Dark theme: obsidian tokens + dark color-scheme + data-theme stamp.
+// a. Dark theme: obsidian & ember tokens + dark color-scheme + data-theme stamp.
 let srcdoc = buildHtmlReportSrcdoc('<div style="padding:12px">Hi</div>', "html", { cardId: "c1", theme: "dark" });
 assert.ok(srcdoc.indexOf('data-theme="dark"') !== -1, "dark srcdoc stamps data-theme=dark on <html>");
 assert.ok(srcdoc.indexOf('class="theme-dark"') !== -1, "dark srcdoc stamps the theme-dark class");
 assert.ok(/color-scheme:\s*dark/.test(srcdoc), "dark srcdoc sets color-scheme dark");
-assert.ok(srcdoc.indexOf("--bg:#161311") !== -1, "dark obsidian background token");
-assert.ok(srcdoc.indexOf("--text:#f3ece2") !== -1, "dark obsidian text token");
+assert.ok(srcdoc.indexOf("--bg:#0b0a09") !== -1, "dark obsidian background token");
+assert.ok(srcdoc.indexOf("--text:#f4eee5") !== -1, "dark obsidian text token");
 
-// b. Light theme: light palette tokens + light color-scheme.
+// b. Light theme: warm ivory & ember tokens + light color-scheme.
 srcdoc = buildHtmlReportSrcdoc('<div style="padding:12px">Hi</div>', "html", { cardId: "c2", theme: "light" });
 assert.ok(srcdoc.indexOf('data-theme="light"') !== -1, "light srcdoc stamps data-theme=light on <html>");
 assert.ok(srcdoc.indexOf('class="theme-light"') !== -1, "light srcdoc stamps the theme-light class");
 assert.ok(/color-scheme:\s*light/.test(srcdoc), "light srcdoc sets color-scheme light");
-assert.ok(srcdoc.indexOf("--bg:#ffffff") !== -1, "light background token");
-assert.ok(srcdoc.indexOf("--text:#0f172a") !== -1, "light text token");
+assert.ok(srcdoc.indexOf("--bg:#f8f5ef") !== -1, "light background token");
+assert.ok(srcdoc.indexOf("--text:#171310") !== -1, "light text token");
 
 // c. The bridge script drives live theme sync inside the iframe.
 const bridge = buildHtmlReportBridgeScript("c3");
@@ -443,8 +443,8 @@ assert.ok(bridge.indexOf("wd-html-report-theme") !== -1, "bridge listens for the
 assert.ok(bridge.indexOf("applyTheme") !== -1, "bridge applies theme updates");
 assert.ok(srcdoc.indexOf("wd-html-report-theme") !== -1, "the latest srcdoc carries the theme-sync bridge");
 
-// d. Without a browser the card defaults to the dark theme.
-assert.strictEqual(getActiveWolfeDenTheme(), "dark", "no-DOM fallback theme is dark");
+// d. Without a browser getActiveWolfeDenTheme defaults to light (wp-06a.101).
+assert.strictEqual(getActiveWolfeDenTheme(), "light", "no-DOM fallback theme is light");
 const cardSrcdoc = buildHtmlReportSrcdoc("<p>x</p>", "html", { cardId: "c4" });
 assert.ok(cardSrcdoc.indexOf('data-theme="dark"') !== -1, "opts.theme defaults to dark");
 
