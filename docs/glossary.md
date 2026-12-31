@@ -373,6 +373,18 @@
 ### `howl` (Cross-Platform Pup Runner CLI)
 - **Plain English:** WolfePack's lightweight Go CLI (`howl run`, `howl logs -f`) that launches bounded Pups and Reviewers across providers, enforces sandboxes, captures telemetry, and links Pup transcripts cleanly under their parent thread in WolfeDen.
 
+### Day-0 First-Run Sandbox (`scripts/first-run-sandbox.py`)
+- **Plain English:** A one-command, stdlib-only launcher that boots a completely fresh WolfeDen workspace in **Browser** mode (default) or Electron **Desktop** mode (`--desktop`) so you can test or demo first-run setup with zero reads or writes to live `~/.wolfepack`, `~/.claude`, `~/.gemini`, `~/.codex`, or port `:4100`.
+- **Where you see it:** `python scripts/first-run-sandbox.py` (defaults to loopback port `4199`; supports `--port 0`, `--no-browser`, `--keep`, `--dir`, `--ready-file`, and `--desktop-exe`).
+- **Why it matters:** Guarantees day-one onboarding and Electron packaging checks run safely on a throwaway temp directory (and isolated desktop `userData`) without risking live agent sessions or configs.
+- **Don't confuse with:** Your live WolfeDen server (`:4100`) or unit-test temp fixtures.
+
+### `/alias` Skill (`scripts/shell-alias.py`)
+- **Plain English:** WolfePack's cross-platform shell shortcut manager that creates, inspects, updates, lists, and removes persistent shell functions and aliases across Windows (PowerShell 5.1, PowerShell 7+, Git Bash), macOS (zsh, bash, fish), and Linux (bash, zsh, fish).
+- **Where you see it:** `/alias` skill (`skills/alias/SKILL.md`), backed by stdlib-only `python scripts/shell-alias.py detect|inspect|check|add|list|update|remove --json`.
+- **Why it matters:** Writes UTF-8 (no BOM) with LF line endings inside an idempotent `# >>> wolfepack-aliases >>>` managed block (or dedicated `.fish` function file), checks for command collisions first, supports `--dry-run`, and never touches unrelated profile lines.
+- **Rule of thumb:** Prefer shell functions over bare aliases whenever forwarding arguments, `--cwd`, or scoped `--env` variables — and always print the terminal reload command (`. $PROFILE`, `source ~/.zshrc`, `source ~/.bashrc`) afterward.
+
 ### Skill & Skill Curator
 - **Plain English:** A **Skill** (`SKILL.md`) is a reusable playbook synced automatically across Claude Code, Antigravity, and Codex via `scripts/sync-skills.py`. The **Skill Curator** (`/propose-skill`) queues newly discovered workflows in WolfeDen's Memory tab for 1-click CEO approval.
 
@@ -471,6 +483,18 @@
 ### Add to Home Screen (PWA Opt-In)
 - **Plain English:** Installing WolfeDen from the browser's share menu gives an iPhone/iPad a full-screen, notch-aware app (iOS 16.4+). Install prompts, background workers and Web Push only activate on secure (HTTPS) origins and fail closed on plain LAN HTTP — WolfeDen never asks for notification permission on its own.
 - **Where you see it:** Safari's **Share → Add to Home Screen**; the Guide's Mobile & Maintenance page; the FAQ entry on LAN HTTP.
+
+### Classic Unified Layout (`wp-06a.90`)
+- **Plain English:** WolfeDen's single unified desktop/web interface after retiring the separate Team Den layout mode switcher. Initiative and System `#channels` now mount directly inside the Classic sidebar without hiding the Pulse strip or Classic nav tabs.
+- **Where you see it:** The main WolfeDen shell (`packages/wolfeden/js/classic-channels-mount.js`), which also clears any stale `wolfeden_layout_mode` browser setting and removes legacy `data-layout` / `.layout-team-den` flags automatically.
+- **Why it matters:** One layout means one set of shortcuts, URL routes, and UI polish rules across every user — no mode drift or hidden navigation tabs.
+- **Don't confuse with:** **Unified Responsive Breakpoints** (which adapt that single layout across Phone, iPad, and Desktop widths).
+
+### Guided First-Run Onboarding (`#onboardingWizardModal`)
+- **Plain English:** A calm, 4-step setup wizard (**Welcome** -> **Project** -> **First Task** -> **Ready**) that checks your workspace, introduces your Den Lead, picks or creates your first project folder, and offers starter prompts — rendered strictly with safe DOM APIs (`textContent` / `createElement`).
+- **Where you see it:** First launch on a fresh workspace (`GET`/`PATCH /api/onboarding`), or via the dismissible **Resume Setup** pill if skipped (`packages/wolfeden/js/onboarding-wizard.js`).
+- **Why it matters:** Lets new users reach their first working project in minutes without touching raw config files, and lets experienced users skip straight to the Den and resume anytime.
+- **Rule of thumb:** Completing the wizard requires finishing the **First Task** step; skipping persists `dismissed: true` and keeps the **Resume Setup** pill available instead of marking setup complete prematurely.
 
 ### Lights & Signals (`standby_degraded` / Hue Quiet Hours)
 - **Plain English:** The optional ambient Philips Hue sub-view nested inside **Command → Cron** (`#command/cron/lights`). It maps 4 bounded, auto-restoring signals (`incident`, `attention`, `celebrate`, `calm`; `cycles` `1..6` or `duration` `1..60s`) to room lights without adding a top-level nav tab.
