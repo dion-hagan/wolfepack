@@ -5560,6 +5560,201 @@ table.ledger-table td.col-os {
   }
 }
 
+/* North-Star Roadmap: Decentralized Federation / Populist Data Center */
+.federation-section {
+  scroll-margin-top: 64px;
+}
+
+.federation-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 26px 0 22px;
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.federation-pillar {
+  min-width: 0;
+  padding: 20px 18px;
+  border-right: 1px solid var(--border);
+}
+
+.federation-pillar:last-child {
+  border-right: 0;
+}
+
+.federation-pillar-num {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin-bottom: 8px;
+}
+
+.federation-pillar h3 {
+  font-family: var(--font-display);
+  font-size: 1.04rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--text);
+  margin: 0 0 8px;
+}
+
+.federation-pillar p {
+  font-size: 0.84rem;
+  line-height: 1.56;
+  color: var(--text-soft);
+  margin: 0;
+}
+
+.federation-roadmap {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  margin: 0 0 24px;
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.federation-stage {
+  min-width: 0;
+  padding: 20px 20px 22px;
+  border-right: 1px solid var(--border);
+  border-top: 2px solid transparent;
+  margin-top: -2px;
+}
+
+.federation-stage:last-child {
+  border-right: 0;
+}
+
+.federation-stage.is-today {
+  border-top-color: var(--sage);
+}
+
+.federation-stage.is-next {
+  border-top-color: var(--amber);
+}
+
+.federation-stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.federation-stage-tag {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.federation-stage.is-today .federation-stage-tag {
+  color: var(--sage);
+}
+
+.federation-stage.is-next .federation-stage-tag {
+  color: var(--amber);
+}
+
+.federation-stage-status {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.federation-stage-title {
+  font-family: var(--font-display);
+  font-size: 1.06rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
+  margin: 0 0 8px;
+}
+
+.federation-stage-copy {
+  font-size: 0.85rem;
+  line-height: 1.58;
+  color: var(--text-soft);
+  margin: 0;
+}
+
+.federation-thesis {
+  margin: 0 0 8px;
+  padding: 14px 0 14px 18px;
+  border-left: 2px solid var(--amber);
+  font-family: var(--font-display);
+  font-size: clamp(1.06rem, 1.8vw, 1.24rem);
+  font-style: italic;
+  line-height: 1.42;
+  color: var(--text);
+}
+
+[data-theme="light"] .federation-pillar-num {
+  color: var(--amber);
+}
+
+[data-theme="light"] .federation-stage.is-next .federation-stage-tag {
+  color: #92400e;
+}
+
+[data-theme="light"] .federation-stage.is-today .federation-stage-tag {
+  color: var(--sage);
+}
+
+@media (max-width: 1024px) {
+  .federation-pillars {
+    grid-template-columns: 1fr;
+  }
+  .federation-pillar {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .federation-pillar:last-child {
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .federation-roadmap {
+    grid-template-columns: 1fr;
+  }
+  .federation-stage {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 18px 16px;
+  }
+  .federation-stage.is-next {
+    margin-top: 0;
+  }
+  .federation-stage:last-child {
+    border-bottom: 0;
+  }
+  .federation-pillar {
+    padding: 18px 16px;
+  }
+  .federation-thesis {
+    padding-left: 14px;
+    font-size: 1.02rem;
+  }
+}
+
 /* ==========================================================================
    Live WolfePack Amber Commit Velocity Strip (`wp-643.32`, `wp-643.34`)
    Warm obsidian amber glow in Dark mode; crisp AA-contrast amber in Light mode.

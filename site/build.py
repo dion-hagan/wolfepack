@@ -2147,6 +2147,18 @@ def _render_landing_page(
         definition="The computer chip and memory you already own — your laptop, desktop GPU, or Mac — doing everyday AI work right at your desk for $0 per task.",
         href="/docs/concepts/pup",
     )
+    term_federation = _term_button(
+        "decentralized federation",
+        term="decentralized federation",
+        definition="An opt-in peer network where independent builders pool spare computing power directly with one another — no central cloud landlord controlling the cluster, pricing, or kill switch.",
+        href="/docs/concepts/project-packs-bridge",
+    )
+    term_idle_compute = _term_button(
+        "idle compute",
+        term="idle compute",
+        definition="The spare GPU, memory, and CPU capacity sitting unused on laptops, desktops, Macs, and workstations roughly 18+ hours a day — already manufactured and ready to run useful work instead of collecting dust.",
+        href="/docs/concepts/pup",
+    )
 
     body = f"""
     <section class="ed-hero">
@@ -2191,6 +2203,7 @@ def _render_landing_page(
             <li><a href="#s2"><span class="toc-num">02</span>Why Local-First Matters</a></li>
             <li><a href="#s3"><span class="toc-num">03</span>How WolfePack Works</a></li>
             <li><a href="#architecture"><span class="toc-num">04</span>From Harness to Agent OS</a></li>
+            <li><a href="#federation"><span class="toc-num">&rarr;</span>The Populist Data Center</a></li>
             <li><a href="#s5"><span class="toc-num">05</span>Hybrid Pack &amp; Beta Nuances</a></li>
             <li><a href="#user-stories"><span class="toc-num">&rarr;</span>Which Best Describes You?</a></li>
             <li><a href="#benchmarks"><span class="toc-num">06</span>Live Production Proof</a></li>
@@ -2373,6 +2386,59 @@ def _render_landing_page(
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <hr>
+          <section id="federation" class="federation-section essay-anchor" aria-labelledby="federation-heading">
+            <p class="sec-kicker">North-Star Roadmap // The Populist Data Center</p>
+            <h2 id="federation-heading">Millions of Idle Machines. One <em>Populist Data Center</em>. Zero Planet-Cookers.</h2>
+            <p>
+              Owning the runtime on one desk is the foothold. Our north-star ambition is bigger: <strong>{term_federation}</strong> &mdash; letting individuals and small teams opt in to pool their {term_idle_compute} into a collective, people-owned data center where contributors earn compute credits and keep AI out of a three-company monopoly.
+            </p>
+            <p>
+              The silicon is already built. Millions of GPUs, Macs, and workstations sit idle 18+ hours a day inside homes, garages, and studios. Putting existing consumer hardware to work &mdash; paired with rooftop solar, home batteries, and residential grid footprints &mdash; beats bulldozing farmland, draining municipal water tables, and erecting gigawatt planet-cooker hyperscaler mega-datacenters just to rent intelligence back to us by the token.
+            </p>
+
+            <div class="federation-pillars" role="list" aria-label="Populist data center principles">
+              <div class="federation-pillar" role="listitem">
+                <span class="federation-pillar-num">01 // Idle Silicon</span>
+                <h3>Use the Iron Already Built</h3>
+                <p>Desktop GPUs, Macs, and studio rigs sit quiet most of the day. Opt-in pooling turns already-manufactured hardware into shared capacity without pouring a single yard of concrete.</p>
+              </div>
+              <div class="federation-pillar" role="listitem">
+                <span class="federation-pillar-num">02 // Clean Footprint</span>
+                <h3>No Drained Water Tables</h3>
+                <p>Distributed workloads run on existing home power, rooftop solar, and home batteries &mdash; sparing farmland, municipal aquifers, and strained grids from gigawatt hyperscaler warehouses.</p>
+              </div>
+              <div class="federation-pillar" role="listitem">
+                <span class="federation-pillar-num">03 // People-Owned</span>
+                <h3>Credits Over Corporate Rent</h3>
+                <p>Contributors trade spare cycles for compute credits when they need heavier bursts &mdash; building a resilient commons that no boardroom can throttle, reprice, or outlaw overnight.</p>
+              </div>
+            </div>
+
+            <div class="federation-roadmap" role="region" aria-label="Federation roadmap: available today versus building next">
+              <div class="federation-stage is-today">
+                <div class="federation-stage-head">
+                  <span class="federation-stage-tag">Available Today</span>
+                  <span class="federation-stage-status">Shipped</span>
+                </div>
+                <p class="federation-stage-title">Your Machine + Your Private LAN</p>
+                <p class="federation-stage-copy">Run $0 local inference on RTX GPUs, Macs, and laptops you own, and route jobs over private LAN PackWire compute between your own boxes &mdash; zero cloud landlord in the loop.</p>
+              </div>
+              <div class="federation-stage is-next">
+                <div class="federation-stage-head">
+                  <span class="federation-stage-tag">Building Next</span>
+                  <span class="federation-stage-status">North-Star Roadmap</span>
+                </div>
+                <p class="federation-stage-title">Opt-In Encrypted Peer Federation</p>
+                <p class="federation-stage-copy">End-to-end encrypted task routing across independent builders, verifiable worker proofs, and fair compute-credit settlement. <strong>Public federation is not live or GA yet</strong> &mdash; it is the horizon we are engineering toward openly.</p>
+              </div>
+            </div>
+
+            <blockquote class="federation-thesis">
+              &ldquo;The future of AI doesn&rsquo;t need another ten-acre warehouse boiling a river. It needs millions of builders opting in to share the iron already humming on their desks.&rdquo;
+            </blockquote>
           </section>
 
           <hr>
