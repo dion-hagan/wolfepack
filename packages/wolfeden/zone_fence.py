@@ -166,16 +166,19 @@ def _norm_path(text: Any) -> str:
 
 
 def _contains(child_norm: str, root_norm: str) -> bool:
-    """Prefix-safe containment: ``child`` equals or sits under ``root``."""
+    """Prefix-safe, case-insensitive containment: ``child`` equals or sits under ``root``.
+
+    Always folds case (not only on Windows) so uppercase percent-encoding and
+    case-insensitive filesystems (macOS APFS, Samba, casefold ext4) cannot
+    bypass Zone C/D containment on POSIX.
+    """
     if not root_norm or not child_norm:
         return False
-    root = root_norm.rstrip("/")
+    root = root_norm.rstrip("/").lower()
     if not root or root == "/":
         return False
-    if os.name == "nt":
-        root = root.lower()
-        child_norm = child_norm.lower()
-    return child_norm == root or child_norm.startswith(root + "/")
+    child_low = child_norm.lower()
+    return child_low == root or child_low.startswith(root + "/")
 
 
 def _lexical_abs(text: Any, base: str | None = None) -> str:
