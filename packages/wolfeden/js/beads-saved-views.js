@@ -42,6 +42,289 @@
     group_by: "none",
   });
 
+  const PLUGIN_SAVED_VIEWS_ROUTE = "/api/plugins/saved-views";
+  const PLUGIN_SAVED_VIEWS_SCHEMA = "wolfeden-plugin-saved-views.v1";
+  const RESERVED_PLUGIN_VIEW_IDS = Object.freeze({
+    all: true,
+    open: true,
+    ready: true,
+    "in-progress": true,
+    blocked: true,
+    closed: true,
+    "my-work": true,
+    default: true,
+  });
+  const PLUGIN_FILTER_KEYS = Object.freeze({
+    status: true,
+    priority: true,
+    labels: true,
+    issueTypes: true,
+    search: true,
+    hasParent: true,
+  });
+  const PLUGIN_VIEW_LAYOUTS = Object.freeze({
+    lanes: true,
+    list: true,
+    timeline: true,
+    kanban: true,
+  });
+  const PLUGIN_VIEW_GROUP_BY = Object.freeze({
+    status: true,
+    priority: true,
+    epic: true,
+    assignee: true,
+    label: true,
+    none: true,
+  });
+  const PLUGIN_VIEW_SORT_BY = Object.freeze({
+    priority: true,
+    updated: true,
+    created: true,
+    title: true,
+  });
+  const PLUGIN_VIEW_STATUSES = Object.freeze({
+    open: true,
+    in_progress: true,
+    blocked: true,
+    closed: true,
+  });
+  const PLUGIN_VIEW_ISSUE_TYPES = Object.freeze({
+    task: true,
+    bug: true,
+    feature: true,
+    epic: true,
+  });
+  const PLUGIN_SHORT_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+  const PLUGIN_ID_RE = /^(?:(?:core|local)\.[a-z0-9]+(?:-[a-z0-9]+)*|community\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*)$/;
+  const PLUGIN_LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+  const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+  let pluginSavedViews = [];
+  const pluginViewListeners = [];
+
+  function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function isSafeBoundedText(value, maxLen, allowEmpty) {
+    if (typeof value !== "string") return false;
+    if (value.length > maxLen) return false;
+    if (!allowEmpty && value.trim().length === 0) return false;
+    if (value.indexOf("<") >= 0 || value.indexOf(">") >= 0) return false;
+    if (CONTROL_CHAR_RE.test(value)) return false;
+    return true;
+  }
+
+  function isPluginView(view) {
+    return Boolean(view && (view.isPlugin === true || view.readOnly === true));
+  }
+
+  function pluginViewToState(view) {
+    const layoutMap = { lanes: "board", kanban: "board", list: "dag", timeline: "timeline" };
+    const sortMap = { priority: "priority", updated: "updated", created: "newest", title: "priority" };
+    const filters = view && view.filters && typeof view.filters === "object" ? view.filters : {};
+    const raw = {
+      layout: (view && view.layout && layoutMap[view.layout]) || "timeline",
+      sort_by: (view && view.sortBy && sortMap[view.sortBy]) || "priority",
+      group_by: view && view.groupBy === "epic" ? "initiative" : "none",
+      status: Array.isArray(filters.status) && filters.status.length ? filters.status[0] : "",
+      priority: Array.isArray(filters.priority) && filters.priority.length ? String(filters.priority[0]) : "",
+      label: Array.isArray(filters.labels) && filters.labels.length ? filters.labels[0] : "",
+      type: Array.isArray(filters.issueTypes) && filters.issueTypes.length ? filters.issueTypes[0] : "",
+      search: typeof filters.search === "string" ? filters.search : "",
+    };
+    return Object.freeze(normalizeViewState(raw));
+  }
+
+  function sanitizePluginSavedView(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+
+    const rawId = raw.id;
+    if (typeof rawId !== "string" || !rawId || rawId === "__default__") return null;
+
+    let id = rawId;
+    let shortId = "";
+    let pluginId = "";
+
+    if (rawId.indexOf("plugin:") === 0) {
+      const segments = rawId.split(":");
+      if (segments.length !== 3) return null;
+      pluginId = segments[1];
+      shortId = segments[2];
+      if (!PLUGIN_ID_RE.test(pluginId)) return null;
+      if (!PLUGIN_SHORT_ID_RE.test(shortId) || hasOwn(RESERVED_PLUGIN_VIEW_IDS, shortId)) return null;
+      if (raw.pluginId !== undefined && raw.pluginId !== pluginId) return null;
+      if (raw.shortId !== undefined && raw.shortId !== shortId) return null;
+    } else {
+      if (!PLUGIN_SHORT_ID_RE.test(rawId) || hasOwn(RESERVED_PLUGIN_VIEW_IDS, rawId)) return null;
+      shortId = rawId;
+      if (raw.shortId !== undefined && raw.shortId !== shortId) return null;
+      if (raw.pluginId !== undefined) {
+        if (typeof raw.pluginId !== "string" || !PLUGIN_ID_RE.test(raw.pluginId)) return null;
+        pluginId = raw.pluginId;
+      }
+    }
+
+    if (!isSafeBoundedText(raw.label, 64, false)) return null;
+    const label = raw.label.trim();
+
+    let description = "";
+    if (raw.description !== undefined) {
+      if (!isSafeBoundedText(raw.description, 160, true)) return null;
+      description = raw.description;
+    }
+
+    let layout = "";
+    if (raw.layout !== undefined) {
+      if (typeof raw.layout !== "string" || !hasOwn(PLUGIN_VIEW_LAYOUTS, raw.layout)) return null;
+      layout = raw.layout;
+    }
+
+    let groupBy = "";
+    if (raw.groupBy !== undefined) {
+      if (typeof raw.groupBy !== "string" || !hasOwn(PLUGIN_VIEW_GROUP_BY, raw.groupBy)) return null;
+      groupBy = raw.groupBy;
+    }
+
+    let sortBy = "";
+    if (raw.sortBy !== undefined) {
+      if (typeof raw.sortBy !== "string" || !hasOwn(PLUGIN_VIEW_SORT_BY, raw.sortBy)) return null;
+      sortBy = raw.sortBy;
+    }
+
+    const rawFilters = raw.filters;
+    if (!rawFilters || typeof rawFilters !== "object" || Array.isArray(rawFilters)) return null;
+    const cleanFilters = {};
+    const filterKeys = Object.keys(rawFilters);
+    for (let i = 0; i < filterKeys.length; i++) {
+      const fkey = filterKeys[i];
+      if (!hasOwn(PLUGIN_FILTER_KEYS, fkey)) return null;
+      const fval = rawFilters[fkey];
+      if (fkey === "status") {
+        if (!Array.isArray(fval)) return null;
+        for (let j = 0; j < fval.length; j++) {
+          if (typeof fval[j] !== "string" || !hasOwn(PLUGIN_VIEW_STATUSES, fval[j])) return null;
+        }
+        cleanFilters.status = Object.freeze(fval.slice());
+      } else if (fkey === "priority") {
+        if (!Array.isArray(fval)) return null;
+        for (let j = 0; j < fval.length; j++) {
+          if (typeof fval[j] !== "number" || !Number.isInteger(fval[j]) || fval[j] < 0 || fval[j] > 4) {
+            return null;
+          }
+        }
+        cleanFilters.priority = Object.freeze(fval.slice());
+      } else if (fkey === "labels") {
+        if (!Array.isArray(fval)) return null;
+        for (let j = 0; j < fval.length; j++) {
+          if (typeof fval[j] !== "string" || !PLUGIN_LABEL_RE.test(fval[j])) return null;
+        }
+        cleanFilters.labels = Object.freeze(fval.slice());
+      } else if (fkey === "issueTypes") {
+        if (!Array.isArray(fval)) return null;
+        for (let j = 0; j < fval.length; j++) {
+          if (typeof fval[j] !== "string" || !hasOwn(PLUGIN_VIEW_ISSUE_TYPES, fval[j])) return null;
+        }
+        cleanFilters.issueTypes = Object.freeze(fval.slice());
+      } else if (fkey === "search") {
+        if (!isSafeBoundedText(fval, 120, true)) return null;
+        cleanFilters.search = fval;
+      } else if (fkey === "hasParent") {
+        if (typeof fval !== "boolean") return null;
+        cleanFilters.hasParent = fval;
+      }
+    }
+    Object.freeze(cleanFilters);
+
+    const pluginName = (typeof raw.pluginName === "string" && isSafeBoundedText(raw.pluginName, 120, true))
+      ? raw.pluginName
+      : "";
+    const pluginVersion = (typeof raw.pluginVersion === "string" && isSafeBoundedText(raw.pluginVersion, 64, true))
+      ? raw.pluginVersion
+      : "";
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "";
+
+    const record = {
+      id: id,
+      shortId: shortId,
+      pluginId: pluginId,
+      pluginName: pluginName,
+      pluginVersion: pluginVersion,
+      source: source,
+      label: label,
+      name: label,
+      scope: "plugin",
+      description: description,
+      filters: cleanFilters,
+      isPlugin: true,
+      readOnly: true,
+    };
+    if (layout) record.layout = layout;
+    if (groupBy) record.groupBy = groupBy;
+    if (sortBy) record.sortBy = sortBy;
+    record.state = pluginViewToState(record);
+    return Object.freeze(record);
+  }
+
+  function notifyPluginViewListeners() {
+    for (let i = 0; i < pluginViewListeners.length; i++) {
+      try {
+        pluginViewListeners[i]();
+      } catch (_) {}
+    }
+  }
+
+  function registerPluginSavedViews(entries, options) {
+    const merge = Boolean(options && options.merge === true);
+    const list = Array.isArray(entries) ? entries : [];
+    const byId = Object.create(null);
+    const order = [];
+
+    if (merge) {
+      for (let i = 0; i < pluginSavedViews.length; i++) {
+        const existing = pluginSavedViews[i];
+        if (!existing || !existing.id) continue;
+        byId[existing.id] = existing;
+        order.push(existing.id);
+      }
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      const clean = sanitizePluginSavedView(list[i]);
+      if (!clean) continue;
+      if (!hasOwn(byId, clean.id)) order.push(clean.id);
+      byId[clean.id] = clean;
+    }
+
+    pluginSavedViews = order.map(function (id) { return byId[id]; });
+    notifyPluginViewListeners();
+    return pluginSavedViews.slice();
+  }
+
+  function getPluginSavedViews() {
+    return pluginSavedViews.slice();
+  }
+
+  async function loadPluginSavedViews(opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const fetchFn = typeof options.fetchImpl === "function"
+      ? options.fetchImpl
+      : (typeof fetch === "function" ? fetch : null);
+    if (!fetchFn) return getPluginSavedViews();
+    const url = typeof options.url === "string" && options.url ? options.url : PLUGIN_SAVED_VIEWS_ROUTE;
+    try {
+      const res = await fetchFn(url, { cache: "no-store" });
+      if (!res || !res.ok) return getPluginSavedViews();
+      const data = await res.json().catch(function () { return null; });
+      if (!data || data.ok !== true || data.schema !== PLUGIN_SAVED_VIEWS_SCHEMA || !Array.isArray(data.views)) {
+        return getPluginSavedViews();
+      }
+      return registerPluginSavedViews(data.views, { merge: false });
+    } catch (_) {
+      return getPluginSavedViews();
+    }
+  }
+
   function escHtml(val) {
     return String(val == null ? "" : val)
       .replace(/&/g, "&amp;")
@@ -282,9 +565,9 @@
       return typeof cfg.getFilterLabels === "function" ? cfg.getFilterLabels() : {};
     }
 
-    function applyStateToBoard(viewState) {
+    function applyStateToBoard(viewState, sourceView) {
       if (typeof cfg.applyState === "function") {
-        cfg.applyState(normalizeViewState(viewState));
+        cfg.applyState(normalizeViewState(viewState), sourceView);
       }
     }
 
@@ -293,7 +576,53 @@
       for (let i = 0; i < views.length; i++) {
         if (views[i] && views[i].id === target) return views[i];
       }
+      for (let i = 0; i < pluginSavedViews.length; i++) {
+        if (pluginSavedViews[i] && pluginSavedViews[i].id === target) return pluginSavedViews[i];
+      }
       return null;
+    }
+
+    function buildPluginViewPillEl(v, isActive) {
+      const pill = document.createElement("div");
+      pill.className = "beads-sv-pill beads-sv-plugin-pill" + (isActive ? " active" : "");
+      pill.setAttribute("data-saved-view-id", v.id);
+      pill.setAttribute("data-plugin-view", "true");
+      if (v.pluginId) pill.setAttribute("data-plugin-id", v.pluginId);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "beads-sv-select-btn";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("data-sv-action", "select");
+      btn.setAttribute("data-view-id", v.id);
+      const tipParts = [v.name];
+      if (v.description) tipParts.push(v.description);
+      tipParts.push(summarizeViewState(v.state));
+      if (v.pluginName || v.pluginId) tipParts.push("Plugin: " + (v.pluginName || v.pluginId));
+      btn.setAttribute("title", tipParts.join(" — "));
+
+      const dot = document.createElement("span");
+      dot.className = "beads-sv-dot";
+      dot.setAttribute("aria-hidden", "true");
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "beads-sv-name";
+      nameEl.textContent = v.name;
+
+      const badge = document.createElement("span");
+      badge.className = "beads-sv-scope beads-sv-plugin-badge";
+      badge.textContent = "Plugin";
+      badge.setAttribute(
+        "title",
+        "Read-only preset from " + (v.pluginName || v.pluginId || "plugin")
+      );
+
+      btn.appendChild(dot);
+      btn.appendChild(nameEl);
+      btn.appendChild(badge);
+      pill.appendChild(btn);
+      return pill;
     }
 
     function showToast(msg, kind) {
@@ -377,7 +706,7 @@
 
     function isActiveModified() {
       const active = findView(activeViewId);
-      if (!active) return false;
+      if (!active || isPluginView(active)) return false;
       return !statesEqual(active.state, getCurrentState());
     }
 
@@ -393,7 +722,8 @@
     function renderDeleteConfirm() {
       if (!confirmEl) return;
       const target = confirmDeleteId ? findView(confirmDeleteId) : null;
-      if (!target) {
+      if (!target || isPluginView(target)) {
+        confirmDeleteId = "";
         confirmEl.hidden = true;
         confirmEl.innerHTML = "";
         return;
@@ -473,6 +803,18 @@
       }
 
       listEl.innerHTML = html;
+      if (
+        pluginSavedViews.length > 0 &&
+        typeof document !== "undefined" &&
+        typeof document.createElement === "function" &&
+        typeof listEl.appendChild === "function"
+      ) {
+        for (let i = 0; i < pluginSavedViews.length; i++) {
+          const pv = pluginSavedViews[i];
+          if (!pv || !pv.id) continue;
+          listEl.appendChild(buildPluginViewPillEl(pv, pv.id === activeViewId));
+        }
+      }
       renderModifiedControls();
       renderDeleteConfirm();
 
@@ -527,7 +869,7 @@
       renamingViewId = "";
       confirmDeleteId = "";
       writeActiveViewId(getProjectId(), target.id);
-      applyStateToBoard(target.state);
+      applyStateToBoard(target.state, target);
       renderPills();
     }
 
@@ -589,7 +931,7 @@
     async function submitUpdateActiveView() {
       if (busy) return;
       const active = findView(activeViewId);
-      if (!active) return;
+      if (!active || isPluginView(active)) return;
       busy = true;
       renderModifiedControls();
       try {
@@ -622,6 +964,12 @@
     async function submitInlineRename(viewId) {
       if (busy) return;
       const target = findView(viewId);
+      if (isPluginView(target)) {
+        renamingViewId = "";
+        showToast("Plugin saved views are read-only.", "error");
+        renderPills();
+        return;
+      }
       const inp = document.getElementById("beadsInlineRenameInput");
       if (!target || !inp) return;
       const nextName = String(inp.value || "").trim();
@@ -672,6 +1020,12 @@
         renderDeleteConfirm();
         return;
       }
+      if (isPluginView(target)) {
+        confirmDeleteId = "";
+        renderDeleteConfirm();
+        showToast("Plugin saved views are read-only.", "error");
+        return;
+      }
       busy = true;
       try {
         const resp = await apiJson("/api/beads/views/" + encodeURIComponent(target.id), {
@@ -719,7 +1073,7 @@
           const persistedView = persistedId ? findView(persistedId) : null;
           if (persistedView) {
             activeViewId = persistedView.id;
-            if (!options.skipApplyState) applyStateToBoard(persistedView.state);
+            if (!options.skipApplyState) applyStateToBoard(persistedView.state, persistedView);
           } else {
             if (persistedId) writeActiveViewId(pid, "");
             if (activeViewId && !findView(activeViewId)) activeViewId = "";
@@ -771,6 +1125,8 @@
         if (action === "select") {
           selectSavedView(vid);
         } else if (action === "rename") {
+          const target = findView(vid);
+          if (!target || isPluginView(target)) return;
           ev.stopPropagation();
           setSavePopoverOpen(false);
           confirmDeleteId = "";
@@ -785,6 +1141,8 @@
           renamingViewId = "";
           renderPills();
         } else if (action === "delete") {
+          const target = findView(vid);
+          if (!target || isPluginView(target)) return;
           ev.stopPropagation();
           setSavePopoverOpen(false);
           renamingViewId = "";
@@ -908,10 +1266,20 @@
       });
     }
 
+    const onPluginViewsUpdated = function () {
+      renderPills();
+    };
+    pluginViewListeners.push(onPluginViewsUpdated);
+
     renderPills();
+
+    if (typeof fetch === "function" && cfg.autoLoadPluginViews !== false) {
+      loadPluginSavedViews().catch(function () {});
+    }
 
     return {
       loadViews: loadViews,
+      loadPluginViews: loadPluginSavedViews,
       notifyStateChanged: function () {
         renderModifiedControls();
         if (savePopEl && !savePopEl.hidden && savePreviewEl) {
@@ -926,19 +1294,27 @@
         return findView(activeViewId);
       },
       getViews: function () {
-        return views.slice();
+        return views.concat(pluginSavedViews);
       },
+      deleteView: submitDeleteView,
+      renameView: submitInlineRename,
     };
   }
 
   return {
     ACTIVE_LS_PREFIX: ACTIVE_LS_PREFIX,
+    PLUGIN_SAVED_VIEWS_ROUTE: PLUGIN_SAVED_VIEWS_ROUTE,
+    PLUGIN_SAVED_VIEWS_SCHEMA: PLUGIN_SAVED_VIEWS_SCHEMA,
     DEFAULT_VIEW_STATE: DEFAULT_VIEW_STATE,
     normalizeViewState: normalizeViewState,
     statesEqual: statesEqual,
     summarizeViewState: summarizeViewState,
     readActiveViewId: readActiveViewId,
     writeActiveViewId: writeActiveViewId,
+    sanitizePluginSavedView: sanitizePluginSavedView,
+    registerPluginSavedViews: registerPluginSavedViews,
+    loadPluginSavedViews: loadPluginSavedViews,
+    getPluginSavedViews: getPluginSavedViews,
     createController: createController,
   };
 });
