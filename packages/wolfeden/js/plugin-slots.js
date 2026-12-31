@@ -1573,6 +1573,758 @@
     return wrapper;
   }
 
+  // -------------------------------------------------------------------------
+  // Wave 2 Shared Safety Helpers (zero DOM HTML sinks; strictly additive)
+  // -------------------------------------------------------------------------
+
+  const WAVE2_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+  const WAVE2_CONTROL_RE = /[\x00-\x1f\x7f]/;
+  const WAVE2_PROMPT_CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/;
+  const WAVE2_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+  const WAVE2_RPC_ACTION_RE = /^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/;
+  const WAVE2_SLASH_RE = /^\/[a-z][a-z0-9-]{1,31}$/;
+
+  function _isSafeWave2BoundedText(raw, maxLen, allowEmpty) {
+    if (typeof raw !== "string") return false;
+    if (WAVE2_CONTROL_RE.test(raw)) return false;
+    if (raw.indexOf("<") !== -1 || raw.indexOf(">") !== -1) return false;
+    if (!allowEmpty && !raw.trim()) return false;
+    return raw.length <= maxLen;
+  }
+
+  function _sanitizeWave2Text(raw, maxLen) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(WAVE2_CONTROL_RE, "").replace(/[<>]/g, "").trim().slice(0, maxLen);
+  }
+
+  function _validateWave2RouteUrl(rawUrl, prefix, routeRe, expected) {
+    if (typeof rawUrl !== "string") return null;
+    const url = rawUrl.trim();
+    if (!url || url.indexOf(prefix) !== 0) return null;
+    if (WAVE2_CONTROL_RE.test(url)) return null;
+    if (url.indexOf("..") !== -1 || url.indexOf("\\") !== -1) return null;
+    if (url.indexOf("?") !== -1 || url.indexOf("#") !== -1) return null;
+    const lower = url.toLowerCase();
+    if (
+      lower.indexOf("%2e") !== -1 ||
+      lower.indexOf("%2f") !== -1 ||
+      lower.indexOf("%5c") !== -1 ||
+      lower.indexOf("%00") !== -1
+    ) {
+      return null;
+    }
+    if (!routeRe.test(url)) return null;
+    return url === expected ? url : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 2A: PluginCockpitWidgets (contributes.cockpitWidgets / cockpit.widget)
+  // -------------------------------------------------------------------------
+
+  const COCKPIT_WIDGETS_SCHEMA = "wolfeden-plugin-cockpit-widgets.v1";
+  const COCKPIT_WIDGETS_ROUTE_PATH = "/api/plugins/cockpit-widgets";
+  const COCKPIT_WIDGET_ENTRY_PREFIX = "/api/plugins/cockpit-widgets/";
+  const COCKPIT_WIDGET_ENTRY_URL_RE = /^\/api\/plugins\/cockpit-widgets\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9-]{1,47}\/entry$/;
+  const COCKPIT_WIDGET_SIZES = Object.freeze(["sm", "md", "lg"]);
+  const COCKPIT_WIDGET_SIZE_SET = new Set(COCKPIT_WIDGET_SIZES);
+  const COCKPIT_WIDGET_DEFAULT_HEIGHT = Object.freeze({ sm: 180, md: 260, lg: 360 });
+  const COCKPIT_WIDGET_MIN_HEIGHT = 60;
+  const COCKPIT_WIDGET_MAX_HEIGHT = 1200;
+  const COCKPIT_WIDGET_BRIDGE_VERSION = "1.0.0";
+
+  const _cockpitWidgetRegistry = new Map();
+
+  function _validateCockpitWidgetDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE2_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_widget_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.title, 64, false)) {
+      return { ok: false, reason: "invalid_title" };
+    }
+    if (raw.slot !== undefined && raw.slot !== "cockpit.widget") {
+      return { ok: false, reason: "invalid_slot" };
+    }
+    if (raw.mode !== undefined && raw.mode !== "sandboxed-iframe") {
+      return { ok: false, reason: "invalid_mode" };
+    }
+    const size = raw.size === undefined ? "md" : raw.size;
+    if (typeof size !== "string" || !COCKPIT_WIDGET_SIZE_SET.has(size)) {
+      return { ok: false, reason: "invalid_size" };
+    }
+    let priority = 100;
+    if (raw.priority !== undefined) {
+      if (typeof raw.priority !== "number" || !Number.isFinite(raw.priority) || Math.floor(raw.priority) !== raw.priority || raw.priority < 0 || raw.priority > 1000) {
+        return { ok: false, reason: "invalid_priority" };
+      }
+      priority = raw.priority;
+    }
+    let refreshSec = null;
+    if (raw.refreshSec !== undefined && raw.refreshSec !== null) {
+      if (typeof raw.refreshSec !== "number" || !Number.isFinite(raw.refreshSec) || Math.floor(raw.refreshSec) !== raw.refreshSec || raw.refreshSec < 5 || raw.refreshSec > 3600) {
+        return { ok: false, reason: "invalid_refresh_sec" };
+      }
+      refreshSec = raw.refreshSec;
+    }
+    const expectedUrl = COCKPIT_WIDGET_ENTRY_PREFIX + pluginId + "/" + id + "/entry";
+    const entryUrl = _validateWave2RouteUrl(
+      raw.entryUrl,
+      COCKPIT_WIDGET_ENTRY_PREFIX,
+      COCKPIT_WIDGET_ENTRY_URL_RE,
+      expectedUrl
+    );
+    if (!entryUrl) {
+      return { ok: false, reason: "invalid_entry_url" };
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      widget: Object.freeze({
+        id: id,
+        key: "widget:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        slot: "cockpit.widget",
+        mode: "sandboxed-iframe",
+        title: raw.title.trim(),
+        size: size,
+        priority: priority,
+        refreshSec: refreshSec,
+        entryUrl: entryUrl,
+      }),
+    };
+  }
+
+  function registerPluginCockpitWidgets(widgets, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _cockpitWidgetRegistry.clear();
+    }
+    const registered = [];
+    const rejected = [];
+    if (!Array.isArray(widgets)) {
+      rejected.push({ id: null, reason: "widgets_must_be_array" });
+      return { ok: false, registered: registered, rejected: rejected };
+    }
+    for (let i = 0; i < widgets.length; i += 1) {
+      const check = _validateCockpitWidgetDescriptor(widgets[i]);
+      if (!check.ok) {
+        rejected.push({
+          id: widgets[i] && typeof widgets[i].id === "string" ? widgets[i].id : null,
+          pluginId: widgets[i] && typeof widgets[i].pluginId === "string" ? widgets[i].pluginId : null,
+          reason: check.reason,
+        });
+        continue;
+      }
+      if (_cockpitWidgetRegistry.has(check.widget.key)) {
+        rejected.push({
+          id: check.widget.id,
+          pluginId: check.widget.pluginId,
+          reason: "duplicate_widget",
+        });
+        continue;
+      }
+      _cockpitWidgetRegistry.set(check.widget.key, check.widget);
+      registered.push(check.widget);
+    }
+    return { ok: true, registered: registered, rejected: rejected };
+  }
+
+  function getRegisteredCockpitWidgets() {
+    return Array.from(_cockpitWidgetRegistry.values()).sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+  }
+
+  function _resolveRegisteredWidget(widgetOrKey) {
+    if (typeof widgetOrKey === "string") {
+      const raw = widgetOrKey.trim();
+      if (_cockpitWidgetRegistry.has(raw)) {
+        return _cockpitWidgetRegistry.get(raw);
+      }
+      const matches = Array.from(_cockpitWidgetRegistry.values()).filter(function (w) {
+        return w.id === raw;
+      });
+      return matches.length === 1 ? matches[0] : null;
+    }
+    if (widgetOrKey && typeof widgetOrKey === "object") {
+      if (typeof widgetOrKey.key === "string" && _cockpitWidgetRegistry.has(widgetOrKey.key)) {
+        return _cockpitWidgetRegistry.get(widgetOrKey.key);
+      }
+      const pid = validatePluginId(widgetOrKey.pluginId || widgetOrKey.plugin_id);
+      if (pid && typeof widgetOrKey.id === "string") {
+        const key = "widget:" + pid + ":" + widgetOrKey.id;
+        return _cockpitWidgetRegistry.get(key) || null;
+      }
+    }
+    return null;
+  }
+
+  function _clampCockpitWidgetHeight(rawHeight) {
+    const n = Number(rawHeight);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(COCKPIT_WIDGET_MIN_HEIGHT, Math.min(COCKPIT_WIDGET_MAX_HEIGHT, Math.round(n)));
+  }
+
+  function renderPluginCockpitWidget(widgetOrKey, opts) {
+    const widget = _resolveRegisteredWidget(widgetOrKey);
+    if (!widget) return null;
+    const options = opts || {};
+    const doc = options.document || (typeof document !== "undefined" ? document : null);
+    const win = options.window || (typeof window !== "undefined" ? window : null);
+    if (!doc) {
+      throw new Error("renderPluginCockpitWidget requires a DOM document");
+    }
+
+    const wrapper = doc.createElement("div");
+    wrapper.className = "wd-plugin-cockpit-widget";
+    wrapper.setAttribute("data-plugin-id", widget.pluginId);
+    wrapper.setAttribute("data-widget-id", widget.id);
+    wrapper.setAttribute("data-widget-key", widget.key);
+    wrapper.setAttribute("data-widget-slot", "cockpit.widget");
+    wrapper.setAttribute("data-widget-size", widget.size);
+    if (wrapper.style) {
+      wrapper.style.border = "1px solid var(--border)";
+      wrapper.style.borderRadius = "10px";
+      wrapper.style.overflow = "hidden";
+      wrapper.style.background = "var(--surface)";
+    }
+
+    const header = doc.createElement("div");
+    header.className = "wd-plugin-cockpit-widget-header";
+    header.textContent = widget.title;
+    if (header.style) {
+      header.style.padding = "6px 10px";
+      header.style.fontSize = "11px";
+      header.style.fontWeight = "600";
+      header.style.color = "var(--muted)";
+      header.style.borderBottom = "1px solid var(--border)";
+    }
+    wrapper.appendChild(header);
+
+    const iframe = doc.createElement("iframe");
+    // Strictly allow-scripts only: NEVER allow-same-origin.
+    iframe.setAttribute("sandbox", IFRAME_SANDBOX);
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("loading", "lazy");
+    iframe.setAttribute("data-plugin-id", widget.pluginId);
+    iframe.setAttribute("data-widget-id", widget.id);
+    iframe.setAttribute("title", widget.title);
+    const defaultH = COCKPIT_WIDGET_DEFAULT_HEIGHT[widget.size] || 260;
+    const initH = options.initialHeight !== undefined
+      ? (_clampCockpitWidgetHeight(options.initialHeight) || defaultH)
+      : defaultH;
+    if (iframe.style) {
+      iframe.style.width = "100%";
+      iframe.style.border = "0";
+      iframe.style.display = "block";
+      iframe.style.background = "transparent";
+      iframe.style.height = initH + "px";
+    }
+    if (typeof options.srcdoc === "string") {
+      iframe.srcdoc = options.srcdoc;
+    } else {
+      iframe.setAttribute("src", widget.entryUrl);
+    }
+    wrapper.appendChild(iframe);
+
+    function buildInitMessage() {
+      return {
+        type: "wolfeden:cockpit-widget:init",
+        bridgeVersion: COCKPIT_WIDGET_BRIDGE_VERSION,
+        protocol: BRIDGE_PROTOCOL,
+        widgetId: widget.id,
+        widgetKey: widget.key,
+        size: widget.size,
+        refreshSec: widget.refreshSec,
+        theme: _getChatCardThemeTokens(win),
+      };
+    }
+
+    function sendInit() {
+      const cw = iframe.contentWindow;
+      if (!cw || typeof cw.postMessage !== "function") return null;
+      const msg = buildInitMessage();
+      try {
+        // Sandboxed opaque-origin iframe requires targetOrigin "*";
+        // inbound messages are strictly verified by event.source === iframe.contentWindow.
+        cw.postMessage(msg, "*");
+      } catch (_) {}
+      return msg;
+    }
+
+    function onMessage(ev) {
+      if (!ev || !ev.data || typeof ev.data !== "object") return;
+      if (!ev.source || !iframe.contentWindow || ev.source !== iframe.contentWindow) return;
+      const data = ev.data;
+
+      if (data.type === "wolfeden:cockpit-widget:ready") {
+        sendInit();
+        return;
+      }
+
+      if (data.type === "wolfeden:cockpit-widget:resize") {
+        const clamped = _clampCockpitWidgetHeight(data.height);
+        if (clamped !== null && iframe.style) {
+          iframe.style.height = clamped + "px";
+        }
+        return;
+      }
+
+      if (data.jsonrpc === "2.0" && data.protocol === BRIDGE_PROTOCOL) {
+        const method = String(data.method || "").trim();
+        const params = data.params && typeof data.params === "object" ? data.params : {};
+        if (method === "resize") {
+          const clamped = _clampCockpitWidgetHeight(params.height);
+          if (clamped === null) {
+            _bridgeReply(ev.source, data.id, null, { code: -32602, message: "Invalid height" });
+            return;
+          }
+          if (iframe.style) {
+            iframe.style.height = clamped + "px";
+          }
+          _bridgeReply(ev.source, data.id, { height: clamped }, null);
+          return;
+        }
+        if (method === "theme.read") {
+          const active = readActiveThemeTokens(doc);
+          _bridgeReply(
+            ev.source,
+            data.id,
+            {
+              theme: active.theme,
+              tokens: _getChatCardThemeTokens(win) || active.tokens,
+            },
+            null
+          );
+          return;
+        }
+      }
+    }
+
+    if (typeof iframe.addEventListener === "function") {
+      iframe.addEventListener("load", sendInit);
+    }
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("message", onMessage);
+    }
+
+    wrapper._wdCockpitWidgetSendInit = sendInit;
+    wrapper._wdCockpitWidgetDestroy = function () {
+      if (typeof iframe.removeEventListener === "function") {
+        iframe.removeEventListener("load", sendInit);
+      }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("message", onMessage);
+      }
+    };
+
+    return wrapper;
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 2B: PluginComposerActions (contributes.composerActions / plain-text)
+  // -------------------------------------------------------------------------
+
+  const COMPOSER_ACTIONS_SCHEMA = "wolfeden-plugin-composer-actions.v1";
+  const COMPOSER_ACTIONS_ROUTE_PATH = "/api/plugins/composer-actions";
+  const COMPOSER_ACTION_PLACEMENTS = Object.freeze(["composer", "palette", "both"]);
+  const COMPOSER_ACTION_PLACEMENT_SET = new Set(COMPOSER_ACTION_PLACEMENTS);
+  const COMPOSER_ACTION_KINDS = Object.freeze(["prompt_template", "rpc"]);
+  const COMPOSER_ACTION_KIND_SET = new Set(COMPOSER_ACTION_KINDS);
+
+  const RESERVED_SLASH_COMMANDS = Object.freeze([
+    "/clear",
+    "/compact",
+    "/plan",
+    "/goal",
+    "/swarm",
+    "/triage",
+    "/retro",
+    "/init",
+    "/alias",
+    "/teach-me",
+    "/learn",
+    "/boost",
+    "/browser",
+    "/schedule",
+    "/teamwork",
+    "/grill-me",
+    "/faq",
+    "/glossary",
+    "/help",
+    "/status",
+    "/reset",
+    "/recall",
+    "/propose-skill",
+  ]);
+  const RESERVED_SLASH_COMMAND_SET = new Set(RESERVED_SLASH_COMMANDS);
+
+  const _composerActionRegistry = new Map();
+  const _composerSlashRegistry = new Map();
+
+  function _validateComposerActionDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE2_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_action_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.label, 48, false)) {
+      return { ok: false, reason: "invalid_label" };
+    }
+    let description = "";
+    if (raw.description !== undefined && raw.description !== null) {
+      if (!_isSafeWave2BoundedText(raw.description, 140, true)) {
+        return { ok: false, reason: "invalid_description" };
+      }
+      description = raw.description;
+    }
+    let slashCommand = null;
+    if (raw.slashCommand !== undefined && raw.slashCommand !== null) {
+      if (typeof raw.slashCommand !== "string" || !WAVE2_SLASH_RE.test(raw.slashCommand)) {
+        return { ok: false, reason: "invalid_slash_command" };
+      }
+      if (RESERVED_SLASH_COMMAND_SET.has(raw.slashCommand)) {
+        return { ok: false, reason: "reserved_slash_command" };
+      }
+      slashCommand = raw.slashCommand;
+    }
+    const placement = raw.placement === undefined ? "both" : raw.placement;
+    if (typeof placement !== "string" || !COMPOSER_ACTION_PLACEMENT_SET.has(placement)) {
+      return { ok: false, reason: "invalid_placement" };
+    }
+    const kind = raw.kind;
+    if (typeof kind !== "string" || !COMPOSER_ACTION_KIND_SET.has(kind)) {
+      return { ok: false, reason: "invalid_kind" };
+    }
+    let promptTemplate = null;
+    let action = null;
+    if (kind === "prompt_template") {
+      if (
+        typeof raw.promptTemplate !== "string" ||
+        !raw.promptTemplate.trim() ||
+        raw.promptTemplate.length > 2000 ||
+        WAVE2_PROMPT_CONTROL_RE.test(raw.promptTemplate)
+      ) {
+        return { ok: false, reason: "invalid_prompt_template" };
+      }
+      if (raw.action !== undefined) {
+        return { ok: false, reason: "forbidden_action_field" };
+      }
+      promptTemplate = raw.promptTemplate;
+    } else if (kind === "rpc") {
+      if (typeof raw.action !== "string" || !WAVE2_RPC_ACTION_RE.test(raw.action)) {
+        return { ok: false, reason: "invalid_rpc_action" };
+      }
+      action = raw.action;
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      composerAction: Object.freeze({
+        id: id,
+        key: "composer:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        label: raw.label.trim(),
+        description: description,
+        slashCommand: slashCommand,
+        placement: placement,
+        kind: kind,
+        promptTemplate: promptTemplate,
+        action: action,
+      }),
+    };
+  }
+
+  function registerPluginComposerActions(actions, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _composerActionRegistry.clear();
+      _composerSlashRegistry.clear();
+    }
+    const registered = [];
+    const rejected = [];
+    if (!Array.isArray(actions)) {
+      rejected.push({ id: null, reason: "actions_must_be_array" });
+      return { ok: false, registered: registered, rejected: rejected };
+    }
+    for (let i = 0; i < actions.length; i += 1) {
+      const check = _validateComposerActionDescriptor(actions[i]);
+      if (!check.ok) {
+        rejected.push({
+          id: actions[i] && typeof actions[i].id === "string" ? actions[i].id : null,
+          slashCommand: actions[i] && typeof actions[i].slashCommand === "string" ? actions[i].slashCommand : null,
+          pluginId: actions[i] && typeof actions[i].pluginId === "string" ? actions[i].pluginId : null,
+          reason: check.reason,
+        });
+        continue;
+      }
+      const item = check.composerAction;
+      if (_composerActionRegistry.has(item.key)) {
+        rejected.push({
+          id: item.id,
+          slashCommand: item.slashCommand,
+          pluginId: item.pluginId,
+          reason: "duplicate_action",
+        });
+        continue;
+      }
+      if (item.slashCommand && _composerSlashRegistry.has(item.slashCommand)) {
+        rejected.push({
+          id: item.id,
+          slashCommand: item.slashCommand,
+          pluginId: item.pluginId,
+          reason: "duplicate_slash_command",
+        });
+        continue;
+      }
+      _composerActionRegistry.set(item.key, item);
+      if (item.slashCommand) {
+        _composerSlashRegistry.set(item.slashCommand, item);
+      }
+      registered.push(item);
+    }
+    return { ok: true, registered: registered, rejected: rejected };
+  }
+
+  function getRegisteredComposerActions(opts) {
+    const options = opts || {};
+    const all = Array.from(_composerActionRegistry.values());
+    const placement = typeof options.placement === "string" ? options.placement.trim() : "";
+    if (!placement || placement === "both") return all;
+    if (!COMPOSER_ACTION_PLACEMENT_SET.has(placement)) return [];
+    return all.filter(function (a) {
+      return a.placement === placement || a.placement === "both";
+    });
+  }
+
+  function matchPluginSlashCommand(rawInput) {
+    if (typeof rawInput !== "string") return null;
+    const trimmed = rawInput.trimStart();
+    if (!trimmed || trimmed.charAt(0) !== "/") return null;
+    const wsIdx = trimmed.search(/\s/);
+    const token = (wsIdx === -1 ? trimmed : trimmed.slice(0, wsIdx)).toLowerCase();
+    if (!WAVE2_SLASH_RE.test(token)) return null;
+    if (RESERVED_SLASH_COMMAND_SET.has(token)) return null;
+    return _composerSlashRegistry.get(token) || null;
+  }
+
+  function renderPluginPromptTemplate(actionOrCommand, vars) {
+    let item = null;
+    if (typeof actionOrCommand === "string") {
+      const key = actionOrCommand.trim();
+      item = _composerActionRegistry.get(key) || matchPluginSlashCommand(key);
+    } else if (actionOrCommand && typeof actionOrCommand === "object") {
+      if (typeof actionOrCommand.key === "string" && _composerActionRegistry.has(actionOrCommand.key)) {
+        item = _composerActionRegistry.get(actionOrCommand.key);
+      } else if (typeof actionOrCommand.slashCommand === "string") {
+        item = matchPluginSlashCommand(actionOrCommand.slashCommand);
+      }
+    }
+    if (!item || item.kind !== "prompt_template" || typeof item.promptTemplate !== "string") {
+      return null;
+    }
+    const cleanMap = Object.create(null);
+    if (typeof vars === "string") {
+      const cleanVal = vars.replace(WAVE2_PROMPT_CONTROL_RE, "");
+      cleanMap.input = cleanVal;
+      cleanMap.args = cleanVal;
+    } else if (vars && typeof vars === "object") {
+      const keys = Object.keys(vars);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$/.test(k)) continue;
+        const v = vars[k];
+        cleanMap[k] = v == null ? "" : String(v).replace(WAVE2_PROMPT_CONTROL_RE, "");
+      }
+    }
+    const rendered = item.promptTemplate.replace(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_-]{0,31})\s*\}\}/g, function (match, name) {
+      return Object.prototype.hasOwnProperty.call(cleanMap, name) ? cleanMap[name] : match;
+    });
+    return rendered.replace(WAVE2_PROMPT_CONTROL_RE, "");
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 2C: PluginPersonas (contributes.personas / declarative packs)
+  // -------------------------------------------------------------------------
+
+  const PERSONAS_SCHEMA = "wolfeden-plugin-personas.v1";
+  const PERSONAS_ROUTE_PATH = "/api/plugins/personas";
+  const PERSONA_AVATAR_PREFIX = "/api/plugins/personas/";
+  const PERSONA_AVATAR_URL_RE = /^\/api\/plugins\/personas\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9-]{1,47}\/avatar$/;
+
+  const RESERVED_PERSONA_IDS = Object.freeze([
+    "torin",
+    "sara",
+    "wolfe",
+    "sable",
+    "vesper",
+    "wren",
+    "lux",
+    "rook",
+    "den",
+    "human",
+    "system",
+    "all",
+  ]);
+  const RESERVED_PERSONA_ID_SET = new Set(RESERVED_PERSONA_IDS);
+
+  const _personaRegistry = new Map();
+
+  function _validatePersonaDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE2_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_persona_id" };
+    }
+    if (RESERVED_PERSONA_ID_SET.has(id)) {
+      return { ok: false, reason: "reserved_persona_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.name, 48, false)) {
+      return { ok: false, reason: "invalid_name" };
+    }
+    let tagline = "";
+    if (raw.tagline !== undefined && raw.tagline !== null) {
+      if (!_isSafeWave2BoundedText(raw.tagline, 120, true)) {
+        return { ok: false, reason: "invalid_tagline" };
+      }
+      tagline = raw.tagline;
+    }
+    let traits = [];
+    if (raw.traits !== undefined && raw.traits !== null) {
+      if (
+        !Array.isArray(raw.traits) ||
+        raw.traits.length > 8 ||
+        !raw.traits.every(function (t) { return _isSafeWave2BoundedText(t, 32, false); })
+      ) {
+        return { ok: false, reason: "invalid_traits" };
+      }
+      traits = raw.traits.map(function (t) { return t.trim(); });
+    }
+    let accentColor = null;
+    if (raw.accentColor !== undefined && raw.accentColor !== null) {
+      if (typeof raw.accentColor !== "string" || !WAVE2_HEX_COLOR_RE.test(raw.accentColor)) {
+        return { ok: false, reason: "invalid_accent_color" };
+      }
+      accentColor = raw.accentColor;
+    }
+    let avatarEmoji = null;
+    if (raw.avatarEmoji !== undefined && raw.avatarEmoji !== null) {
+      if (!_isSafeWave2BoundedText(raw.avatarEmoji, 16, false)) {
+        return { ok: false, reason: "invalid_avatar_emoji" };
+      }
+      avatarEmoji = raw.avatarEmoji;
+    }
+    let avatarUrl = null;
+    if (raw.avatarUrl !== undefined && raw.avatarUrl !== null) {
+      const expectedAvatar = PERSONA_AVATAR_PREFIX + pluginId + "/" + id + "/avatar";
+      const validAvatar = _validateWave2RouteUrl(
+        raw.avatarUrl,
+        PERSONA_AVATAR_PREFIX,
+        PERSONA_AVATAR_URL_RE,
+        expectedAvatar
+      );
+      if (!validAvatar) {
+        return { ok: false, reason: "invalid_avatar_url" };
+      }
+      avatarUrl = validAvatar;
+    }
+    let promptStyle = "";
+    if (raw.promptStyle !== undefined && raw.promptStyle !== null) {
+      if (!_isSafeWave2BoundedText(raw.promptStyle, 600, true)) {
+        return { ok: false, reason: "invalid_prompt_style" };
+      }
+      promptStyle = raw.promptStyle;
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      persona: Object.freeze({
+        id: id,
+        key: "persona:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        name: raw.name.trim(),
+        tagline: tagline,
+        traits: Object.freeze(traits),
+        accentColor: accentColor,
+        avatarEmoji: avatarEmoji,
+        avatarUrl: avatarUrl,
+        promptStyle: promptStyle,
+      }),
+    };
+  }
+
+  function registerPluginPersonas(personas, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _personaRegistry.clear();
+    }
+    const registered = [];
+    const rejected = [];
+    if (!Array.isArray(personas)) {
+      rejected.push({ id: null, reason: "personas_must_be_array" });
+      return { ok: false, registered: registered, rejected: rejected };
+    }
+    for (let i = 0; i < personas.length; i += 1) {
+      const check = _validatePersonaDescriptor(personas[i]);
+      if (!check.ok) {
+        rejected.push({
+          id: personas[i] && typeof personas[i].id === "string" ? personas[i].id : null,
+          pluginId: personas[i] && typeof personas[i].pluginId === "string" ? personas[i].pluginId : null,
+          reason: check.reason,
+        });
+        continue;
+      }
+      if (_personaRegistry.has(check.persona.id)) {
+        rejected.push({
+          id: check.persona.id,
+          pluginId: check.persona.pluginId,
+          reason: "duplicate_persona_id",
+        });
+        continue;
+      }
+      _personaRegistry.set(check.persona.id, check.persona);
+      registered.push(check.persona);
+    }
+    return { ok: true, registered: registered, rejected: rejected };
+  }
+
+  function getRegisteredPersonas() {
+    return Array.from(_personaRegistry.values());
+  }
+
   return {
     BRIDGE_PROTOCOL: BRIDGE_PROTOCOL,
     IFRAME_SANDBOX: IFRAME_SANDBOX,
@@ -1585,6 +2337,14 @@
     CHAT_CARDS_SCHEMA: CHAT_CARDS_SCHEMA,
     CHAT_CARDS_ROUTE_PATH: CHAT_CARDS_ROUTE_PATH,
     RESERVED_CHAT_CARD_FENCES: RESERVED_CHAT_CARD_FENCES,
+    COCKPIT_WIDGETS_SCHEMA: COCKPIT_WIDGETS_SCHEMA,
+    COCKPIT_WIDGETS_ROUTE_PATH: COCKPIT_WIDGETS_ROUTE_PATH,
+    COMPOSER_ACTIONS_SCHEMA: COMPOSER_ACTIONS_SCHEMA,
+    COMPOSER_ACTIONS_ROUTE_PATH: COMPOSER_ACTIONS_ROUTE_PATH,
+    RESERVED_SLASH_COMMANDS: RESERVED_SLASH_COMMANDS,
+    PERSONAS_SCHEMA: PERSONAS_SCHEMA,
+    PERSONAS_ROUTE_PATH: PERSONAS_ROUTE_PATH,
+    RESERVED_PERSONA_IDS: RESERVED_PERSONA_IDS,
     validatePluginId: validatePluginId,
     isSupportedSlot: isSupportedSlot,
     isSafeColorValue: isSafeColorValue,
@@ -1610,5 +2370,14 @@
     matchChatCardFence: matchChatCardFence,
     renderPluginChatCard: renderPluginChatCard,
     getRegisteredChatCards: getRegisteredChatCards,
+    registerPluginCockpitWidgets: registerPluginCockpitWidgets,
+    getRegisteredCockpitWidgets: getRegisteredCockpitWidgets,
+    renderPluginCockpitWidget: renderPluginCockpitWidget,
+    registerPluginComposerActions: registerPluginComposerActions,
+    getRegisteredComposerActions: getRegisteredComposerActions,
+    matchPluginSlashCommand: matchPluginSlashCommand,
+    renderPluginPromptTemplate: renderPluginPromptTemplate,
+    registerPluginPersonas: registerPluginPersonas,
+    getRegisteredPersonas: getRegisteredPersonas,
   };
 });
