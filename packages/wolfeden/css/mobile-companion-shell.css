@@ -1,5 +1,6 @@
-/* Responsive Mobile Companion Shell (wp-kzl.8, M3-C).
- * Strictly uses WolfeDen CSS custom properties (var(--...)) only.
+/* Responsive Mobile Companion Shell (wp-kzl.8, M3-C; wp-kzl.9 token sync).
+ * Strictly consumes canonical WolfeDen CSS custom properties from
+ * /css/wolfeden-tokens.css (var(--...)) only.
  * Zero hardcoded hex/rgb/hsl colors and zero external URLs.
  */
 
@@ -68,7 +69,7 @@ body {
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
-  color: var(--claude);
+  color: var(--accent);
   font-weight: 800;
   font-size: 15px;
 }
@@ -96,7 +97,7 @@ body {
   align-self: flex-start;
   margin-top: 2px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 600;
   border: 1px solid var(--border);
@@ -260,7 +261,7 @@ body {
 
 .mc-item-card.is-selected {
   background: var(--surface-2);
-  border-color: var(--claude);
+  border-color: var(--accent);
 }
 
 .mc-item-title {
@@ -306,7 +307,7 @@ body {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 700;
   border: 1px solid var(--border-strong);
@@ -381,7 +382,7 @@ body {
   width: 24px;
   height: 24px;
   flex-shrink: 0;
-  accent-color: var(--claude);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -471,7 +472,7 @@ body {
 
 .mc-tab-btn.is-active {
   background: var(--surface-2);
-  border-color: var(--claude);
+  border-color: var(--accent);
   color: var(--text);
 }
 
@@ -495,9 +496,9 @@ body {
   width: 100%;
   max-width: 420px;
   padding: 16px;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
-  background: var(--elevated);
+  background: var(--surface-elevated);
 }
 
 .mc-modal-head {
@@ -522,7 +523,7 @@ body {
 
 /* Focus visibility */
 :focus-visible {
-  outline: 2px solid var(--claude);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 

@@ -1,0 +1,139 @@
+/* ==========================================================================
+   wolfeden-tokens.css — Canonical Shared WolfeDen Design Tokens (wp-kzl.9)
+   ==========================================================================
+   Single source of truth for Dark (Warm Obsidian) and Light (Warm Editorial
+   Ivory) semantic custom properties shared across Web (`index.html`),
+   Electron desktop shell, and Mobile Companion (`/mobile`).
+
+   Specificity contract:
+   - Base Dark tokens target `:root, :root[data-theme="dark"]` (max 0,2,0).
+   - Base Light tokens target `:root[data-theme="light"], body.theme-light,
+     body.light` (max 0,2,0).
+   - Custom palettes in `css/themes.css` target
+     `:root[data-theme][data-color-theme="<id>"]` (0,3,0) and its `body`
+     descendant variant (0,3,1), so they layer cleanly on top without ever
+     being overridden by this sheet.
+   ========================================================================== */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Core surfaces & chrome */
+  --bg: #161311;
+  --bg-rail: #100d0b;
+  --sidebar: #1c1815;
+  --surface: #231e1a;
+  --surface-2: #2c2520;
+  --elevated: #2c2520;
+  --surface-elevated: var(--elevated);
+  --hover: #322a24;
+
+  /* Borders & ink */
+  --border: #383029;
+  --border-strong: #4a3f35;
+  --text: #f3ece2;
+  --muted: #b5a99b;
+  --dim: #9d9183;
+
+  /* Brand & provider accents */
+  --accent: #e89c52;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --claude: #e89c52;
+  --deepseek: #64bdd6;
+  --glm: #6bc48c;
+  --emerald: #6bc48c;
+  --codex: #74d1be;
+  --antigravity: #95baf7;
+  --qwen: #b494ef;
+
+  /* Semantic status */
+  --ok: #6bc48c;
+  --warn: #e8b85c;
+  --danger: #e47470;
+  --ctx-ok-fg: var(--ok);
+  --ctx-ok-bg: rgba(107, 196, 140, 0.14);
+  --ctx-ok-border: rgba(107, 196, 140, 0.40);
+  --ctx-warn-fg: var(--warn);
+  --ctx-warn-bg: rgba(232, 184, 92, 0.14);
+  --ctx-warn-border: rgba(232, 184, 92, 0.45);
+  --ctx-danger-fg: #f5b9b6;
+  --ctx-danger-bg: rgba(228, 116, 112, 0.18);
+  --ctx-danger-border: rgba(228, 116, 112, 0.54);
+
+  /* 3-zone tonal planes (Wave 3 parity) */
+  --zone-rail: #100d0b;
+  --zone-controls: #211c18;
+  --zone-list: #191512;
+  --zone-canvas: #14110f;
+  --plane-rail: var(--zone-rail);
+  --plane-sidebar: var(--zone-list);
+  --plane-canvas: var(--zone-canvas);
+
+  /* Radii & typography */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --mono: var(--font-mono);
+}
+
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  color-scheme: light;
+
+  /* Core surfaces & chrome */
+  --bg: #f4eee3;
+  --bg-rail: #eae3d9;
+  --sidebar: #ece3d4;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --elevated: #fffdf9;
+  --surface-elevated: var(--elevated);
+  --hover: #e7dcc9;
+
+  /* Borders & ink */
+  --border: #d6c8b4;
+  --border-strong: #bca88e;
+  --text: #241b15;
+  --muted: #57493a;
+  --dim: #665747;
+
+  /* Brand & provider accents */
+  --accent: #9a4b0b;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --claude: #9a4b0b;
+  --deepseek: #0f647c;
+  --glm: #16653a;
+  --emerald: #16653a;
+  --codex: #116656;
+  --antigravity: #1f4f9e;
+  --qwen: #5e38b0;
+
+  /* Semantic status */
+  --ok: #16653a;
+  --warn: #855606;
+  --danger: #ad2d28;
+  --ctx-ok-fg: #145c34;
+  --ctx-ok-bg: rgba(22, 101, 58, 0.11);
+  --ctx-ok-border: rgba(22, 101, 58, 0.38);
+  --ctx-warn-fg: #7a4c03;
+  --ctx-warn-bg: rgba(133, 86, 6, 0.12);
+  --ctx-warn-border: rgba(133, 86, 6, 0.42);
+  --ctx-danger-fg: #9c231e;
+  --ctx-danger-bg: rgba(173, 45, 40, 0.11);
+  --ctx-danger-border: rgba(173, 45, 40, 0.42);
+
+  /* 3-zone tonal planes (Wave 3 parity) */
+  --zone-rail: #eae3d9;
+  --zone-controls: #f9f6f1;
+  --zone-list: #f2ece3;
+  --zone-canvas: #fcfaf7;
+  --plane-rail: var(--zone-rail);
+  --plane-sidebar: var(--zone-list);
+  --plane-canvas: var(--zone-canvas);
+}
