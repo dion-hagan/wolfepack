@@ -361,6 +361,45 @@ _WAVE2_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 _SLASH_COMMAND_RE = re.compile(r"^/[a-z][a-z0-9-]{1,31}$")
 _PROMPT_TEMPLATE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
+# ---------------------------------------------------------------------------
+# wp-3qi.15: Wave 3 shared contract expansion (computeProviders,
+# guideSections, onboardingSteps, trayItems, mobileCards) — strict allowlists
+# ---------------------------------------------------------------------------
+
+MAX_COMPUTE_PROVIDERS_PER_PLUGIN = 16
+COMPUTE_PROVIDER_TRANSPORTS: frozenset[str] = frozenset({"http", "quic", "stdio"})
+COMPUTE_PROVIDER_BASE_URL_POLICIES: frozenset[str] = frozenset({
+    "localhost_only",
+    "lan_private",
+    "https_only",
+})
+COMPUTE_PROVIDER_CAPABILITIES: frozenset[str] = frozenset({
+    "build",
+    "review",
+    "chat",
+    "embed",
+})
+
+MAX_GUIDE_SECTIONS_PER_PLUGIN = 32
+GUIDE_SECTION_KINDS: frozenset[str] = frozenset({"guide", "glossary", "faq"})
+
+MAX_ONBOARDING_STEPS_PER_PLUGIN = 16
+
+MAX_TRAY_ITEMS_PER_PLUGIN = 16
+TRAY_ITEM_ACTION_KINDS: frozenset[str] = frozenset({"open_path", "rpc"})
+
+MAX_MOBILE_CARDS_PER_PLUGIN = 16
+MOBILE_CARD_SLOT_ID = "mobile.card"
+
+# Wave 3 contribution ids: lowercase alphanumerics plus '_' and '-', starting
+# with an alphanumeric, 1..48 chars total.
+_WAVE3_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+# Compute-provider health-check target: 'rpc:<method>', 5..80 chars total.
+_WAVE3_HEALTH_RPC_RE = re.compile(r"^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,75}$")
+# In-app navigation targets (tray openPath / onboarding actionHref) are capped
+# well above any real route length.
+_WAVE3_NAV_HREF_MAX_LEN = 500
+
 # wp-3qi.2: RLock so the slot-bindings read-modify-write helpers can hold the
 # store lock across load()/save() (which also acquire it) without self-deadlock.
 _FILE_LOCK = threading.RLock()
@@ -2044,6 +2083,558 @@ def _validate_personas(personas: Any, field: str, err) -> None:
 
 
 # ---------------------------------------------------------------------------
+# wp-3qi.15: Wave 3 contribution validators (computeProviders, guideSections,
+# onboardingSteps, trayItems, mobileCards). Every enum membership check is
+# guarded by isinstance(..., str) first so unhashable list/dict JSON payloads
+# can never raise TypeError, and every integer field rejects bool.
+# ---------------------------------------------------------------------------
+
+
+def _is_safe_wave3_markdown(value: Any, *, max_len: int) -> bool:
+    """Plain-text markdown guard: bounded length, no HTML angle brackets, and
+    control characters limited to '\\n' and '\\t' (NUL, CR and other C0 control
+    characters rejected)."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if len(value) > max_len:
+        return False
+    if "<" in value or ">" in value:
+        return False
+    if _PROMPT_TEMPLATE_CONTROL_RE.search(value):
+        return False
+    return True
+
+
+def _validate_wave3_rel_path(entry: Any, *, label: str, allowed_exts: tuple[str, ...]) -> str | None:
+    """Validate a Wave 3 safe relative file path (``.md``/``.html`` assets):
+    no scheme/drive, no backslash, no '..' traversal, no query/fragment, no
+    percent-encoded traversal, and a required file extension."""
+    if not isinstance(entry, str):
+        return f"{label} must be a string"
+    if _THEME_CONTROL_RE.search(entry):
+        return f"{label} {entry!r} must not contain control characters"
+    raw = entry.strip()
+    if not raw:
+        return f"{label} {entry!r} must be a non-empty relative path"
+    if "\\" in raw:
+        return f"{label} {entry!r} must not contain backslashes"
+    if _URI_SCHEME_RE.match(raw):
+        return f"{label} {entry!r} must not include a URI scheme or drive prefix"
+    if "?" in raw or "#" in raw:
+        return f"{label} {entry!r} must not include query or fragment characters"
+    current = raw
+    for _ in range(3):
+        if _PERCENT_TRAVERSAL_RE.search(current):
+            return f"{label} {entry!r} contains percent-encoded traversal characters"
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        current = decoded
+        if ".." in current or "\\" in current or _THEME_CONTROL_RE.search(current):
+            return f"{label} {entry!r} decodes to disallowed traversal characters"
+    norm = normalize_repo_rel_path(raw)
+    if norm is None:
+        return f"{label} {entry!r} must be a safe relative path without '..'"
+    if not norm.lower().endswith(allowed_exts):
+        ext_list = ", ".join(repr(ext) for ext in allowed_exts)
+        return f"{label} {entry!r} must end with one of {ext_list}"
+    return None
+
+
+def _validate_internal_nav_href(value: Any, *, label: str, allow_fragment: bool) -> str | None:
+    """Validate an in-app navigation target: starts with '/' (or '#' when
+    ``allow_fragment``), never '//', '..', a backslash, a URI scheme or
+    percent-encoded traversal, and stays bounded in length."""
+    if not isinstance(value, str):
+        return f"{label} must be a string"
+    if _THEME_CONTROL_RE.search(value):
+        return f"{label} {value!r} must not contain control characters"
+    raw = value.strip()
+    if not raw:
+        return f"{label} {value!r} must be a non-empty in-app path"
+    if len(raw) > _WAVE3_NAV_HREF_MAX_LEN:
+        return f"{label} {value!r} must be at most {_WAVE3_NAV_HREF_MAX_LEN} chars"
+    if raw.startswith("#"):
+        if not allow_fragment:
+            return f"{label} {value!r} must start with '/'"
+        if len(raw) < 2:
+            return f"{label} {value!r} must name a fragment target"
+    elif not raw.startswith("/"):
+        suffix = " or '#'" if allow_fragment else ""
+        return f"{label} {value!r} must start with '/'{suffix}"
+    if "//" in raw:
+        return f"{label} {value!r} must not contain '//'"
+    if ".." in raw:
+        return f"{label} {value!r} must not contain '..'"
+    if "\\" in raw:
+        return f"{label} {value!r} must not contain backslashes"
+    if _PERCENT_TRAVERSAL_RE.search(raw):
+        return f"{label} {value!r} contains percent-encoded traversal characters"
+    return None
+
+
+def _validate_compute_providers(providers: Any, field: str, err) -> None:
+    """Validate ``contributes.computeProviders`` (compute engine adapters).
+    The whole array is gated by the caller on runtime.kind == 'subprocess_rpc'
+    and the 'compute.provider' contract surface."""
+    if not isinstance(providers, list):
+        err("INVALID_COMPUTE_PROVIDERS", field, "contributes.computeProviders must be a list")
+        return
+    if len(providers) > MAX_COMPUTE_PROVIDERS_PER_PLUGIN:
+        err(
+            "TOO_MANY_COMPUTE_PROVIDERS",
+            field,
+            f"a plugin may contribute at most {MAX_COMPUTE_PROVIDERS_PER_PLUGIN} computeProviders, got {len(providers)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, provider in enumerate(providers):
+        pfield = f"{field}[{idx}]"
+        if not isinstance(provider, dict):
+            err("INVALID_COMPUTE_PROVIDER", pfield, "computeProvider entry must be an object")
+            continue
+
+        pid = provider.get("id")
+        if not isinstance(pid, str) or not _WAVE3_ID_RE.fullmatch(pid):
+            err(
+                "INVALID_COMPUTE_PROVIDER_ID",
+                f"{pfield}.id",
+                f"computeProvider id {pid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif pid in seen_ids:
+            err(
+                "DUPLICATE_COMPUTE_PROVIDER_ID",
+                f"{pfield}.id",
+                f"computeProvider id {pid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(pid)
+
+        if not _is_safe_bounded_text(provider.get("label"), max_len=60):
+            err(
+                "INVALID_COMPUTE_PROVIDER_LABEL",
+                f"{pfield}.label",
+                "label must be a non-empty string <= 60 chars without '<', '>', or control characters",
+            )
+
+        transport = provider.get("transport")
+        if not isinstance(transport, str) or transport not in COMPUTE_PROVIDER_TRANSPORTS:
+            err(
+                "INVALID_COMPUTE_PROVIDER_TRANSPORT",
+                f"{pfield}.transport",
+                f"transport must be one of {sorted(COMPUTE_PROVIDER_TRANSPORTS)}, got {transport!r}",
+            )
+
+        if "baseUrlPolicy" in provider:
+            policy = provider["baseUrlPolicy"]
+            if not isinstance(policy, str) or policy not in COMPUTE_PROVIDER_BASE_URL_POLICIES:
+                err(
+                    "INVALID_COMPUTE_PROVIDER_BASE_URL_POLICY",
+                    f"{pfield}.baseUrlPolicy",
+                    f"baseUrlPolicy must be one of {sorted(COMPUTE_PROVIDER_BASE_URL_POLICIES)} (default 'localhost_only'), got {policy!r}",
+                )
+
+        if "capabilities" not in provider:
+            err(
+                "INVALID_COMPUTE_PROVIDER_CAPABILITIES",
+                f"{pfield}.capabilities",
+                f"capabilities must be a non-empty list of unique strings from {sorted(COMPUTE_PROVIDER_CAPABILITIES)}",
+            )
+        else:
+            capabilities = provider["capabilities"]
+            if not isinstance(capabilities, list) or not capabilities:
+                err(
+                    "INVALID_COMPUTE_PROVIDER_CAPABILITIES",
+                    f"{pfield}.capabilities",
+                    f"capabilities must be a non-empty list of unique strings from {sorted(COMPUTE_PROVIDER_CAPABILITIES)}",
+                )
+            else:
+                seen_caps: set[str] = set()
+                for cidx, cap in enumerate(capabilities):
+                    if not isinstance(cap, str) or cap not in COMPUTE_PROVIDER_CAPABILITIES:
+                        err(
+                            "INVALID_COMPUTE_PROVIDER_CAPABILITIES",
+                            f"{pfield}.capabilities[{cidx}]",
+                            f"capability {cap!r} must be one of {sorted(COMPUTE_PROVIDER_CAPABILITIES)}",
+                        )
+                    elif cap in seen_caps:
+                        err(
+                            "DUPLICATE_COMPUTE_PROVIDER_CAPABILITY",
+                            f"{pfield}.capabilities[{cidx}]",
+                            f"capability {cap!r} is duplicated",
+                        )
+                    else:
+                        seen_caps.add(cap)
+
+        if "maxConcurrency" in provider:
+            conc = provider["maxConcurrency"]
+            if isinstance(conc, bool) or not isinstance(conc, int) or conc < 1 or conc > 16:
+                err(
+                    "INVALID_COMPUTE_PROVIDER_MAX_CONCURRENCY",
+                    f"{pfield}.maxConcurrency",
+                    f"maxConcurrency must be an integer between 1 and 16 (default 2), got {conc!r}",
+                )
+
+        hc = provider.get("healthCheckRpc")
+        if not isinstance(hc, str) or not _WAVE3_HEALTH_RPC_RE.fullmatch(hc):
+            err(
+                "INVALID_COMPUTE_PROVIDER_HEALTH_CHECK_RPC",
+                f"{pfield}.healthCheckRpc",
+                "healthCheckRpc must be an 'rpc:<method>' string of 5..80 chars",
+            )
+
+
+def _validate_guide_sections(guide_sections: Any, field: str, err) -> None:
+    """Validate ``contributes.guideSections`` (Living Guide / Glossary / FAQ
+    sections). Pure declarative metadata: allowed on both runtimes."""
+    if not isinstance(guide_sections, list):
+        err("INVALID_GUIDE_SECTIONS", field, "contributes.guideSections must be a list")
+        return
+    if len(guide_sections) > MAX_GUIDE_SECTIONS_PER_PLUGIN:
+        err(
+            "TOO_MANY_GUIDE_SECTIONS",
+            field,
+            f"a plugin may contribute at most {MAX_GUIDE_SECTIONS_PER_PLUGIN} guideSections, got {len(guide_sections)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, section in enumerate(guide_sections):
+        sfield = f"{field}[{idx}]"
+        if not isinstance(section, dict):
+            err("INVALID_GUIDE_SECTION", sfield, "guideSection entry must be an object")
+            continue
+
+        sid = section.get("id")
+        if not isinstance(sid, str) or not _WAVE3_ID_RE.fullmatch(sid):
+            err(
+                "INVALID_GUIDE_SECTION_ID",
+                f"{sfield}.id",
+                f"guideSection id {sid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif sid in seen_ids:
+            err(
+                "DUPLICATE_GUIDE_SECTION_ID",
+                f"{sfield}.id",
+                f"guideSection id {sid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(sid)
+
+        if not _is_safe_bounded_text(section.get("title"), max_len=80):
+            err(
+                "INVALID_GUIDE_SECTION_TITLE",
+                f"{sfield}.title",
+                "title must be a non-empty string <= 80 chars without '<', '>', or control characters",
+            )
+
+        if "section" in section:
+            kind = section["section"]
+            if not isinstance(kind, str) or kind not in GUIDE_SECTION_KINDS:
+                err(
+                    "INVALID_GUIDE_SECTION_KIND",
+                    f"{sfield}.section",
+                    f"section must be one of {sorted(GUIDE_SECTION_KINDS)} (default 'guide'), got {kind!r}",
+                )
+
+        if "order" in section:
+            order = section["order"]
+            if isinstance(order, bool) or not isinstance(order, int) or order < 0 or order > 10000:
+                err(
+                    "INVALID_GUIDE_SECTION_ORDER",
+                    f"{sfield}.order",
+                    f"order must be an integer between 0 and 10000 (default 100), got {order!r}",
+                )
+
+        if "summary" in section and not _is_safe_bounded_text(section["summary"], max_len=240):
+            err(
+                "INVALID_GUIDE_SECTION_SUMMARY",
+                f"{sfield}.summary",
+                "summary must be a non-empty string <= 240 chars without '<', '>', or control characters",
+            )
+
+        has_markdown = "markdown" in section
+        has_entry = "entry" in section
+        if not has_markdown and not has_entry:
+            err(
+                "INVALID_GUIDE_SECTION_CONTENT",
+                sfield,
+                "guideSection must define at least one of 'markdown' or 'entry'",
+            )
+        if has_markdown and not _is_safe_wave3_markdown(section["markdown"], max_len=16000):
+            err(
+                "INVALID_GUIDE_SECTION_MARKDOWN",
+                f"{sfield}.markdown",
+                "markdown must be a plain-text string <= 16000 chars without '<', '>', NUL or control characters except '\\n'/'\\t'",
+            )
+        if has_entry:
+            entry_err = _validate_wave3_rel_path(
+                section["entry"],
+                label="guideSection entry",
+                allowed_exts=(".md",),
+            )
+            if entry_err is not None:
+                err("INVALID_GUIDE_SECTION_ENTRY", f"{sfield}.entry", entry_err)
+
+
+def _validate_onboarding_steps(steps: Any, field: str, err) -> None:
+    """Validate ``contributes.onboardingSteps`` (guided onboarding checklists).
+    Pure declarative metadata: allowed on both runtimes."""
+    if not isinstance(steps, list):
+        err("INVALID_ONBOARDING_STEPS", field, "contributes.onboardingSteps must be a list")
+        return
+    if len(steps) > MAX_ONBOARDING_STEPS_PER_PLUGIN:
+        err(
+            "TOO_MANY_ONBOARDING_STEPS",
+            field,
+            f"a plugin may contribute at most {MAX_ONBOARDING_STEPS_PER_PLUGIN} onboardingSteps, got {len(steps)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, step in enumerate(steps):
+        stfield = f"{field}[{idx}]"
+        if not isinstance(step, dict):
+            err("INVALID_ONBOARDING_STEP", stfield, "onboardingStep entry must be an object")
+            continue
+
+        sid = step.get("id")
+        if not isinstance(sid, str) or not _WAVE3_ID_RE.fullmatch(sid):
+            err(
+                "INVALID_ONBOARDING_STEP_ID",
+                f"{stfield}.id",
+                f"onboardingStep id {sid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif sid in seen_ids:
+            err(
+                "DUPLICATE_ONBOARDING_STEP_ID",
+                f"{stfield}.id",
+                f"onboardingStep id {sid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(sid)
+
+        if not _is_safe_bounded_text(step.get("title"), max_len=80):
+            err(
+                "INVALID_ONBOARDING_STEP_TITLE",
+                f"{stfield}.title",
+                "title must be a non-empty string <= 80 chars without '<', '>', or control characters",
+            )
+
+        if not _is_safe_bounded_text(step.get("description"), max_len=320):
+            err(
+                "INVALID_ONBOARDING_STEP_DESCRIPTION",
+                f"{stfield}.description",
+                "description must be a non-empty string <= 320 chars without '<', '>', or control characters",
+            )
+
+        if "order" in step:
+            order = step["order"]
+            if isinstance(order, bool) or not isinstance(order, int) or order < 0 or order > 10000:
+                err(
+                    "INVALID_ONBOARDING_STEP_ORDER",
+                    f"{stfield}.order",
+                    f"order must be an integer between 0 and 10000 (default 100), got {order!r}",
+                )
+
+        if "actionLabel" in step and not _is_safe_bounded_text(step["actionLabel"], max_len=40):
+            err(
+                "INVALID_ONBOARDING_STEP_ACTION_LABEL",
+                f"{stfield}.actionLabel",
+                "actionLabel must be a non-empty string <= 40 chars without '<', '>', or control characters",
+            )
+
+        if "actionHref" in step:
+            href_err = _validate_internal_nav_href(
+                step["actionHref"],
+                label="onboardingStep actionHref",
+                allow_fragment=True,
+            )
+            if href_err is not None:
+                err("INVALID_ONBOARDING_STEP_ACTION_HREF", f"{stfield}.actionHref", href_err)
+
+
+def _validate_tray_items(tray_items: Any, field: str, runtime_kind: Any, err) -> None:
+    """Validate ``contributes.trayItems`` (desktop tray items). 'open_path'
+    items are declarative-safe; 'rpc' items strictly require subprocess_rpc."""
+    if not isinstance(tray_items, list):
+        err("INVALID_TRAY_ITEMS", field, "contributes.trayItems must be a list")
+        return
+    if len(tray_items) > MAX_TRAY_ITEMS_PER_PLUGIN:
+        err(
+            "TOO_MANY_TRAY_ITEMS",
+            field,
+            f"a plugin may contribute at most {MAX_TRAY_ITEMS_PER_PLUGIN} trayItems, got {len(tray_items)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(tray_items):
+        ifield = f"{field}[{idx}]"
+        if not isinstance(item, dict):
+            err("INVALID_TRAY_ITEM", ifield, "trayItem entry must be an object")
+            continue
+
+        iid = item.get("id")
+        if not isinstance(iid, str) or not _WAVE3_ID_RE.fullmatch(iid):
+            err(
+                "INVALID_TRAY_ITEM_ID",
+                f"{ifield}.id",
+                f"trayItem id {iid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif iid in seen_ids:
+            err(
+                "DUPLICATE_TRAY_ITEM_ID",
+                f"{ifield}.id",
+                f"trayItem id {iid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(iid)
+
+        if not _is_safe_bounded_text(item.get("label"), max_len=48):
+            err(
+                "INVALID_TRAY_ITEM_LABEL",
+                f"{ifield}.label",
+                "label must be a non-empty string <= 48 chars without '<', '>', or control characters",
+            )
+
+        if "order" in item:
+            order = item["order"]
+            if isinstance(order, bool) or not isinstance(order, int) or order < 0 or order > 10000:
+                err(
+                    "INVALID_TRAY_ITEM_ORDER",
+                    f"{ifield}.order",
+                    f"order must be an integer between 0 and 10000 (default 100), got {order!r}",
+                )
+
+        action_kind = item.get("actionKind")
+        if not isinstance(action_kind, str) or action_kind not in TRAY_ITEM_ACTION_KINDS:
+            err(
+                "INVALID_TRAY_ITEM_ACTION_KIND",
+                f"{ifield}.actionKind",
+                f"actionKind must be one of {sorted(TRAY_ITEM_ACTION_KINDS)}, got {action_kind!r}",
+            )
+            continue
+
+        if action_kind == "open_path":
+            if "rpcMethod" in item:
+                err(
+                    "INVALID_TRAY_ITEM_FORBIDDEN_RPC_METHOD",
+                    f"{ifield}.rpcMethod",
+                    "trayItem with actionKind 'open_path' must not define 'rpcMethod'",
+                )
+            path_err = _validate_internal_nav_href(
+                item.get("openPath"),
+                label="trayItem openPath",
+                allow_fragment=False,
+            )
+            if path_err is not None:
+                err("INVALID_TRAY_ITEM_OPEN_PATH", f"{ifield}.openPath", path_err)
+        else:  # action_kind == 'rpc'
+            if runtime_kind == "declarative":
+                err(
+                    "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                    f"{ifield}.actionKind",
+                    "declarative runtime plugins execute no code and cannot contribute trayItems with actionKind 'rpc'",
+                )
+            if "openPath" in item:
+                err(
+                    "INVALID_TRAY_ITEM_FORBIDDEN_OPEN_PATH",
+                    f"{ifield}.openPath",
+                    "trayItem with actionKind 'rpc' must not define 'openPath'",
+                )
+            method = item.get("rpcMethod")
+            if not isinstance(method, str) or not _RPC_ACTION_RE.fullmatch(method):
+                err(
+                    "INVALID_TRAY_ITEM_RPC_METHOD",
+                    f"{ifield}.rpcMethod",
+                    f"trayItem rpcMethod {method!r} must match '^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{{0,63}}$'",
+                )
+
+
+def _validate_mobile_cards(mobile_cards: Any, field: str, err) -> None:
+    """Validate ``contributes.mobileCards`` (mobile companion cards). The whole
+    array is gated by the caller on runtime.kind == 'subprocess_rpc' and the
+    'ui.companion_cards' contract surface."""
+    if not isinstance(mobile_cards, list):
+        err("INVALID_MOBILE_CARDS", field, "contributes.mobileCards must be a list")
+        return
+    if len(mobile_cards) > MAX_MOBILE_CARDS_PER_PLUGIN:
+        err(
+            "TOO_MANY_MOBILE_CARDS",
+            field,
+            f"a plugin may contribute at most {MAX_MOBILE_CARDS_PER_PLUGIN} mobileCards, got {len(mobile_cards)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, card in enumerate(mobile_cards):
+        cfield = f"{field}[{idx}]"
+        if not isinstance(card, dict):
+            err("INVALID_MOBILE_CARD", cfield, "mobileCard entry must be an object")
+            continue
+
+        cid = card.get("id")
+        if not isinstance(cid, str) or not _WAVE3_ID_RE.fullmatch(cid):
+            err(
+                "INVALID_MOBILE_CARD_ID",
+                f"{cfield}.id",
+                f"mobileCard id {cid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif cid in seen_ids:
+            err(
+                "DUPLICATE_MOBILE_CARD_ID",
+                f"{cfield}.id",
+                f"mobileCard id {cid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(cid)
+
+        if not _is_safe_bounded_text(card.get("title"), max_len=60):
+            err(
+                "INVALID_MOBILE_CARD_TITLE",
+                f"{cfield}.title",
+                "title must be a non-empty string <= 60 chars without '<', '>', or control characters",
+            )
+
+        entry_err = _validate_wave3_rel_path(
+            card.get("entry"),
+            label="mobileCard entry",
+            allowed_exts=(".html",),
+        )
+        if entry_err is not None:
+            err("INVALID_MOBILE_CARD_ENTRY", f"{cfield}.entry", entry_err)
+
+        if "priority" in card:
+            prio = card["priority"]
+            if isinstance(prio, bool) or not isinstance(prio, int) or prio < 0 or prio > 1000:
+                err(
+                    "INVALID_MOBILE_CARD_PRIORITY",
+                    f"{cfield}.priority",
+                    f"priority must be an integer between 0 and 1000 (default 100), got {prio!r}",
+                )
+
+        if "refreshSec" in card:
+            rsec = card["refreshSec"]
+            if isinstance(rsec, bool) or not isinstance(rsec, int) or rsec < 0 or rsec > 3600:
+                err(
+                    "INVALID_MOBILE_CARD_REFRESH_SEC",
+                    f"{cfield}.refreshSec",
+                    f"refreshSec must be an integer between 0 and 3600 (default 60), got {rsec!r}",
+                )
+
+        if "slot" in card and (
+            not isinstance(card["slot"], str) or card["slot"] != MOBILE_CARD_SLOT_ID
+        ):
+            err(
+                "INVALID_MOBILE_CARD_SLOT",
+                f"{cfield}.slot",
+                f"mobileCard slot must be {MOBILE_CARD_SLOT_ID!r}, got {card['slot']!r}",
+            )
+
+
+# ---------------------------------------------------------------------------
 # Static manifest validator (zero plugin code execution)
 # ---------------------------------------------------------------------------
 
@@ -2337,6 +2928,85 @@ def validate_manifest(
             personas = contributes.get("personas")
             if personas is not None:
                 _validate_personas(personas, "contributes.personas", err)
+
+            # Compute providers (wp-3qi.15): local/LAN/remote compute engine
+            # adapters. Strictly subprocess_rpc (a provider is an RPC endpoint
+            # this session dials); requires the 'compute.provider' surface.
+            compute_providers = contributes.get("computeProviders")
+            if compute_providers is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.computeProviders",
+                        "declarative runtime plugins execute no code and cannot contribute computeProviders",
+                    )
+                elif not isinstance(contracts, dict) or "compute.provider" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.compute.provider",
+                        "contributes.computeProviders requires the 'compute.provider' contract surface in contracts",
+                    )
+                else:
+                    _validate_compute_providers(compute_providers, "contributes.computeProviders", err)
+
+            # Living guide sections & onboarding steps (wp-3qi.15): plain
+            # declarative metadata (allowed on both runtimes); requires the
+            # 'ui.guide_extensions' surface.
+            guide_sections = contributes.get("guideSections")
+            if guide_sections is not None:
+                if not isinstance(contracts, dict) or "ui.guide_extensions" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.ui.guide_extensions",
+                        "contributes.guideSections requires the 'ui.guide_extensions' contract surface in contracts",
+                    )
+                else:
+                    _validate_guide_sections(guide_sections, "contributes.guideSections", err)
+
+            onboarding_steps = contributes.get("onboardingSteps")
+            if onboarding_steps is not None:
+                if not isinstance(contracts, dict) or "ui.guide_extensions" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.ui.guide_extensions",
+                        "contributes.onboardingSteps requires the 'ui.guide_extensions' contract surface in contracts",
+                    )
+                else:
+                    _validate_onboarding_steps(onboarding_steps, "contributes.onboardingSteps", err)
+
+            # Desktop tray items (wp-3qi.15): 'open_path' items are
+            # declarative-safe; actionKind 'rpc' strictly requires
+            # subprocess_rpc. Requires the 'ui.companion_cards' surface.
+            tray_items = contributes.get("trayItems")
+            if tray_items is not None:
+                if not isinstance(contracts, dict) or "ui.companion_cards" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.ui.companion_cards",
+                        "contributes.trayItems requires the 'ui.companion_cards' contract surface in contracts",
+                    )
+                else:
+                    _validate_tray_items(tray_items, "contributes.trayItems", runtime_kind, err)
+
+            # Mobile companion cards (wp-3qi.15): sandboxed iframe card
+            # renderers; strictly subprocess_rpc. Requires the
+            # 'ui.companion_cards' surface.
+            mobile_cards = contributes.get("mobileCards")
+            if mobile_cards is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.mobileCards",
+                        "declarative runtime plugins execute no code and cannot contribute mobileCards",
+                    )
+                elif not isinstance(contracts, dict) or "ui.companion_cards" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.ui.companion_cards",
+                        "contributes.mobileCards requires the 'ui.companion_cards' contract surface in contracts",
+                    )
+                else:
+                    _validate_mobile_cards(mobile_cards, "contributes.mobileCards", err)
 
             # Hooks: cannot weaken or claim immutable Gate 0 hooks / priority 0.
             hooks = contributes.get("hooks")
@@ -3361,6 +4031,17 @@ __all__ = [
     "MAX_PERSONAS_PER_PLUGIN",
     "RESERVED_PERSONA_IDS",
     "ALLOWED_PERSONA_AVATAR_EXTS",
+    "MAX_COMPUTE_PROVIDERS_PER_PLUGIN",
+    "COMPUTE_PROVIDER_TRANSPORTS",
+    "COMPUTE_PROVIDER_BASE_URL_POLICIES",
+    "COMPUTE_PROVIDER_CAPABILITIES",
+    "MAX_GUIDE_SECTIONS_PER_PLUGIN",
+    "GUIDE_SECTION_KINDS",
+    "MAX_ONBOARDING_STEPS_PER_PLUGIN",
+    "MAX_TRAY_ITEMS_PER_PLUGIN",
+    "TRAY_ITEM_ACTION_KINDS",
+    "MAX_MOBILE_CARDS_PER_PLUGIN",
+    "MOBILE_CARD_SLOT_ID",
     "normalize_theme_token_key",
     "is_safe_css_color",
     "is_safe_theme_length",
