@@ -636,7 +636,7 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
     ):
         assert required_copy in landing_html, f"Missing expected / copy: {required_copy!r}"
 
-    # wp-643.35 + wp-643.36: dotted-amber .term tooltips (shell container + all 8 terms including Runtime)
+    # wp-643.35 + wp-643.36 + wp-643.37: dotted-amber .term tooltips (shell container + all 10 terms)
     assert '<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>' in landing_html
     expected_terms = (
         "Runtime",
@@ -647,6 +647,8 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
         "harness",
         "Agent OS",
         "local silicon",
+        "decentralized federation",
+        "idle compute",
     )
     found_terms = set(re.findall(r'<button[^>]*class="term"[^>]*data-term="([^"]+)"', landing_html))
     for term in expected_terms:
@@ -699,6 +701,95 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
                 f'Citation link missing rel="noopener noreferrer": {match}'
             )
             assert match["target"] == "_blank", f"Citation link should open in new tab: {match}"
+
+
+def test_landing_federation_populist_datacenter_section(
+    built_dist: pathlib.Path,
+) -> None:
+    """Verify wp-643.37 Decentralized Federation / Populist Data Center section, roadmap honesty & CSS."""
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+
+    # Section anchor & placement after Section 04 (#architecture) and before #s5 / #product-preview
+    assert 'id="federation"' in landing_html
+    arch_pos = landing_html.index('id="architecture"')
+    fed_pos = landing_html.index('id="federation"')
+    s5_pos = landing_html.index('id="s5"')
+    preview_pos = landing_html.index('id="product-preview"')
+    assert arch_pos < fed_pos < s5_pos < preview_pos, (
+        "Expected #federation after #architecture and before #s5 and #product-preview"
+    )
+
+    # TOC rail includes #federation link
+    assert 'href="#federation"' in landing_html
+    assert "The Populist Data Center" in landing_html
+
+    # Slice the federation section itself for focused copy & honesty checks
+    fed_end = landing_html.index("</section>", fed_pos)
+    fed_html = landing_html[fed_pos:fed_end]
+    fed_lower = fed_html.lower()
+
+    # Zero occurrences of "manifesto", zero inline styles
+    assert "manifesto" not in fed_lower
+    assert re.search(r"\bstyle\s*=", fed_html, re.IGNORECASE) is None
+
+    # Core populist data center & idle-silicon thesis
+    for phrase in (
+        "North-Star Roadmap // The Populist Data Center",
+        "Populist Data Center",
+        "idle 18+ hours a day",
+        "compute credits",
+        "three-company monopoly",
+        "01 // Idle Silicon",
+        "02 // Clean Footprint",
+        "03 // People-Owned",
+    ):
+        assert phrase in fed_html, f"Missing required federation copy: {phrase!r}"
+
+    # Environmental thesis front-and-center
+    for env_term in (
+        "rooftop solar",
+        "home batteries",
+        "farmland",
+        "water tables",
+        "planet-cooker",
+        "hyperscaler",
+    ):
+        assert env_term in fed_lower, f"Missing environmental thesis term: {env_term!r}"
+
+    # Honest roadmap framing: Today (local + private LAN PackWire) vs Next (not live/GA yet)
+    assert "Available Today" in fed_html
+    assert "PackWire" in fed_html
+    assert "Building Next" in fed_html
+    assert "North-Star Roadmap" in fed_html
+    assert "not live or ga yet" in fed_lower
+    assert "public federation is now live" not in fed_lower
+    assert "federation is generally available" not in fed_lower
+
+    # Dotted-amber .term tooltips inside #federation with valid /docs/concepts/ targets
+    fed_terms = re.findall(
+        r'<button[^>]*class="term"[^>]*data-term="([^"]+)"[^>]*data-href="([^"]+)"',
+        fed_html,
+    )
+    fed_term_names = {name for name, _ in fed_terms}
+    assert {"decentralized federation", "idle compute"}.issubset(fed_term_names), (
+        f"Expected federation & idle compute .term tooltips, got {fed_term_names}"
+    )
+    for _name, href in fed_terms:
+        assert (built_dist / href.lstrip("/") / "index.html").is_file(), (
+            f"Broken federation tooltip href: {href}"
+        )
+
+    # Compiled CSS includes de-pilled hairline classes and light-theme overrides
+    styles_css = (built_dist / "static" / "styles.css").read_text(encoding="utf-8")
+    for selector in (
+        ".federation-section",
+        ".federation-pillars",
+        ".federation-roadmap",
+        ".federation-stage.is-today",
+        ".federation-stage.is-next",
+        '[data-theme="light"] .federation-pillar-num',
+    ):
+        assert selector in styles_css, f"Missing CSS rule in dist/static/styles.css: {selector}"
 
 
 def test_wolfeden_product_screenshots_embedded_and_theme_aware(
