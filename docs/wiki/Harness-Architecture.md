@@ -4,6 +4,8 @@
 
 ![Under the Hood: WolfePack & WolfeDen Harness Architecture](assets/harness-architecture.svg)
 
+> **See the architecture move.** This end-to-end flow — CEO prompt → Beads → Bridge → Beta worktree → $0 Pups → Gate-0 fence → reviews → CI → Tier-3 CEO card → merge — runs inside WolfeDen as a live interactive circle-node execution tree: [http://127.0.0.1:4100/about#assembly-line](http://127.0.0.1:4100/about#assembly-line) and the Start Here page of [http://127.0.0.1:4100/guide](http://127.0.0.1:4100/guide). GitHub strips `<script>` tags in Markdown, so the animated tree runs inside the app only.
+
 ---
 
 ## 1. Design Philosophy: Zero-Dependency Core, Mechanical Enforcement

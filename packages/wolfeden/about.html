@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<link rel="stylesheet" href="/css/adlc-tree.css">
 <script>
 /* Apply the saved theme before first paint so the page never flashes wrong theme. */
 (function () {
@@ -1107,6 +1108,10 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
       <p class="section-sub">One idea, five stations, two directions of travel. Press play to watch a Bead move from intent to <span class="mono">main</span>, switch scenarios to see what an escalation looks like, and click any station or protocol packet to inspect the exact envelope that carries the trust.</p>
     </div>
 
+    <!-- Shared interactive ADLC execution tree (Bead wp-06a.97): one component,
+         mounted from /css/adlc-tree.css + /js/adlc-tree.js (same build as /guide). -->
+    <div id="aboutAdlcTreeMount" class="adlc-tree-mount" data-adlc-tree="sprint-walkthrough"></div>
+
     <div class="assembly-card">
       <div class="assembly-controls" id="assemblyControls">
         <div class="segmented" role="group" aria-label="Assembly line scenario">
@@ -1958,5 +1963,6 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
   if (state.playing) state.timer = setInterval(advance, STEP_MS);
 })();
 </script>
+<script src="/js/adlc-tree.js" defer></script>
 </body>
 </html>

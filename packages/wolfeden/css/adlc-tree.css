@@ -1,0 +1,633 @@
+/* WolfeDen shared ADLC execution tree (Bead wp-06a.97)
+ *
+ * ONE shared stylesheet for the circle-node "Team Billing Export & Slack Spend
+ * Alerts" execution tree built by js/adlc-tree.js. Mounted on /about
+ * (#assembly-line) and /guide (Start Here #page-home) from the same
+ * [data-adlc-tree] containers — zero duplication, zero inline copy.
+ *
+ * Scoping contract:
+ *  - every rule below is scoped under .adlc-tree-root (the wrapper the module
+ *    injects inside the host's [data-adlc-tree] mount point) or uses an
+ *    adlc- prefixed class, so nothing leaks into or overrides the host page's
+ *    .btn, body, :root or any other rule on /about or /guide;
+ *  - keyframe names are adlc- prefixed (adlc-flow-dash, adlc-pulse-ring);
+ *  - the palette is a set of --adlc-* custom properties defined on
+ *    .adlc-tree-root only. Each one consumes the host page token when it
+ *    exists (var(--bg, ...), var(--accent, var(--sky, ...)),
+ *    var(--danger, var(--coral, ...)) ...) so the tree syncs automatically
+ *    with the WolfeDen dark/light themes, with the verified prototype
+ *    palette as the fallback for hosts that define no tokens.
+ *  - light-theme overrides are repeated for all three host selectors
+ *    (:root[data-theme="light"], body.theme-light, body.light) so #aboutThemeToggle
+ *    and the /guide theme toggle restyle the tree instantly.
+ *
+ * Responsive: the SVG keeps its 1160x1000 viewBox and scales with width; the
+ * stage scrolls internally (overflow-x: auto) so the page never overflows
+ * horizontally at desktop, iPad (<= 960px) or phone (<= 640px) widths, and the
+ * detail popover is clamped inside the stage by js/adlc-tree.js. Motion
+ * honours prefers-reduced-motion in both this file and the module.
+ *
+ * Zero external assets: no @import, no url(...), no http(s) references.
+ */
+
+/* --- Palette (dark defaults; host tokens win when present) ---------------- */
+.adlc-tree-root {
+  --adlc-bg: var(--bg, #0c0f16);
+  --adlc-surface: var(--surface, #141925);
+  --adlc-surface-2: var(--surface-2, #1c2434);
+  --adlc-border: var(--border, rgba(255, 255, 255, 0.10));
+  --adlc-border-strong: var(--border-strong, rgba(255, 255, 255, 0.22));
+  --adlc-text: var(--text, #eef2f8);
+  --adlc-muted: var(--muted, #98a4b8);
+  --adlc-dim: var(--dim, #68758b);
+  --adlc-accent: var(--accent, var(--sky, #38bdf8));
+  --adlc-ok: var(--ok, var(--emerald, #34d399));
+  --adlc-warn: var(--warn, var(--amber, #f59e0b));
+  --adlc-danger: var(--danger, var(--coral, #f43f5e));
+  --adlc-violet: var(--violet, #a78bfa);
+  --adlc-font-sans: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --adlc-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  max-width: 1180px;
+  margin: 8px 0 28px;
+  color: var(--adlc-text);
+  font-family: var(--adlc-font-sans);
+}
+
+/* Light-theme parity: all three host selectors, fallbacks only (host tokens
+   still win through the var() chains above). */
+:root[data-theme="light"] .adlc-tree-root,
+body.theme-light .adlc-tree-root,
+body.light .adlc-tree-root {
+  --adlc-bg: var(--bg, #f6f8fb);
+  --adlc-surface: var(--surface, #ffffff);
+  --adlc-surface-2: var(--surface-2, #edf2f7);
+  --adlc-border: var(--border, rgba(15, 23, 42, 0.11));
+  --adlc-border-strong: var(--border-strong, rgba(15, 23, 42, 0.24));
+  --adlc-text: var(--text, #0f172a);
+  --adlc-muted: var(--muted, #475569);
+  --adlc-dim: var(--dim, #64748b);
+  --adlc-accent: var(--accent, var(--sky, #0284c7));
+  --adlc-ok: var(--ok, var(--emerald, #059669));
+  --adlc-warn: var(--warn, var(--amber, #d97706));
+  --adlc-danger: var(--danger, var(--coral, #e11d48));
+  --adlc-violet: var(--violet, #7c3aed);
+}
+
+/* Box sizing never leaks out of the component. */
+.adlc-tree-root,
+.adlc-tree-root *,
+.adlc-tree-root *::before,
+.adlc-tree-root *::after {
+  box-sizing: border-box;
+}
+
+/* --- Shell chrome ---------------------------------------------------------- */
+.adlc-tree-root .adlc-shell {
+  max-width: 1180px;
+  margin: 0 auto;
+  background: var(--adlc-bg);
+  border: 1px solid var(--adlc-border);
+  border-radius: 16px;
+  overflow: hidden;
+  position: relative;
+}
+
+.adlc-tree-root .adlc-header {
+  padding: 14px 18px;
+  background: var(--adlc-surface);
+  border-bottom: 1px solid var(--adlc-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.adlc-tree-root .adlc-eyebrow {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--adlc-accent);
+}
+
+.adlc-tree-root .adlc-title {
+  font-size: 17.5px;
+  font-weight: 800;
+  margin: 2px 0 3px;
+}
+
+.adlc-tree-root .adlc-sub {
+  font-size: 12.5px;
+  color: var(--adlc-muted);
+  line-height: 1.4;
+}
+
+.adlc-tree-root .adlc-feature-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--adlc-violet) 14%, var(--adlc-surface-2));
+  border: 1px solid color-mix(in srgb, var(--adlc-violet) 38%, transparent);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--adlc-text);
+}
+
+.adlc-tree-root .adlc-feature-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--adlc-violet);
+  box-shadow: 0 0 8px var(--adlc-violet);
+}
+
+/* --- Playback controls ----------------------------------------------------- */
+.adlc-tree-root .adlc-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 18px;
+  background: color-mix(in srgb, var(--adlc-surface) 72%, var(--adlc-bg));
+  border-bottom: 1px solid var(--adlc-border);
+}
+
+.adlc-tree-root .adlc-ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adlc-tree-root .adlc-readout {
+  font-size: 11.5px;
+  color: var(--adlc-muted);
+}
+
+.adlc-tree-root .adlc-btn {
+  border: 1px solid var(--adlc-border-strong);
+  background: var(--adlc-surface-2);
+  color: var(--adlc-text);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-family: var(--adlc-font-sans);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.adlc-tree-root .adlc-btn:hover { border-color: var(--adlc-accent); }
+.adlc-tree-root .adlc-btn:active { transform: scale(0.97); }
+
+.adlc-tree-root .adlc-btn-primary {
+  background: color-mix(in srgb, var(--adlc-accent) 18%, var(--adlc-surface-2));
+  border-color: var(--adlc-accent);
+}
+
+.adlc-tree-root .adlc-btn-active {
+  background: color-mix(in srgb, var(--adlc-ok) 18%, var(--adlc-surface-2));
+  border-color: var(--adlc-ok);
+}
+
+.adlc-tree-root .adlc-phase-counter {
+  font-family: var(--adlc-font-mono);
+  font-weight: 700;
+  color: var(--adlc-text);
+}
+
+/* --- Phase strip ------------------------------------------------------------ */
+.adlc-tree-root .adlc-phase-strip {
+  display: flex;
+  gap: 5px;
+  padding: 8px 18px;
+  overflow-x: auto;
+  background: var(--adlc-bg);
+  border-bottom: 1px solid var(--adlc-border);
+}
+
+.adlc-tree-root .adlc-phase-pill {
+  flex: 0 0 auto;
+  border: 1px solid var(--adlc-border);
+  background: var(--adlc-surface);
+  color: var(--adlc-muted);
+  border-radius: 999px;
+  padding: 3.5px 9.5px;
+  font-size: 11px;
+  font-weight: 650;
+  font-family: var(--adlc-font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.adlc-tree-root .adlc-phase-pill:hover {
+  color: var(--adlc-text);
+  border-color: var(--adlc-border-strong);
+}
+
+.adlc-tree-root .adlc-phase-pill.adlc-active {
+  background: color-mix(in srgb, var(--adlc-accent) 18%, var(--adlc-surface));
+  border-color: var(--adlc-accent);
+  color: var(--adlc-text);
+}
+
+.adlc-tree-root .adlc-pill-err.adlc-active {
+  background: color-mix(in srgb, var(--adlc-danger) 18%, var(--adlc-surface));
+  border-color: var(--adlc-danger);
+}
+
+.adlc-tree-root .adlc-pill-warn.adlc-active {
+  background: color-mix(in srgb, var(--adlc-warn) 18%, var(--adlc-surface));
+  border-color: var(--adlc-warn);
+}
+
+.adlc-tree-root .adlc-pill-ok.adlc-active {
+  background: color-mix(in srgb, var(--adlc-ok) 18%, var(--adlc-surface));
+  border-color: var(--adlc-ok);
+}
+
+/* --- Stage & SVG ------------------------------------------------------------- */
+.adlc-tree-root .adlc-stage {
+  position: relative;
+  width: 100%;
+  overflow-x: auto;
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--adlc-accent) 7%, transparent), transparent 44%),
+    var(--adlc-bg);
+}
+
+.adlc-tree-root .adlc-dag {
+  display: block;
+  width: 100%;
+  min-width: 960px;
+  height: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.adlc-tree-root .adlc-tier-line {
+  stroke: color-mix(in srgb, var(--adlc-text) 7%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 5;
+}
+
+.adlc-tree-root .adlc-tier-lbl {
+  fill: var(--adlc-dim);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Marker arrowheads (per-instance ids; fills by tone class so no var() ever
+   rides on an SVG presentation attribute). */
+.adlc-tree-root .adlc-mk-accent { fill: var(--adlc-accent); }
+.adlc-tree-root .adlc-mk-warn { fill: var(--adlc-warn); }
+.adlc-tree-root .adlc-mk-danger { fill: var(--adlc-danger); }
+.adlc-tree-root .adlc-mk-ok { fill: var(--adlc-ok); }
+.adlc-tree-root .adlc-mk-violet { fill: var(--adlc-violet); }
+.adlc-tree-root .adlc-mk-muted { fill: var(--adlc-dim); }
+
+/* --- Communication edges ------------------------------------------------------ */
+.adlc-tree-root .adlc-edge-base {
+  fill: none;
+  stroke: color-mix(in srgb, var(--adlc-text) 16%, transparent);
+  stroke-width: 1.8;
+  transition: stroke 0.2s ease, stroke-width 0.2s ease, opacity 0.2s ease;
+}
+
+.adlc-tree-root .adlc-edge-dashed { stroke-dasharray: 5 5; }
+
+.adlc-tree-root .adlc-edge-g.adlc-active .adlc-edge-base {
+  stroke-width: 2.6;
+  opacity: 1;
+}
+
+.adlc-tree-root .adlc-edge-g.adlc-dimmed .adlc-edge-base { opacity: 0.24; }
+
+.adlc-tree-root .adlc-edge-flow {
+  fill: none;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 7 14;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.adlc-tree-root .adlc-edge-flow.adlc-active {
+  opacity: 0.95;
+  animation: adlc-flow-dash 1.1s linear infinite;
+}
+
+.adlc-tree-root .adlc-edge-flow.adlc-fast { animation-duration: 0.6s; }
+
+@keyframes adlc-flow-dash {
+  from { stroke-dashoffset: 42; }
+  to { stroke-dashoffset: 0; }
+}
+
+.adlc-tree-root .adlc-edge-badge-bg {
+  fill: var(--adlc-surface);
+  stroke: var(--adlc-border-strong);
+  stroke-width: 1;
+  transition: opacity 0.2s ease, stroke 0.2s ease;
+}
+
+.adlc-tree-root .adlc-edge-badge-txt {
+  fill: var(--adlc-muted);
+  font-size: 9.2px;
+  font-weight: 650;
+  font-family: var(--adlc-font-mono);
+  transition: fill 0.2s ease, opacity 0.2s ease;
+}
+
+.adlc-tree-root .adlc-edge-g.adlc-dimmed .adlc-edge-badge-bg,
+.adlc-tree-root .adlc-edge-g.adlc-dimmed .adlc-edge-badge-txt { opacity: 0.34; }
+
+.adlc-tree-root .adlc-edge-g.adlc-active .adlc-edge-badge-txt { fill: var(--adlc-text); }
+
+/* --- Circle nodes --------------------------------------------------------------- */
+.adlc-tree-root .adlc-node-g {
+  cursor: pointer;
+  transition: opacity 0.22s ease;
+}
+
+.adlc-tree-root .adlc-node-g.adlc-dimmed { opacity: 0.35; }
+
+.adlc-tree-root .adlc-node-halo {
+  fill: none;
+  stroke-width: 2;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.adlc-tree-root .adlc-node-g.adlc-active .adlc-node-halo {
+  opacity: 0.5;
+  animation: adlc-pulse-ring 1.9s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes adlc-pulse-ring {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.42); opacity: 0; }
+}
+
+.adlc-tree-root .adlc-node-circle {
+  fill: var(--adlc-surface);
+  stroke: var(--adlc-border-strong);
+  stroke-width: 2.2;
+  transition: stroke 0.18s ease, stroke-width 0.18s ease, fill 0.18s ease, filter 0.18s ease;
+}
+
+.adlc-tree-root .adlc-node-g:hover .adlc-node-circle,
+.adlc-tree-root .adlc-node-g.adlc-pinned .adlc-node-circle {
+  stroke-width: 3;
+  fill: var(--adlc-surface-2);
+}
+
+.adlc-tree-root .adlc-node-g.adlc-active .adlc-node-circle { stroke-width: 2.8; }
+
+.adlc-tree-root .adlc-node-glyph {
+  font-size: 13.5px;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.adlc-tree-root .adlc-node-lbl-bg {
+  fill: color-mix(in srgb, var(--adlc-bg) 86%, transparent);
+}
+
+.adlc-tree-root .adlc-node-label {
+  fill: var(--adlc-text);
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.adlc-tree-root .adlc-node-sublabel {
+  fill: var(--adlc-muted);
+  font-size: 9.5px;
+  font-weight: 550;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+/* --- Floating hover / pin popover -------------------------------------------------- */
+.adlc-tree-root .adlc-popover {
+  position: absolute;
+  z-index: 30;
+  width: 336px;
+  max-width: calc(100% - 24px);
+  background: color-mix(in srgb, var(--adlc-surface) 97%, var(--adlc-bg));
+  border: 1px solid var(--adlc-border-strong);
+  border-radius: 13px;
+  padding: 13px 14px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.adlc-tree-root .adlc-popover.adlc-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.adlc-tree-root .adlc-popover.adlc-pinned {
+  pointer-events: auto;
+  border-color: var(--adlc-accent);
+}
+
+.adlc-tree-root .adlc-hc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.adlc-tree-root .adlc-hc-role {
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--adlc-accent);
+}
+
+.adlc-tree-root .adlc-hc-cost {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: var(--adlc-font-mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--adlc-surface-2);
+  border: 1px solid var(--adlc-border);
+  color: var(--adlc-text);
+}
+
+.adlc-tree-root .adlc-hc-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  margin-bottom: 5px;
+}
+
+.adlc-tree-root .adlc-hc-body {
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--adlc-muted);
+  margin-bottom: 8px;
+}
+
+.adlc-tree-root .adlc-hc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.adlc-tree-root .adlc-hc-tag {
+  font-size: 10px;
+  font-family: var(--adlc-font-mono);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--adlc-surface-2);
+  border: 1px solid var(--adlc-border);
+  color: var(--adlc-text);
+}
+
+.adlc-tree-root .adlc-hc-code {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--adlc-bg);
+  border: 1px solid var(--adlc-border);
+  font-family: var(--adlc-font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--adlc-text);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.adlc-tree-root .adlc-hc-hint {
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--adlc-dim);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* --- Bottom phase ticker & legend ---------------------------------------------------- */
+.adlc-tree-root .adlc-ticker {
+  padding: 11px 18px;
+  background: var(--adlc-surface);
+  border-top: 1px solid var(--adlc-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.adlc-tree-root .adlc-ticker-main { flex: 1 1 480px; }
+
+.adlc-tree-root .adlc-ticker-kicker {
+  font-size: 10.5px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--adlc-accent);
+}
+
+.adlc-tree-root .adlc-ticker-title {
+  font-size: 13.5px;
+  font-weight: 750;
+  margin-top: 1px;
+}
+
+.adlc-tree-root .adlc-ticker-desc {
+  font-size: 12px;
+  color: var(--adlc-muted);
+  margin-top: 2px;
+  line-height: 1.42;
+}
+
+.adlc-tree-root .adlc-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--adlc-muted);
+}
+
+.adlc-tree-root .adlc-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.adlc-tree-root .adlc-leg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+/* --- Reduced motion ------------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  .adlc-tree-root .adlc-edge-flow.adlc-active {
+    animation: none;
+    opacity: 0.85;
+  }
+
+  .adlc-tree-root .adlc-node-g.adlc-active .adlc-node-halo {
+    animation: none;
+    opacity: 0.4;
+  }
+
+  .adlc-tree-root *,
+  .adlc-tree-root *::before,
+  .adlc-tree-root *::after {
+    animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001s !important;
+  }
+}
+
+/* --- Responsive: desktop / iPad / phone ------------------------------------------------------ */
+@media (max-width: 960px) {
+  .adlc-tree-root .adlc-dag { min-width: 860px; }
+
+  .adlc-tree-root .adlc-header { padding: 12px 14px; }
+
+  .adlc-tree-root .adlc-controls-bar,
+  .adlc-tree-root .adlc-phase-strip,
+  .adlc-tree-root .adlc-ticker { padding-left: 14px; padding-right: 14px; }
+
+  .adlc-tree-root .adlc-title { font-size: 16px; }
+}
+
+@media (max-width: 640px) {
+  .adlc-tree-root .adlc-dag { min-width: 720px; }
+
+  .adlc-tree-root .adlc-header { flex-direction: column; align-items: flex-start; }
+
+  .adlc-tree-root .adlc-popover { width: 300px; }
+
+  .adlc-tree-root .adlc-ticker-main { flex: 1 1 100%; }
+
+  .adlc-tree-root .adlc-title { font-size: 15px; }
+
+  .adlc-tree-root .adlc-sub { font-size: 12px; }
+}
