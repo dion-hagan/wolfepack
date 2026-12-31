@@ -1,4 +1,4 @@
-/* WolfeDen 13-Page Living Product Guide Controller
+/* WolfeDen 14-Page Living Product Guide Controller
  *
  * Powers hash routing (#home, #feature/<slug>, #glossary[/<slug>], #faq[/<slug>]),
  * legacy anchor redirects, live hydration from GET /api/guide/content (with full
@@ -47,6 +47,7 @@
     { route: "feature/cron-absence", group: "Core Features", num: "08", shortTitle: "Cron & Absence", title: "Cron Watchers & Absence Mode" },
     { route: "feature/memory-skills", group: "Core Features", num: "09", shortTitle: "Memory & Skills", title: "Memory, Recall (FTS5), Checkpoints & Skills" },
     { route: "feature/remote-updates", group: "Core Features", num: "10", shortTitle: "Remote & Updates", title: "Remote Access (LAN / Tailscale), Mobile & Auto-Updates" },
+    { route: "feature/plugins", group: "Core Features", num: "11", shortTitle: "Plugins", title: "Plugins: Customize Everything Without Touching Core" },
     { route: "glossary", group: "Living Reference", num: "AZ", shortTitle: "Glossary", title: "Glossary (CEO ↔ Den Vocabulary)" },
     { route: "faq", group: "Living Reference", num: "QA", shortTitle: "FAQ", title: "FAQ (Common Moments of Friction)" }
   ];

@@ -1560,6 +1560,7 @@ p code, li code, td code, .callout code, .faq-body code, .g-detail-v code, .glos
           <li><a class="toc-link" href="#feature/cron-absence" data-route="feature/cron-absence"><span class="toc-link-main"><span class="toc-num">08</span><span>Cron &amp; Absence</span></span></a></li>
           <li><a class="toc-link" href="#feature/memory-skills" data-route="feature/memory-skills"><span class="toc-link-main"><span class="toc-num">09</span><span>Memory &amp; Skills</span></span></a></li>
           <li><a class="toc-link" href="#feature/remote-updates" data-route="feature/remote-updates"><span class="toc-link-main"><span class="toc-num">10</span><span>Remote &amp; Updates</span></span></a></li>
+          <li><a class="toc-link" href="#feature/plugins" data-route="feature/plugins"><span class="toc-link-main"><span class="toc-num">11</span><span>Plugins</span></span></a></li>
         </ul>
       </div>
 
@@ -1586,14 +1587,14 @@ p code, li code, td code, .callout code, .faq-body code, .g-detail-v code, .glos
         <span class="bc-sep">&rsaquo;</span>
         <span class="bc-current" id="bcTitle">Start Here</span>
       </div>
-      <span class="bc-step" id="bcStep">1 / 13</span>
+      <span class="bc-step" id="bcStep">1 / 14</span>
     </div>
 
     <!-- =================================================================
          PAGE 0: #home
          ================================================================= -->
     <section class="guide-page home-page is-active" id="page-home" data-page="home">
-      <span class="eyebrow">WolfePack &amp; WolfeDen &middot; 13-Page Living Product Guide</span>
+      <span class="eyebrow">WolfePack &amp; WolfeDen &middot; 14-Page Living Product Guide</span>
       <h1>Start Here: What WolfeDen Empowers You To Do</h1>
       <p class="hero-lead">
         If you have used AI chat before, WolfeDen is the next leap: an <span class="term" tabindex="0" data-term="agent-operations-harness">agent operations harness</span> that turns one chat box into a coordinated, budget-aware engineering team you steer like a CEO.
@@ -1700,6 +1701,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Performance &amp; Usage</strong><span>Activity tree, KV cap, spillover &amp; runway</span></a>
         <a class="quick-link-card" href="#feature/permissions"><strong>07 &middot; Permissions Fence</strong><span>Tier 1 / 2 / 3 trust boundaries</span></a>
         <a class="quick-link-card" href="#feature/packs-failover"><strong>06 &middot; Stacks &amp; Failover</strong><span>Smart Advisor, CCR &amp; fallback rules</span></a>
+        <a class="quick-link-card" href="#feature/plugins"><strong>11 &middot; Plugins</strong><span>Themes, widgets, schedules &amp; upstreaming</span></a>
         <a class="quick-link-card" href="#glossary"><strong>AZ &middot; Glossary</strong><span>90 plain-English CEO &harr; Den terms</span></a>
         <a class="quick-link-card" href="#faq"><strong>QA &middot; FAQ</strong><span>Fast fixes for real friction moments</span></a>
       </div>
@@ -2807,7 +2809,180 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
     </section>
 
     <!-- =================================================================
-         PAGE 11: #glossary
+         PAGE 11: #feature/plugins
+         ================================================================= -->
+    <section class="guide-page" id="page-feature-plugins" data-page="feature/plugins">
+      <div class="page-head">
+        <div class="page-head-row">
+          <span class="eyebrow">Feature 11 &middot; Extensions &amp; Customization</span>
+          <span class="tag tag-violet">18 Contracts &middot; 14 Slots</span>
+        </div>
+        <h1>Plugins: Customize Everything Without Touching Core</h1>
+        <p class="sec-summary">Add themes, widgets, slash commands, personas, schedules, notifiers, compute nodes and companion cards as self-contained packs in their own folder&mdash;never by editing a tracked core file&mdash;then share them upstream through the 3-Gate Export Scrubber with zero merge conflicts.</p>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">1</span> What It Empowers You To Do</h2>
+        <p>Stop forking the app to make it yours. A WolfeDen plugin is a bounded folder&mdash;a <span class="term" tabindex="0" data-term="worktree">worktree</span>-clean pack of manifest, UI and (optionally) an isolated worker&mdash;that WolfeDen discovers on the next boot. Core updates fast-forward like firmware; your customizations live in a separate folder that updates never touch.</p>
+        <div class="compare-grid">
+          <div class="compare-card before">
+            <span class="compare-label">Before (Fork-and-Hack)</span>
+            <p>Every theme tweak, widget or automation means editing tracked core files&mdash;so every upgrade is a merge conflict, every custom change is at risk, and sharing it with anyone else is impossible.</p>
+          </div>
+          <div class="compare-card after">
+            <span class="compare-label">After (Drop-In Packs)</span>
+            <p>Customizations install as namespaced packs (<code>local.</code>, <code>community.</code>) under <code>~/.wolfepack/plugins/</code>; the <span class="term" tabindex="0" data-term="agent-operations-harness">agent operations harness</span> loads them at boot, quarantines bad ones, and updates them atomically&mdash;no core edits, ever.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">2</span> How It Works: The 4 Zones</h2>
+        <p>Conflict-free customization is structural: everything lives in one of four physically separated zones, and only Zone B ever leaves your machine.</p>
+        <div class="diagram-box">
+          <svg viewBox="0 0 760 200" role="img" aria-label="Four-zone plugin architecture: immutable tracked core, portable plugin packages, host-local state, and the OS secret vault">
+            <rect x="20" y="20" width="200" height="70" rx="10" class="d-node-sky"/>
+            <text x="120" y="44" text-anchor="middle" class="d-sky d-mono" font-size="10.5" font-weight="700">ZONE A &middot; TRACKED CORE</text>
+            <text x="120" y="62" text-anchor="middle" class="d-text" font-size="11.5" font-weight="700">server.py &middot; js/ &middot; contracts</text>
+            <text x="120" y="79" text-anchor="middle" class="d-sub" font-size="9.5">Immutable &mdash; no plugin write path</text>
+
+            <path d="M120,90 L120,116" class="d-line-sky"/>
+            <polygon points="115,113 120,121 125,113" class="d-sky"/>
+
+            <rect x="20" y="120" width="200" height="70" rx="10" class="d-node-amber"/>
+            <text x="120" y="144" text-anchor="middle" class="d-amber d-mono" font-size="10.5" font-weight="700">ZONE B &middot; PLUGIN PACKS</text>
+            <text x="120" y="162" text-anchor="middle" class="d-text" font-size="11" font-weight="700">plugins/ + ~/.wolfepack/plugins/</text>
+            <text x="120" y="179" text-anchor="middle" class="d-sub" font-size="9.5">The only exportable zone</text>
+
+            <path d="M220,150 L255,150 L255,110 L284,110" class="d-line-amber" fill="none"/>
+            <polygon points="281,105 289,110 281,115" class="d-amber"/>
+            <text x="258" y="166" text-anchor="middle" class="d-sub" font-size="9.5">state via core proxy</text>
+
+            <rect x="290" y="70" width="190" height="70" rx="10" class="d-node-emerald"/>
+            <text x="385" y="94" text-anchor="middle" class="d-emerald d-mono" font-size="10.5" font-weight="700">ZONE C &middot; HOST STATE</text>
+            <text x="385" y="112" text-anchor="middle" class="d-text" font-size="11" font-weight="700">~/.wolfepack/local/</text>
+            <text x="385" y="129" text-anchor="middle" class="d-sub" font-size="9.5">config &middot; logs &middot; snapshots</text>
+
+            <path d="M480,105 L544,105" class="d-line-emerald"/>
+            <polygon points="541,100 549,105 541,110" class="d-emerald"/>
+            <text x="512" y="95" text-anchor="middle" class="d-sub" font-size="9.5">secrets</text>
+
+            <rect x="550" y="70" width="190" height="70" rx="10" class="d-node-violet"/>
+            <text x="645" y="94" text-anchor="middle" class="d-violet d-mono" font-size="10.5" font-weight="700">ZONE D &middot; SECRET VAULT</text>
+            <text x="645" y="112" text-anchor="middle" class="d-text" font-size="10.5" font-weight="700">DPAPI / Keychain / D-Bus</text>
+            <text x="645" y="129" text-anchor="middle" class="d-sub" font-size="9.5">Resolved at spawn &middot; never exported</text>
+          </svg>
+          <div class="diagram-caption">Core updates fast-forward Zone A only; Zone B packs travel, Zones C and D never leave the machine. Secrets exist solely as <code>{"$secret": "&lt;key&gt;"}</code> placeholders until the core resolves them at worker spawn.</div>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">3</span> The 5 Layers: Ordered by Courage</h2>
+        <p>Aim at the lowest-risk layer that fits your idea. Most customizations never need code at all.</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Layer</th><th>What it covers</th><th>Runtime &amp; isolation</th><th>Guardrails</th></tr></thead>
+            <tbody>
+              <tr><td><strong>L0 Declarative</strong></td><td>Themes, <span class="term" tabindex="0" data-term="saved-views">saved views</span>, personas, guide extensions</td><td>Pure JSON/CSS validated at load&mdash;zero subprocess overhead</td><td>Contrast-checked; near-zero conflict risk</td></tr>
+              <tr><td><strong>L1 Skills &amp; Hooks</strong></td><td>Namespaced skills, declarative cron schedules, notifiers</td><td>Registry-mediated (sync-skills, scheduler)</td><td>Gate-0 security hooks stay immutable</td></tr>
+              <tr><td><strong>L2 Sandboxed UI Slots</strong></td><td>The 14 named slots (pills, tabs, widgets, cards)</td><td>Iframes with <code>sandbox="allow-scripts"</code>, strict CSP; <code>ui.bridge@1</code> postMessage JSON-RPC</td><td>No <code>window.parent</code>, no <code>localStorage</code>; exclusive-slot clashes get a human binding choice</td></tr>
+              <tr><td><strong>L3 Subprocess RPC &amp; Routes</strong></td><td>Your own endpoints under <code>/api/plugins/&lt;id&gt;/*</code>, read-only typed event bus</td><td>Isolated worker per plugin (Job Object / process group), stdio JSON-RPC 2.0</td><td>A crashing plugin cannot cascade into core; reserved route prefixes can never be shadowed</td></tr>
+              <tr><td><strong>L4 Scoped Core Patches</strong></td><td>Anchored semantic patches when no slot exists</td><td>Content-addressed Zone C overlay cache, remapped by <code>core-symbol-moves.json</code></td><td>Zero tracked core edits; banned on security paths; <strong>3-release TTL</strong>; Tier-3 approval</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">4</span> Contract Catalog: All 18 Registered Contracts</h2>
+        <p>Every <code>plugin.json</code> declares the contract versions it uses; preflight compares them against the core registry (<code>core-contracts.json</code>, core version 1.3.0) before executing a single line of plugin code.</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Contract</th><th>Ver</th><th>Layer</th><th>Live surface / endpoint</th><th>Reference example</th></tr></thead>
+            <tbody>
+              <tr><td><code>ui.slots</code></td><td>1.0.0</td><td>L2</td><td>The 14 named slots below (<code>js/plugin-slots.js</code>, shell modules)</td><td><code>local.hue-alerts</code> &mdash; <code>header.status</code> pill</td></tr>
+              <tr><td><code>ui.bridge</code></td><td>1.0.0</td><td>L2</td><td>Origin-locked iframe &harr; shell channel</td><td><code>local.hue-alerts</code></td></tr>
+              <tr><td><code>ui.themes</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/themes</code></td><td><code>local.wolfepack-dev-theme</code> &mdash; dark + light pair</td></tr>
+              <tr><td><code>http.plugin_router</code></td><td>1.0.0</td><td>L3</td><td><code>/api/plugins/&lt;id&gt;/*</code> fenced routes</td><td><code>local.hue-alerts</code> &mdash; <code>/status</code>, <code>/trigger</code></td></tr>
+              <tr><td><code>events.schema</code></td><td>1.1.0</td><td>L3</td><td>Read-only typed bus: beads, projects, pulse, inbox, scheduler</td><td><code>plugin_router.py</code> + spec &sect;4</td></tr>
+              <tr><td><code>skills.manifest</code></td><td>1.0.0</td><td>L1</td><td><code>&lt;plugin_id&gt;:&lt;name&gt;</code> skills via sync-skills registry</td><td><code>local.hue-alerts:set-lights</code></td></tr>
+              <tr><td><code>hooks.runtime</code></td><td>1.0.0</td><td>L1</td><td>Non-security lifecycle hooks only</td><td><code>plugin_contracts.py</code> validator</td></tr>
+              <tr><td><code>backend.sdk</code></td><td>1.0.0</td><td>L3</td><td>Subprocess worker runtime (stdio JSON-RPC 2.0)</td><td><code>local.hue-alerts</code> runtime block</td></tr>
+              <tr><td><code>ui.chat_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/chat-cards</code> + <code>thread.card</code></td><td><code>plugin_chat_cards.py</code> (Wave 1A)</td></tr>
+              <tr><td><code>schedules.declarative</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/schedules</code> + scheduler engine</td><td><code>plugin_schedules.py</code> (Wave 1B)</td></tr>
+              <tr><td><code>notifier.v1</code></td><td>1.0.0</td><td>L1</td><td><code>GET /api/plugins/notifiers</code></td><td><code>plugin_notifiers.py</code></td></tr>
+              <tr><td><code>ui.saved_views</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/saved-views</code></td><td><code>plugin_saved_views.py</code> (Wave 1D)</td></tr>
+              <tr><td><code>ui.cockpit_widgets</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/cockpit-widgets</code> + <code>cockpit.widget</code></td><td><code>plugin_cockpit_widgets.py</code> (Wave 2A)</td></tr>
+              <tr><td><code>ui.composer_actions</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/composer-actions</code> + <code>composer.action</code></td><td><code>plugin_composer_actions.py</code> (Wave 2B)</td></tr>
+              <tr><td><code>ui.personas</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/personas</code></td><td><code>plugin_personas.py</code> (Wave 2C)</td></tr>
+              <tr><td><code>compute.provider</code></td><td>1.0.0</td><td>L3</td><td><code>GET /api/plugins/compute-providers</code> + SSRF-checked URLs</td><td><code>plugin_compute_providers.py</code> (Wave 3A)</td></tr>
+              <tr><td><code>ui.guide_extensions</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/guide-extensions</code> + <code>guide.section</code></td><td><code>plugin_guide_extensions.py</code> (Wave 3B)</td></tr>
+              <tr><td><code>ui.companion_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/companion-cards</code> + tray/mobile slots</td><td><code>plugin_companion_cards.py</code> (Wave 3C)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">5</span> Slot Catalog: All 14 Registered UI Slots</h2>
+        <p>Shared slots take any number of contributions; <strong>exclusive</strong> slots allow exactly one owner&mdash;a clash quarantines the competitor and raises a plain-English <strong>Bind Slot</strong> choice instead of silently winning. Plugins can never shadow the reserved core prefixes (<code>/api/beads</code>, <code>/api/permissions</code>, <code>/api/updates</code>, <code>/api/pulse</code>, <code>/api/channels</code>).</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Slot</th><th>Ownership</th><th>What it powers</th></tr></thead>
+            <tbody>
+              <tr><td><code>nav.primary</code></td><td>Shared</td><td>Primary navigation bar entries</td></tr>
+              <tr><td><code>inbox.card.&lt;mime&gt;</code></td><td><strong>Exclusive (1 owner)</strong></td><td>Per-MIME-type inbox card renderers</td></tr>
+              <tr><td><code>bead.detail.tab</code></td><td>Shared</td><td>Extra tabs on the Bead detail page</td></tr>
+              <tr><td><code>header.status</code></td><td>Shared</td><td>Header status pills (e.g. the Hue lights pill)</td></tr>
+              <tr><td><code>settings.section</code></td><td>Shared</td><td>New sections in Settings</td></tr>
+              <tr><td><code>thread.card</code></td><td>Shared</td><td>Chat / thread card templates</td></tr>
+              <tr><td><code>cockpit.widget</code></td><td>Shared</td><td>Health Cockpit widgets</td></tr>
+              <tr><td><code>composer.action</code></td><td>Shared</td><td>Composer buttons &amp; slash commands</td></tr>
+              <tr><td><code>command.palette</code></td><td>Shared</td><td>Command palette entries</td></tr>
+              <tr><td><code>compute.provider</code></td><td>Shared</td><td>Compute / model node provider cards</td></tr>
+              <tr><td><code>guide.section</code></td><td>Shared</td><td>Living Guide extension sections</td></tr>
+              <tr><td><code>onboarding.steps</code></td><td>Shared</td><td>First-run onboarding steps</td></tr>
+              <tr><td><code>desktop.trayItem</code></td><td>Shared</td><td>Desktop tray items</td></tr>
+              <tr><td><code>mobile.card</code></td><td>Shared</td><td>Mobile Companion cards</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">6</span> 3-State Health &amp; Firmware-Grade Updates</h2>
+        <p>Before a core update lands, every installed plugin is classified&mdash;and no outcome can brick your install:</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>State</th><th>Meaning</th><th>What happens to the update</th></tr></thead>
+            <tbody>
+              <tr><td><code>READY</code></td><td>All declared contracts satisfied; nothing to migrate</td><td>Update proceeds automatically</td></tr>
+              <tr><td><code>NEEDS_MIGRATION</code></td><td>Config bump, anchor drift, minor API break, or core absorbed the feature</td><td>Update pauses behind a plain-English gate card: sandboxed Migration Pup auto-migrates (Tier-3 approves), or choose Graduate / Keep custom / Stay pinned</td></tr>
+              <tr><td><code>QUARANTINED</code></td><td>Crash loop, unresolved exclusive-slot clash, or unmaintained plugin</td><td>Update proceeds <em>without it</em>; fix later and re-enable&mdash;a stale plugin can never trap you behind a security patch</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Updates then behave like firmware: <strong>(1)</strong> an isolated <span class="term" tabindex="0" data-term="worktree">worktree</span> preflight stages the target release without touching the live install; <strong>(2)</strong> every manifest is checked statically against the contract registry and fixtures are replayed headless; <strong>(3)</strong> anything migratable is migrated in a sandbox; <strong>(4)</strong> in the hourly Pulse drain window the swap is atomic&mdash;<code>active-generation.json</code> flips with a single <code>os.replace</code>, and a 30-second Boot Watchdog auto-restores the previous generation on any failure.</p>
+      </div>
+
+      <div class="callout start-rec">
+        <span class="callout-title">7. Where to Start (Our Recommendation)</span>
+        <p>Start at <strong>L0</strong>: copy <code>plugins/local.wolfepack-dev-theme/</code> into <code>~/.wolfepack/plugins/</code>, tweak two color tokens, and restart&mdash;that is the whole loop. Verify with <code>--safe-mode</code> (bundled plugins only) that your pack never breaks a clean boot. When it is worth sharing, run the 3-Gate Export Scrubber (<code>python packages/wolfeden/plugin_export.py &lt;plugin-id&gt;</code>) and follow the public docs&rsquo; <strong>Building &amp; Upstreaming Plugins</strong> walkthrough on <a href="https://wolfepack.dev/docs/building-and-upstreaming-plugins" target="_blank" rel="noopener noreferrer">wolfepack.dev/docs</a> to turn it into a community PR with zero core diff.</p>
+      </div>
+
+      <div class="callout field-note">
+        <span class="callout-title">8. What Has Personally Worked For Us</span>
+        <ul>
+          <li><strong>Aim low first:</strong> if an L0 declarative contribution (theme, saved view, persona) can express the idea, it ships in minutes with zero runtime risk&mdash;reach for L2/L3 only when the UI or data genuinely needs it.</li>
+          <li><strong>Never hand-edit Zone A to fix a plugin:</strong> a core edit that &ldquo;just this once&rdquo; becomes the merge conflict you will hit on the next update; fix it in the pack instead.</li>
+          <li><strong>Scrub before you share:</strong> the export report proves no home paths, LAN IPs or secrets left your machine&mdash;attach it to every upstream PR.</li>
+          <li><strong><code>--safe-mode</code> is the escape hatch:</strong> if a bad pack ever breaks startup, one flag boots a clean WolfeDen and quarantines the offender for you.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         PAGE 12: #glossary
          ================================================================= -->
     <section class="guide-page" id="page-glossary" data-page="glossary">
       <div class="page-head">
@@ -2831,7 +3006,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
     </section>
 
     <!-- =================================================================
-         PAGE 12: #faq
+         PAGE 13: #faq
          ================================================================= -->
     <section class="guide-page" id="page-faq" data-page="faq">
       <div class="page-head">
@@ -2880,7 +3055,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
     <div class="search-dialog-head">
       <span id="guideSearchTitle" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Search WolfeDen Guide</span>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--amber);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-      <input type="search" class="search-dialog-input" id="guideSearchInput" placeholder="Search all 13 pages, Glossary terms &amp; FAQ..." autocomplete="off" aria-label="Search guide, glossary, and FAQ">
+      <input type="search" class="search-dialog-input" id="guideSearchInput" placeholder="Search all 14 pages, Glossary terms &amp; FAQ..." autocomplete="off" aria-label="Search guide, glossary, and FAQ">
       <button type="button" class="btn" id="closeSearchBtn" aria-label="Close search">Esc</button>
     </div>
     <div class="search-results" id="guideSearchResults" role="listbox" aria-label="Search results"></div>

@@ -115,7 +115,7 @@ def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
         out_dir=out_dir,
     )
     assert len(result.posts) == EXPECTED_POST_COUNT
-    assert len(result.docs) == 9
+    assert len(result.docs) == 11
     assert len(result.concepts) == 20
     assert len(result.assets) == EXPECTED_ASSET_COUNT
     return out_dir
@@ -201,11 +201,11 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     assert manifest["counts"]["posts"] == EXPECTED_POST_COUNT
-    assert manifest["counts"]["docs"] == 9
+    assert manifest["counts"]["docs"] == 11
     assert manifest["counts"]["concepts"] == 20
     assert manifest["counts"]["assets"] == EXPECTED_ASSET_COUNT
     assert len(manifest["posts"]) == EXPECTED_POST_COUNT
-    assert len(manifest["docs"]) == 9
+    assert len(manifest["docs"]) == 11
     assert len(manifest["concepts"]) == 20
     assert len(manifest["assets"]) == EXPECTED_ASSET_COUNT
 
@@ -1068,7 +1068,7 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         assert health["db_ready"] is True
         assert health["dist_ready"] is True
         assert health["posts"] == EXPECTED_POST_COUNT
-        assert health["docs"] == 9
+        assert health["docs"] == 11
         assert health["ts"].endswith("Z")
 
         # / with gzip + security headers
@@ -1933,7 +1933,7 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                         page.goto(f"{base}/blog", wait_until="networkidle")
                         assert page.locator(".story-card").count() == EXPECTED_POST_COUNT
                         page.goto(f"{base}/docs", wait_until="networkidle")
-                        assert page.locator(".doc-card").count() == 9
+                        assert page.locator(".doc-card").count() == 11
 
                         # Reading Index Founder CTA inside #early-access navigates to /founder
                         page.goto(f"{base}/", wait_until="networkidle")
