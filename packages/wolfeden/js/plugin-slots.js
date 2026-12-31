@@ -2325,6 +2325,864 @@
     return Array.from(_personaRegistry.values());
   }
 
+  // -------------------------------------------------------------------------
+  // Wave 3 Shared Safety Helpers (zero DOM HTML sinks; strictly additive)
+  // -------------------------------------------------------------------------
+
+  const WAVE3_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  const WAVE3_HEALTH_RPC_RE = /^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,75}$/;
+  const WAVE3_NAV_HREF_MAX_LEN = 500;
+
+  function _isSafeWave3BoundedInt(raw, min, max) {
+    return (
+      typeof raw === "number" &&
+      Number.isFinite(raw) &&
+      Math.floor(raw) === raw &&
+      raw >= min &&
+      raw <= max
+    );
+  }
+
+  function _isSafeWave3Markdown(raw, maxLen) {
+    if (typeof raw !== "string" || !raw.trim()) return false;
+    if (raw.length > maxLen) return false;
+    if (raw.indexOf("<") !== -1 || raw.indexOf(">") !== -1) return false;
+    if (WAVE2_PROMPT_CONTROL_RE.test(raw)) return false;
+    return true;
+  }
+
+  function _validateWave3InternalNavHref(raw, allowFragment) {
+    if (typeof raw !== "string") return null;
+    if (WAVE2_CONTROL_RE.test(raw)) return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > WAVE3_NAV_HREF_MAX_LEN) return null;
+    if (trimmed.charAt(0) === "#") {
+      if (!allowFragment || trimmed.length < 2) return null;
+    } else if (trimmed.charAt(0) !== "/") {
+      return null;
+    }
+    if (trimmed.indexOf("//") !== -1) return null;
+    if (trimmed.indexOf("..") !== -1) return null;
+    if (trimmed.indexOf("\\") !== -1) return null;
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.indexOf("%2e") !== -1 ||
+      lower.indexOf("%2f") !== -1 ||
+      lower.indexOf("%5c") !== -1 ||
+      lower.indexOf("%00") !== -1
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 3A: PluginComputeProviders (contributes.computeProviders)
+  // -------------------------------------------------------------------------
+
+  const COMPUTE_PROVIDERS_SCHEMA = "wolfeden-plugin-compute-providers.v1";
+  const COMPUTE_PROVIDERS_ROUTE_PATH = "/api/plugins/compute-providers";
+  const COMPUTE_PROVIDER_TRANSPORTS = Object.freeze(["http", "quic", "stdio"]);
+  const COMPUTE_PROVIDER_TRANSPORT_SET = new Set(COMPUTE_PROVIDER_TRANSPORTS);
+  const COMPUTE_PROVIDER_BASE_URL_POLICIES = Object.freeze([
+    "localhost_only",
+    "lan_private",
+    "https_only",
+  ]);
+  const COMPUTE_PROVIDER_BASE_URL_POLICY_SET = new Set(COMPUTE_PROVIDER_BASE_URL_POLICIES);
+  const COMPUTE_PROVIDER_CAPABILITIES = Object.freeze(["build", "review", "chat", "embed"]);
+  const COMPUTE_PROVIDER_CAPABILITY_SET = new Set(COMPUTE_PROVIDER_CAPABILITIES);
+
+  const _computeProviderRegistry = new Map();
+
+  function _validateComputeProviderDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE3_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_provider_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.label, 60, false)) {
+      return { ok: false, reason: "invalid_label" };
+    }
+    if (typeof raw.transport !== "string" || !COMPUTE_PROVIDER_TRANSPORT_SET.has(raw.transport)) {
+      return { ok: false, reason: "invalid_transport" };
+    }
+    const baseUrlPolicy = raw.baseUrlPolicy === undefined ? "localhost_only" : raw.baseUrlPolicy;
+    if (
+      typeof baseUrlPolicy !== "string" ||
+      !COMPUTE_PROVIDER_BASE_URL_POLICY_SET.has(baseUrlPolicy)
+    ) {
+      return { ok: false, reason: "invalid_base_url_policy" };
+    }
+    if (!Array.isArray(raw.capabilities) || raw.capabilities.length === 0) {
+      return { ok: false, reason: "invalid_capabilities" };
+    }
+    const capabilities = [];
+    const seenCaps = new Set();
+    for (let i = 0; i < raw.capabilities.length; i += 1) {
+      const cap = raw.capabilities[i];
+      if (typeof cap !== "string" || !COMPUTE_PROVIDER_CAPABILITY_SET.has(cap)) {
+        return { ok: false, reason: "invalid_capabilities" };
+      }
+      if (seenCaps.has(cap)) {
+        return { ok: false, reason: "duplicate_capability" };
+      }
+      seenCaps.add(cap);
+      capabilities.push(cap);
+    }
+    const maxConcurrency = raw.maxConcurrency === undefined ? 2 : raw.maxConcurrency;
+    if (!_isSafeWave3BoundedInt(maxConcurrency, 1, 16)) {
+      return { ok: false, reason: "invalid_max_concurrency" };
+    }
+    if (typeof raw.healthCheckRpc !== "string" || !WAVE3_HEALTH_RPC_RE.test(raw.healthCheckRpc)) {
+      return { ok: false, reason: "invalid_health_check_rpc" };
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      provider: Object.freeze({
+        id: id,
+        key: "compute:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        label: raw.label.trim(),
+        transport: raw.transport,
+        baseUrlPolicy: baseUrlPolicy,
+        capabilities: Object.freeze(capabilities),
+        maxConcurrency: maxConcurrency,
+        healthCheckRpc: raw.healthCheckRpc,
+      }),
+    };
+  }
+
+  function registerPluginComputeProviders(providers, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _computeProviderRegistry.clear();
+    }
+    const registered = [];
+    const rejected = [];
+    if (!Array.isArray(providers)) {
+      rejected.push({ id: null, reason: "providers_must_be_array" });
+      return { ok: false, registered: registered, rejected: rejected };
+    }
+    for (let i = 0; i < providers.length; i += 1) {
+      const check = _validateComputeProviderDescriptor(providers[i]);
+      if (!check.ok) {
+        rejected.push({
+          id: providers[i] && typeof providers[i].id === "string" ? providers[i].id : null,
+          pluginId: providers[i] && typeof providers[i].pluginId === "string" ? providers[i].pluginId : null,
+          reason: check.reason,
+        });
+        continue;
+      }
+      if (_computeProviderRegistry.has(check.provider.key)) {
+        rejected.push({
+          id: check.provider.id,
+          pluginId: check.provider.pluginId,
+          reason: "duplicate_compute_provider",
+        });
+        continue;
+      }
+      _computeProviderRegistry.set(check.provider.key, check.provider);
+      registered.push(check.provider);
+    }
+    return { ok: true, registered: registered, rejected: rejected };
+  }
+
+  function getRegisteredComputeProviders(opts) {
+    const options = opts || {};
+    const all = Array.from(_computeProviderRegistry.values()).sort(function (a, b) {
+      if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    const cap = typeof options.capability === "string" ? options.capability.trim() : "";
+    if (!cap) return all;
+    if (!COMPUTE_PROVIDER_CAPABILITY_SET.has(cap)) return [];
+    return all.filter(function (p) {
+      return p.capabilities.indexOf(cap) !== -1;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 3B: PluginGuideExtensions (guideSections + onboardingSteps)
+  // -------------------------------------------------------------------------
+
+  const GUIDE_EXTENSIONS_SCHEMA = "wolfeden-plugin-guide-extensions.v1";
+  const GUIDE_EXTENSIONS_ROUTE_PATH = "/api/plugins/guide-extensions";
+  const GUIDE_SECTION_ENTRY_PREFIX = "/api/plugins/guide-extensions/";
+  const GUIDE_SECTION_ENTRY_URL_RE = /^\/api\/plugins\/guide-extensions\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9_-]{0,47}\/entry$/;
+  const GUIDE_SECTION_KINDS = Object.freeze(["guide", "glossary", "faq"]);
+  const GUIDE_SECTION_KIND_SET = new Set(GUIDE_SECTION_KINDS);
+
+  const _guideSectionRegistry = new Map();
+  const _onboardingStepRegistry = new Map();
+
+  function _validateGuideSectionDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE3_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_section_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.title, 80, false)) {
+      return { ok: false, reason: "invalid_title" };
+    }
+    const section = raw.section === undefined ? "guide" : raw.section;
+    if (typeof section !== "string" || !GUIDE_SECTION_KIND_SET.has(section)) {
+      return { ok: false, reason: "invalid_section_kind" };
+    }
+    const order = raw.order === undefined ? 100 : raw.order;
+    if (!_isSafeWave3BoundedInt(order, 0, 10000)) {
+      return { ok: false, reason: "invalid_order" };
+    }
+    let summary = "";
+    if (raw.summary !== undefined && raw.summary !== null) {
+      if (!_isSafeWave2BoundedText(raw.summary, 240, true)) {
+        return { ok: false, reason: "invalid_summary" };
+      }
+      summary = raw.summary;
+    }
+    let markdown = null;
+    if (raw.markdown !== undefined && raw.markdown !== null) {
+      if (!_isSafeWave3Markdown(raw.markdown, 16000)) {
+        return { ok: false, reason: "invalid_markdown" };
+      }
+      markdown = raw.markdown;
+    }
+    let entryUrl = null;
+    if (raw.entryUrl !== undefined && raw.entryUrl !== null) {
+      const expected = GUIDE_SECTION_ENTRY_PREFIX + pluginId + "/" + id + "/entry";
+      const validEntry = _validateWave2RouteUrl(
+        raw.entryUrl,
+        GUIDE_SECTION_ENTRY_PREFIX,
+        GUIDE_SECTION_ENTRY_URL_RE,
+        expected
+      );
+      if (!validEntry) {
+        return { ok: false, reason: "invalid_entry_url" };
+      }
+      entryUrl = validEntry;
+    }
+    if (markdown === null && entryUrl === null) {
+      return { ok: false, reason: "missing_content" };
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      section: Object.freeze({
+        id: id,
+        key: "guide-section:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        title: raw.title.trim(),
+        section: section,
+        order: order,
+        summary: summary,
+        markdown: markdown,
+        entryUrl: entryUrl,
+      }),
+    };
+  }
+
+  function _validateOnboardingStepDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE3_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_step_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.title, 80, false)) {
+      return { ok: false, reason: "invalid_title" };
+    }
+    if (!_isSafeWave2BoundedText(raw.description, 320, false)) {
+      return { ok: false, reason: "invalid_description" };
+    }
+    const order = raw.order === undefined ? 100 : raw.order;
+    if (!_isSafeWave3BoundedInt(order, 0, 10000)) {
+      return { ok: false, reason: "invalid_order" };
+    }
+    let actionLabel = null;
+    if (raw.actionLabel !== undefined && raw.actionLabel !== null) {
+      if (!_isSafeWave2BoundedText(raw.actionLabel, 40, false)) {
+        return { ok: false, reason: "invalid_action_label" };
+      }
+      actionLabel = raw.actionLabel.trim();
+    }
+    let actionHref = null;
+    if (raw.actionHref !== undefined && raw.actionHref !== null) {
+      const validHref = _validateWave3InternalNavHref(raw.actionHref, true);
+      if (!validHref) {
+        return { ok: false, reason: "invalid_action_href" };
+      }
+      actionHref = validHref;
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      step: Object.freeze({
+        id: id,
+        key: "onboarding-step:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        title: raw.title.trim(),
+        description: raw.description.trim(),
+        order: order,
+        actionLabel: actionLabel,
+        actionHref: actionHref,
+      }),
+    };
+  }
+
+  function registerPluginGuideExtensions(extensions, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _guideSectionRegistry.clear();
+      _onboardingStepRegistry.clear();
+    }
+    const registeredSections = [];
+    const rejectedSections = [];
+    const registeredSteps = [];
+    const rejectedSteps = [];
+    if (!extensions || typeof extensions !== "object" || Array.isArray(extensions)) {
+      rejectedSections.push({ id: null, reason: "extensions_must_be_object" });
+      return {
+        ok: false,
+        registeredSections: registeredSections,
+        rejectedSections: rejectedSections,
+        registeredSteps: registeredSteps,
+        rejectedSteps: rejectedSteps,
+      };
+    }
+    let ok = true;
+    const rawSections = extensions.guideSections === undefined ? [] : extensions.guideSections;
+    if (!Array.isArray(rawSections)) {
+      ok = false;
+      rejectedSections.push({ id: null, reason: "guide_sections_must_be_array" });
+    } else {
+      for (let i = 0; i < rawSections.length; i += 1) {
+        const check = _validateGuideSectionDescriptor(rawSections[i]);
+        if (!check.ok) {
+          rejectedSections.push({
+            id: rawSections[i] && typeof rawSections[i].id === "string" ? rawSections[i].id : null,
+            pluginId: rawSections[i] && typeof rawSections[i].pluginId === "string" ? rawSections[i].pluginId : null,
+            reason: check.reason,
+          });
+          continue;
+        }
+        if (_guideSectionRegistry.has(check.section.key)) {
+          rejectedSections.push({
+            id: check.section.id,
+            pluginId: check.section.pluginId,
+            reason: "duplicate_guide_section",
+          });
+          continue;
+        }
+        _guideSectionRegistry.set(check.section.key, check.section);
+        registeredSections.push(check.section);
+      }
+    }
+    const rawSteps = extensions.onboardingSteps === undefined ? [] : extensions.onboardingSteps;
+    if (!Array.isArray(rawSteps)) {
+      ok = false;
+      rejectedSteps.push({ id: null, reason: "onboarding_steps_must_be_array" });
+    } else {
+      for (let i = 0; i < rawSteps.length; i += 1) {
+        const check = _validateOnboardingStepDescriptor(rawSteps[i]);
+        if (!check.ok) {
+          rejectedSteps.push({
+            id: rawSteps[i] && typeof rawSteps[i].id === "string" ? rawSteps[i].id : null,
+            pluginId: rawSteps[i] && typeof rawSteps[i].pluginId === "string" ? rawSteps[i].pluginId : null,
+            reason: check.reason,
+          });
+          continue;
+        }
+        if (_onboardingStepRegistry.has(check.step.key)) {
+          rejectedSteps.push({
+            id: check.step.id,
+            pluginId: check.step.pluginId,
+            reason: "duplicate_onboarding_step",
+          });
+          continue;
+        }
+        _onboardingStepRegistry.set(check.step.key, check.step);
+        registeredSteps.push(check.step);
+      }
+    }
+    return {
+      ok: ok,
+      registeredSections: registeredSections,
+      rejectedSections: rejectedSections,
+      registeredSteps: registeredSteps,
+      rejectedSteps: rejectedSteps,
+    };
+  }
+
+  function _sortByOrderPluginId(a, b) {
+    if (a.order !== b.order) return a.order - b.order;
+    if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+  }
+
+  function getRegisteredGuideSections(opts) {
+    const options = opts || {};
+    const all = Array.from(_guideSectionRegistry.values()).sort(_sortByOrderPluginId);
+    const kind = typeof options.section === "string" ? options.section.trim() : "";
+    if (!kind) return all;
+    if (!GUIDE_SECTION_KIND_SET.has(kind)) return [];
+    return all.filter(function (s) {
+      return s.section === kind;
+    });
+  }
+
+  function getRegisteredOnboardingSteps() {
+    return Array.from(_onboardingStepRegistry.values()).sort(_sortByOrderPluginId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Wave 3C: PluginCompanionCards (trayItems + mobileCards / sandboxed iframe)
+  // -------------------------------------------------------------------------
+
+  const COMPANION_CARDS_SCHEMA = "wolfeden-plugin-companion-cards.v1";
+  const COMPANION_CARDS_ROUTE_PATH = "/api/plugins/companion-cards";
+  const MOBILE_CARD_ENTRY_PREFIX = "/api/plugins/companion-cards/";
+  const MOBILE_CARD_ENTRY_URL_RE = /^\/api\/plugins\/companion-cards\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9_-]{0,47}\/entry$/;
+  const TRAY_ITEM_ACTION_KINDS = Object.freeze(["open_path", "rpc"]);
+  const TRAY_ITEM_ACTION_KIND_SET = new Set(TRAY_ITEM_ACTION_KINDS);
+  const MOBILE_CARD_DEFAULT_HEIGHT = 240;
+  const MOBILE_CARD_MIN_HEIGHT = 60;
+  const MOBILE_CARD_MAX_HEIGHT = 1200;
+  const MOBILE_CARD_BRIDGE_VERSION = "1.0.0";
+
+  const _trayItemRegistry = new Map();
+  const _mobileCardRegistry = new Map();
+
+  function _validateTrayItemDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE3_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_tray_item_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.label, 48, false)) {
+      return { ok: false, reason: "invalid_label" };
+    }
+    const order = raw.order === undefined ? 100 : raw.order;
+    if (!_isSafeWave3BoundedInt(order, 0, 10000)) {
+      return { ok: false, reason: "invalid_order" };
+    }
+    const actionKind = raw.actionKind;
+    if (typeof actionKind !== "string" || !TRAY_ITEM_ACTION_KIND_SET.has(actionKind)) {
+      return { ok: false, reason: "invalid_action_kind" };
+    }
+    let openPath = null;
+    let rpcMethod = null;
+    if (actionKind === "open_path") {
+      if (raw.rpcMethod !== undefined && raw.rpcMethod !== null) {
+        return { ok: false, reason: "forbidden_rpc_method" };
+      }
+      const validPath = _validateWave3InternalNavHref(raw.openPath, false);
+      if (!validPath) {
+        return { ok: false, reason: "invalid_open_path" };
+      }
+      openPath = validPath;
+    } else {
+      if (raw.openPath !== undefined && raw.openPath !== null) {
+        return { ok: false, reason: "forbidden_open_path" };
+      }
+      if (typeof raw.rpcMethod !== "string" || !WAVE2_RPC_ACTION_RE.test(raw.rpcMethod)) {
+        return { ok: false, reason: "invalid_rpc_method" };
+      }
+      rpcMethod = raw.rpcMethod;
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      trayItem: Object.freeze({
+        id: id,
+        key: "tray:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        label: raw.label.trim(),
+        actionKind: actionKind,
+        order: order,
+        openPath: openPath,
+        rpcMethod: rpcMethod,
+      }),
+    };
+  }
+
+  function _validateMobileCardDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!WAVE3_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_card_id" };
+    }
+    if (!_isSafeWave2BoundedText(raw.title, 60, false)) {
+      return { ok: false, reason: "invalid_title" };
+    }
+    if (raw.slot !== undefined && raw.slot !== "mobile.card") {
+      return { ok: false, reason: "invalid_slot" };
+    }
+    if (raw.mode !== undefined && raw.mode !== "sandboxed-iframe") {
+      return { ok: false, reason: "invalid_mode" };
+    }
+    const priority = raw.priority === undefined ? 100 : raw.priority;
+    if (!_isSafeWave3BoundedInt(priority, 0, 1000)) {
+      return { ok: false, reason: "invalid_priority" };
+    }
+    const refreshSec = raw.refreshSec === undefined ? 60 : raw.refreshSec;
+    if (!_isSafeWave3BoundedInt(refreshSec, 0, 3600)) {
+      return { ok: false, reason: "invalid_refresh_sec" };
+    }
+    const expectedUrl = MOBILE_CARD_ENTRY_PREFIX + pluginId + "/" + id + "/entry";
+    const entryUrl = _validateWave2RouteUrl(
+      raw.entryUrl,
+      MOBILE_CARD_ENTRY_PREFIX,
+      MOBILE_CARD_ENTRY_URL_RE,
+      expectedUrl
+    );
+    if (!entryUrl) {
+      return { ok: false, reason: "invalid_entry_url" };
+    }
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      card: Object.freeze({
+        id: id,
+        key: "mobile-card:" + pluginId + ":" + id,
+        pluginId: pluginId,
+        pluginName: _sanitizeWave2Text(raw.pluginName, 80) || pluginId,
+        pluginVersion: _sanitizeWave2Text(raw.pluginVersion, 32),
+        source: source,
+        title: raw.title.trim(),
+        slot: "mobile.card",
+        mode: "sandboxed-iframe",
+        priority: priority,
+        refreshSec: refreshSec,
+        entryUrl: entryUrl,
+      }),
+    };
+  }
+
+  function registerPluginCompanionCards(payload, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _trayItemRegistry.clear();
+      _mobileCardRegistry.clear();
+    }
+    const registeredTrayItems = [];
+    const rejectedTrayItems = [];
+    const registeredMobileCards = [];
+    const rejectedMobileCards = [];
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      rejectedTrayItems.push({ id: null, reason: "payload_must_be_object" });
+      return {
+        ok: false,
+        registeredTrayItems: registeredTrayItems,
+        rejectedTrayItems: rejectedTrayItems,
+        registeredMobileCards: registeredMobileCards,
+        rejectedMobileCards: rejectedMobileCards,
+      };
+    }
+    let ok = true;
+    const rawTrayItems = payload.trayItems === undefined ? [] : payload.trayItems;
+    if (!Array.isArray(rawTrayItems)) {
+      ok = false;
+      rejectedTrayItems.push({ id: null, reason: "tray_items_must_be_array" });
+    } else {
+      for (let i = 0; i < rawTrayItems.length; i += 1) {
+        const check = _validateTrayItemDescriptor(rawTrayItems[i]);
+        if (!check.ok) {
+          rejectedTrayItems.push({
+            id: rawTrayItems[i] && typeof rawTrayItems[i].id === "string" ? rawTrayItems[i].id : null,
+            pluginId: rawTrayItems[i] && typeof rawTrayItems[i].pluginId === "string" ? rawTrayItems[i].pluginId : null,
+            reason: check.reason,
+          });
+          continue;
+        }
+        if (_trayItemRegistry.has(check.trayItem.key)) {
+          rejectedTrayItems.push({
+            id: check.trayItem.id,
+            pluginId: check.trayItem.pluginId,
+            reason: "duplicate_tray_item",
+          });
+          continue;
+        }
+        _trayItemRegistry.set(check.trayItem.key, check.trayItem);
+        registeredTrayItems.push(check.trayItem);
+      }
+    }
+    const rawMobileCards = payload.mobileCards === undefined ? [] : payload.mobileCards;
+    if (!Array.isArray(rawMobileCards)) {
+      ok = false;
+      rejectedMobileCards.push({ id: null, reason: "mobile_cards_must_be_array" });
+    } else {
+      for (let i = 0; i < rawMobileCards.length; i += 1) {
+        const check = _validateMobileCardDescriptor(rawMobileCards[i]);
+        if (!check.ok) {
+          rejectedMobileCards.push({
+            id: rawMobileCards[i] && typeof rawMobileCards[i].id === "string" ? rawMobileCards[i].id : null,
+            pluginId: rawMobileCards[i] && typeof rawMobileCards[i].pluginId === "string" ? rawMobileCards[i].pluginId : null,
+            reason: check.reason,
+          });
+          continue;
+        }
+        if (_mobileCardRegistry.has(check.card.key)) {
+          rejectedMobileCards.push({
+            id: check.card.id,
+            pluginId: check.card.pluginId,
+            reason: "duplicate_mobile_card",
+          });
+          continue;
+        }
+        _mobileCardRegistry.set(check.card.key, check.card);
+        registeredMobileCards.push(check.card);
+      }
+    }
+    return {
+      ok: ok,
+      registeredTrayItems: registeredTrayItems,
+      rejectedTrayItems: rejectedTrayItems,
+      registeredMobileCards: registeredMobileCards,
+      rejectedMobileCards: rejectedMobileCards,
+    };
+  }
+
+  function getRegisteredTrayItems() {
+    return Array.from(_trayItemRegistry.values()).sort(_sortByOrderPluginId);
+  }
+
+  function getRegisteredMobileCards() {
+    return Array.from(_mobileCardRegistry.values()).sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+  }
+
+  function _resolveRegisteredMobileCard(cardOrKey) {
+    if (typeof cardOrKey === "string") {
+      const raw = cardOrKey.trim();
+      if (_mobileCardRegistry.has(raw)) {
+        return _mobileCardRegistry.get(raw);
+      }
+      const matches = Array.from(_mobileCardRegistry.values()).filter(function (c) {
+        return c.id === raw;
+      });
+      return matches.length === 1 ? matches[0] : null;
+    }
+    if (cardOrKey && typeof cardOrKey === "object") {
+      if (typeof cardOrKey.key === "string" && _mobileCardRegistry.has(cardOrKey.key)) {
+        return _mobileCardRegistry.get(cardOrKey.key);
+      }
+      const pid = validatePluginId(cardOrKey.pluginId || cardOrKey.plugin_id);
+      if (pid && typeof cardOrKey.id === "string") {
+        const key = "mobile-card:" + pid + ":" + cardOrKey.id;
+        return _mobileCardRegistry.get(key) || null;
+      }
+    }
+    return null;
+  }
+
+  function _clampMobileCardHeight(rawHeight) {
+    const n = Number(rawHeight);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(MOBILE_CARD_MIN_HEIGHT, Math.min(MOBILE_CARD_MAX_HEIGHT, Math.round(n)));
+  }
+
+  function renderPluginMobileCard(cardOrKey, opts) {
+    const card = _resolveRegisteredMobileCard(cardOrKey);
+    if (!card) return null;
+    const options = opts || {};
+    const doc = options.document || (typeof document !== "undefined" ? document : null);
+    const win = options.window || (typeof window !== "undefined" ? window : null);
+    if (!doc) {
+      throw new Error("renderPluginMobileCard requires a DOM document");
+    }
+
+    const wrapper = doc.createElement("div");
+    wrapper.className = "wd-plugin-mobile-card";
+    wrapper.setAttribute("data-plugin-id", card.pluginId);
+    wrapper.setAttribute("data-card-id", card.id);
+    wrapper.setAttribute("data-card-key", card.key);
+    wrapper.setAttribute("data-card-slot", "mobile.card");
+    if (wrapper.style) {
+      wrapper.style.border = "1px solid var(--border)";
+      wrapper.style.borderRadius = "10px";
+      wrapper.style.overflow = "hidden";
+      wrapper.style.background = "var(--surface)";
+    }
+
+    const header = doc.createElement("div");
+    header.className = "wd-plugin-mobile-card-header";
+    header.textContent = card.title;
+    if (header.style) {
+      header.style.padding = "6px 10px";
+      header.style.fontSize = "11px";
+      header.style.fontWeight = "600";
+      header.style.color = "var(--muted)";
+      header.style.borderBottom = "1px solid var(--border)";
+    }
+    wrapper.appendChild(header);
+
+    const iframe = doc.createElement("iframe");
+    // Strictly allow-scripts only: NEVER allow-same-origin.
+    iframe.setAttribute("sandbox", IFRAME_SANDBOX);
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("loading", "lazy");
+    iframe.setAttribute("data-plugin-id", card.pluginId);
+    iframe.setAttribute("data-card-id", card.id);
+    iframe.setAttribute("title", card.title);
+    const initH = options.initialHeight !== undefined
+      ? (_clampMobileCardHeight(options.initialHeight) || MOBILE_CARD_DEFAULT_HEIGHT)
+      : MOBILE_CARD_DEFAULT_HEIGHT;
+    if (iframe.style) {
+      iframe.style.width = "100%";
+      iframe.style.border = "0";
+      iframe.style.display = "block";
+      iframe.style.background = "transparent";
+      iframe.style.height = initH + "px";
+    }
+    if (typeof options.srcdoc === "string") {
+      iframe.srcdoc = options.srcdoc;
+    } else {
+      iframe.setAttribute("src", card.entryUrl);
+    }
+    wrapper.appendChild(iframe);
+
+    function buildInitMessage() {
+      return {
+        type: "wolfeden:mobile-card:init",
+        bridgeVersion: MOBILE_CARD_BRIDGE_VERSION,
+        protocol: BRIDGE_PROTOCOL,
+        cardId: card.id,
+        cardKey: card.key,
+        slot: "mobile.card",
+        refreshSec: card.refreshSec,
+        theme: _getChatCardThemeTokens(win),
+      };
+    }
+
+    function sendInit() {
+      const cw = iframe.contentWindow;
+      if (!cw || typeof cw.postMessage !== "function") return null;
+      const msg = buildInitMessage();
+      try {
+        // Sandboxed opaque-origin iframe requires targetOrigin "*";
+        // inbound messages are strictly verified by event.source === iframe.contentWindow.
+        cw.postMessage(msg, "*");
+      } catch (_) {}
+      return msg;
+    }
+
+    function onMessage(ev) {
+      if (!ev || !ev.data || typeof ev.data !== "object") return;
+      if (!ev.source || !iframe.contentWindow || ev.source !== iframe.contentWindow) return;
+      const data = ev.data;
+
+      if (data.type === "wolfeden:mobile-card:ready") {
+        sendInit();
+        return;
+      }
+
+      if (data.type === "wolfeden:mobile-card:resize") {
+        const clamped = _clampMobileCardHeight(data.height);
+        if (clamped !== null && iframe.style) {
+          iframe.style.height = clamped + "px";
+        }
+        return;
+      }
+
+      if (data.jsonrpc === "2.0" && data.protocol === BRIDGE_PROTOCOL) {
+        const method = String(data.method || "").trim();
+        const params = data.params && typeof data.params === "object" ? data.params : {};
+        if (method === "resize") {
+          const clamped = _clampMobileCardHeight(params.height);
+          if (clamped === null) {
+            _bridgeReply(ev.source, data.id, null, { code: -32602, message: "Invalid height" });
+            return;
+          }
+          if (iframe.style) {
+            iframe.style.height = clamped + "px";
+          }
+          _bridgeReply(ev.source, data.id, { height: clamped }, null);
+          return;
+        }
+        if (method === "theme.read") {
+          const active = readActiveThemeTokens(doc);
+          _bridgeReply(
+            ev.source,
+            data.id,
+            {
+              theme: active.theme,
+              tokens: _getChatCardThemeTokens(win) || active.tokens,
+            },
+            null
+          );
+          return;
+        }
+      }
+    }
+
+    if (typeof iframe.addEventListener === "function") {
+      iframe.addEventListener("load", sendInit);
+    }
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("message", onMessage);
+    }
+
+    wrapper._wdMobileCardSendInit = sendInit;
+    wrapper._wdMobileCardDestroy = function () {
+      if (typeof iframe.removeEventListener === "function") {
+        iframe.removeEventListener("load", sendInit);
+      }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("message", onMessage);
+      }
+    };
+
+    return wrapper;
+  }
+
   return {
     BRIDGE_PROTOCOL: BRIDGE_PROTOCOL,
     IFRAME_SANDBOX: IFRAME_SANDBOX,
@@ -2345,6 +3203,17 @@
     PERSONAS_SCHEMA: PERSONAS_SCHEMA,
     PERSONAS_ROUTE_PATH: PERSONAS_ROUTE_PATH,
     RESERVED_PERSONA_IDS: RESERVED_PERSONA_IDS,
+    COMPUTE_PROVIDERS_SCHEMA: COMPUTE_PROVIDERS_SCHEMA,
+    COMPUTE_PROVIDERS_ROUTE_PATH: COMPUTE_PROVIDERS_ROUTE_PATH,
+    COMPUTE_PROVIDER_TRANSPORTS: COMPUTE_PROVIDER_TRANSPORTS,
+    COMPUTE_PROVIDER_BASE_URL_POLICIES: COMPUTE_PROVIDER_BASE_URL_POLICIES,
+    COMPUTE_PROVIDER_CAPABILITIES: COMPUTE_PROVIDER_CAPABILITIES,
+    GUIDE_EXTENSIONS_SCHEMA: GUIDE_EXTENSIONS_SCHEMA,
+    GUIDE_EXTENSIONS_ROUTE_PATH: GUIDE_EXTENSIONS_ROUTE_PATH,
+    GUIDE_SECTION_KINDS: GUIDE_SECTION_KINDS,
+    COMPANION_CARDS_SCHEMA: COMPANION_CARDS_SCHEMA,
+    COMPANION_CARDS_ROUTE_PATH: COMPANION_CARDS_ROUTE_PATH,
+    TRAY_ITEM_ACTION_KINDS: TRAY_ITEM_ACTION_KINDS,
     validatePluginId: validatePluginId,
     isSupportedSlot: isSupportedSlot,
     isSafeColorValue: isSafeColorValue,
@@ -2379,5 +3248,14 @@
     renderPluginPromptTemplate: renderPluginPromptTemplate,
     registerPluginPersonas: registerPluginPersonas,
     getRegisteredPersonas: getRegisteredPersonas,
+    registerPluginComputeProviders: registerPluginComputeProviders,
+    getRegisteredComputeProviders: getRegisteredComputeProviders,
+    registerPluginGuideExtensions: registerPluginGuideExtensions,
+    getRegisteredGuideSections: getRegisteredGuideSections,
+    getRegisteredOnboardingSteps: getRegisteredOnboardingSteps,
+    registerPluginCompanionCards: registerPluginCompanionCards,
+    getRegisteredTrayItems: getRegisteredTrayItems,
+    getRegisteredMobileCards: getRegisteredMobileCards,
+    renderPluginMobileCard: renderPluginMobileCard,
   };
 });
