@@ -20,6 +20,7 @@ COPY site/concepts /src/site/concepts
 COPY site/content /src/site/content
 COPY site/static /src/site/static
 COPY site/server.py /src/site/server.py
+COPY site/copy_editor.py /src/site/copy_editor.py
 
 RUN python /src/site/build.py \
       --wiki-dir /src/docs/wiki \
@@ -49,6 +50,7 @@ RUN groupadd --system wolfepack \
 WORKDIR /app
 
 COPY --from=builder --chown=wolfepack:wolfepack /src/site/server.py /app/site/server.py
+COPY --from=builder --chown=wolfepack:wolfepack /src/site/copy_editor.py /app/site/copy_editor.py
 COPY --from=builder --chown=wolfepack:wolfepack /src/site/dist /app/site/dist
 
 USER wolfepack

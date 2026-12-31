@@ -13,14 +13,21 @@ Zero-dependency Python 3.13 stdlib server (`ThreadingHTTPServer` + `sqlite3`):
     (503 when unset, 401 when missing/wrong; JSON or `?format=csv`)
   - Live commit velocity ticker: `GET /api/ticker`, bounded SSE `GET /api/ticker/stream`,
     and HMAC-verified `POST /api/github/push-webhook` (privacy-safe: counts & timestamps only)
+  - Founder Mode copy editing (wp-643.40, logic in `site/copy_editor.py`):
+    `GET /api/admin/copy-edit/status` and `POST /api/admin/copy-edit` gated by
+    constant-time `SITE_EDITOR_TOKEN` Bearer auth (503 when unset, 401 when
+    missing/wrong) + per-IP sliding-window rate limit; loopback-only
+    `--local-edit` mode patches `site/content/*.json` and rebuilds `site/dist`
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import gzip
 import hashlib
 import hmac
+import importlib.util
 import io
 import json
 import mimetypes
@@ -48,6 +55,28 @@ SITE_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_DIST_DIR = SITE_DIR / "dist"
 DEFAULT_DB_PATH = pathlib.Path("./data/waitlist.db")
 DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
+
+
+def _load_copy_editor_module() -> Any:
+    """Load `site/copy_editor.py` (Founder Mode Phase 2, wp-643.40) by path.
+
+    Path-based loading keeps `server.py` runnable from any working directory
+    and under the importlib-based test harnesses, without touching `sys.path`.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "wolfepack_site_copy_editor", SITE_DIR / "copy_editor.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("site/copy_editor.py could not be loaded")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+copy_editor = _load_copy_editor_module()
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 MAX_WAITLIST_BODY_BYTES = 8 * 1024
 MAX_WEBHOOK_BODY_BYTES = 512 * 1024
@@ -635,6 +664,13 @@ class SiteConfig:
     trust_proxy_headers: bool = True
     trusted_proxy_hops: int = 1
     log_stream: Any = None
+    # Founder Mode copy editing (wp-643.40)
+    editor_token: str = ""
+    github_token: str = ""
+    github_repo: str = copy_editor.DEFAULT_GITHUB_REPO
+    local_edit: bool = False
+    content_dir: pathlib.Path = SITE_DIR / "content"
+    copy_edit_rate_limit_max: int = 10
 
 
 class WolfePackHTTPServer(ThreadingHTTPServer):
@@ -655,6 +691,21 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
         self.export_rate_limiter = SlidingWindowRateLimiter(
             max_requests=config.export_rate_limit_max,
             window_seconds=config.rate_limit_window_s,
+        )
+        self.copy_edit_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=config.copy_edit_rate_limit_max,
+            window_seconds=config.rate_limit_window_s,
+        )
+        self.copy_manifest_keys = self._load_copy_manifest()
+        self.copy_editor = copy_editor.CopyEditorService(
+            manifest=self.copy_manifest_keys,
+            content_dir=config.content_dir,
+            dist_dir=config.dist_dir,
+            editor_token=config.editor_token,
+            github_token=config.github_token,
+            github_repo=config.github_repo,
+            local_edit=config.local_edit,
+            build_py=SITE_DIR / "build.py",
         )
         manifest_counts, built_base = self._load_manifest_meta()
         self.manifest_counts = manifest_counts
@@ -705,6 +756,10 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         self.ticker_hub.close_all()
         super().server_close()
+
+    def _load_copy_manifest(self) -> dict[str, dict[str, str]]:
+        """Founder Mode copy allow-list emitted by `site/build.py` (wp-643.39)."""
+        return copy_editor.load_copy_manifest(self.dist_root / "copy-manifest.json")
 
     def _load_manifest_meta(self) -> tuple[dict[str, int], str]:
         manifest_file = self.dist_root / "manifest.json"
@@ -1306,6 +1361,168 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         resp["reason"] = "no_commits"
         self._send_json(HTTPStatus.OK, resp)
 
+    # -- Founder Mode copy editing (wp-643.40; logic lives in site/copy_editor.py) --
+
+    def _copy_edit_authenticated(self) -> bool:
+        """Constant-time Bearer check against `SITE_EDITOR_TOKEN` (mirrors export auth)."""
+        expected = self.server.copy_editor.editor_token
+        if not expected:
+            return self.server.copy_editor.local_edit
+        auth = self.headers.get("Authorization", "").strip()
+        scheme, _, provided = auth.partition(" ")
+        if scheme.lower() != "bearer" or not provided:
+            return False
+        # Encode to UTF-8 bytes so non-ASCII Bearer values return clean 401
+        # instead of raising TypeError inside hmac.compare_digest(str, str).
+        return hmac.compare_digest(
+            provided.encode("utf-8"),
+            expected.encode("utf-8"),
+        )
+
+    def _copy_edit_csrf_ok(self, *, local_edit: bool) -> bool:
+        """Require custom header (and loopback Origin in `--local-edit` mode)."""
+        if self.headers.get("X-Wolfepack-Copy-Edit", "").strip() != "1":
+            return False
+        if local_edit:
+            origin = self.headers.get("Origin", "").strip()
+            if origin:
+                parsed = urllib.parse.urlsplit(origin)
+                try:
+                    _ = parsed.port
+                except ValueError:
+                    return False
+                if (
+                    parsed.scheme.lower() != "http"
+                    or parsed.hostname not in LOOPBACK_HOSTS
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.path not in ("", "/")
+                    or parsed.query
+                    or parsed.fragment
+                ):
+                    return False
+        return True
+
+    def _handle_copy_edit_status(self, *, head_only: bool = False) -> None:
+        client_ip = self._client_ip()
+        allowed, retry_after = self.server.copy_edit_rate_limiter.allow(client_ip)
+        if not allowed:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+                head_only=head_only,
+            )
+            return
+        service = self.server.copy_editor
+        if not service.enabled:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "copy_edit_disabled"},
+                head_only=head_only,
+            )
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            service.status_payload(self._copy_edit_authenticated()),
+            head_only=head_only,
+        )
+
+    def _drain_unread_body(self, cap: int = 1024 * 1024) -> None:
+        """Consume an unread request body (bounded) before an early rejection.
+
+        Closing with pending unread bytes makes Windows abort the connection
+        (the client can lose the response it already sent us), and a kept-alive
+        stream would desync on the leftover bytes. Bounded so a flood cannot
+        turn the rejection into unbounded read work.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            return
+        if length <= 0:
+            return
+        remaining = min(length, cap)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+
+    def _handle_copy_edit_post(self) -> None:
+        client_ip = self._client_ip()
+        allowed, retry_after = self.server.copy_edit_rate_limiter.allow(client_ip)
+        if not allowed:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+            )
+            return
+
+        service = self.server.copy_editor
+        if not service.enabled:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "copy_edit_disabled"},
+            )
+            return
+        if not self._copy_edit_csrf_ok(local_edit=service.local_edit):
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "ok": False,
+                    "error": "csrf_rejected",
+                    "message": "Missing or invalid X-Wolfepack-Copy-Edit header or Origin.",
+                },
+            )
+            return
+        if not service.local_edit and not self._copy_edit_authenticated():
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "unauthorized"},
+                extra_headers={"WWW-Authenticate": 'Bearer realm="wolfepack-copy-editor"'},
+            )
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._drain_unread_body()
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_content_length"})
+            return
+        if length < 0:
+            self._drain_unread_body()
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_content_length"})
+            return
+        if length > copy_editor.MAX_COPY_BODY_BYTES:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"ok": False, "error": "payload_too_large"},
+            )
+            return
+
+        raw_body = self.rfile.read(length)
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_json", "message": "Expected valid JSON body."},
+            )
+            return
+
+        status, body = service.process(payload)
+        self._send_json(status, body)
+
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch_read(head_only=False)
 
@@ -1328,6 +1545,9 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             self._handle_waitlist_export(query, head_only=head_only)
             return
+        if path == "/api/admin/copy-edit/status":
+            self._handle_copy_edit_status(head_only=head_only)
+            return
         if path.startswith("/api/"):
             method_only_paths = {"/api/waitlist", "/api/github/push-webhook"}
             self._send_json(
@@ -1348,6 +1568,9 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/github/push-webhook":
             self._handle_github_push_webhook()
+            return
+        if parsed.path == "/api/admin/copy-edit":
+            self._handle_copy_edit_post()
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
@@ -1376,6 +1599,14 @@ def create_server(
     trust_proxy_headers: bool | None = None,
     trusted_proxy_hops: int | None = None,
     log_stream: Any = None,
+    editor_token: str | None = None,
+    github_token: str | None = None,
+    github_repo: str | None = None,
+    local_edit: bool | None = None,
+    content_dir: pathlib.Path | None = None,
+    copy_edit_rate_limit_max: int | None = None,
+    copy_editor_transport: copy_editor.Transport | None = None,
+    copy_editor_build_runner: Any = None,
 ) -> WolfePackHTTPServer:
     resolved_dist = pathlib.Path(
         dist_dir if dist_dir is not None else os.environ.get("SITE_DIST_DIR", str(DEFAULT_DIST_DIR))
@@ -1430,6 +1661,35 @@ def create_server(
         else max(1, int(os.environ.get("TRUSTED_PROXY_HOPS", "1")))
     )
 
+    # Founder Mode copy editing (wp-643.40)
+    resolved_editor_token = (
+        editor_token if editor_token is not None else os.environ.get("SITE_EDITOR_TOKEN", "")
+    )
+    resolved_github_token = (
+        github_token if github_token is not None else os.environ.get("GITHUB_EDITOR_TOKEN", "")
+    )
+    resolved_github_repo = (
+        github_repo if github_repo is not None else os.environ.get("GITHUB_REPO", "")
+    ).strip() or copy_editor.DEFAULT_GITHUB_REPO
+    resolved_local_edit = (
+        local_edit if local_edit is not None else _parse_bool_env("SITE_LOCAL_EDIT", False)
+    )
+    resolved_content_dir = (
+        content_dir
+        if content_dir is not None
+        else pathlib.Path(os.environ.get("SITE_CONTENT_DIR", str(SITE_DIR / "content")))
+    )
+    resolved_copy_rl_max = (
+        copy_edit_rate_limit_max
+        if copy_edit_rate_limit_max is not None
+        else int(os.environ.get("COPY_EDIT_RATE_LIMIT_MAX", "10"))
+    )
+    if resolved_local_edit and resolved_host not in LOOPBACK_HOSTS:
+        raise ValueError(
+            "--local-edit / SITE_LOCAL_EDIT requires a loopback bind "
+            "(127.0.0.1, ::1 or localhost); refusing host " + repr(resolved_host)
+        )
+
     config = SiteConfig(
         dist_dir=resolved_dist,
         db_path=resolved_db,
@@ -1446,12 +1706,44 @@ def create_server(
         trust_proxy_headers=resolved_trust_proxy,
         trusted_proxy_hops=resolved_proxy_hops,
         log_stream=log_stream,
+        editor_token=resolved_editor_token,
+        github_token=resolved_github_token,
+        github_repo=resolved_github_repo,
+        local_edit=resolved_local_edit,
+        content_dir=resolved_content_dir,
+        copy_edit_rate_limit_max=resolved_copy_rl_max,
     )
-    return WolfePackHTTPServer((resolved_host, resolved_port), config)
+    server = WolfePackHTTPServer((resolved_host, resolved_port), config)
+    # Test seams: hermetic tests inject a fake GitHub transport / build runner.
+    if copy_editor_transport is not None:
+        server.copy_editor.transport = copy_editor_transport
+    if copy_editor_build_runner is not None:
+        server.copy_editor.build_runner = copy_editor_build_runner
+    return server
 
 
-def main() -> int:
-    server = create_server()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the WolfePack public website server.")
+    parser.add_argument(
+        "--local-edit",
+        action="store_true",
+        help="Founder Mode local dev: patch site/content/*.json and rebuild site/dist "
+             "without auth. Loopback binds (127.0.0.1/::1/localhost) only.",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        server = create_server(local_edit=True if args.local_edit else None)
+    except ValueError as exc:
+        print(
+            json.dumps(
+                {"event": "SITE_SERVER_START_FAILED", "error": str(exc)},
+                separators=(",", ":"),
+            ),
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
 
     def _shutdown(_signum: int, _frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
