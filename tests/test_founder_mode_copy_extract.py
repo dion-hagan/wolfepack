@@ -10,7 +10,9 @@ Hermetic coverage for extracting the editable user-facing copy of /, /founder an
   - `site/build.py` stamps every editable element with `data-copy-key` /
     `data-copy-mode` attributes and emits `dist/copy-manifest.json` (schema
     `wolfepack-copy-manifest.v1`) mapping each full key to `{file, page, key, mode}`
-    for Phase 2 server-side copy validation.
+    for Phase 2 server-side copy validation. Phase 3 (wp-643.41) adds a sorted
+    `markdown` allow-list section to the same file without touching `schema`,
+    `pages` or `keys`.
   - Manifest <-> HTML <-> content-file consistency, both directions: every manifest
     key appears in the rendered page exactly once with the manifest's mode, and
     every committed content key is stamped and listed.
@@ -175,7 +177,9 @@ def test_copy_manifest_schema_and_content_consistency(built_dist: pathlib.Path) 
         return dict(pairs)
 
     manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_unsorted)
-    assert set(manifest) == {"schema", "pages", "keys"}
+    # Phase 3 (wp-643.41) adds the sorted "markdown" allow-list beside the
+    # Phase 1/2 keys; the original three-section contract is unchanged.
+    assert set(manifest) == {"schema", "pages", "keys", "markdown"}
     assert manifest["schema"] == COPY_SCHEMA_ID
     assert manifest["pages"] == list(PAGES)
     keys = manifest["keys"]

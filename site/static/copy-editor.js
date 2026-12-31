@@ -1,4 +1,4 @@
-/* WolfePack Founder Mode copy editor (wp-643.40).
+/* WolfePack Founder Mode copy editor (wp-643.40; Markdown drawer wp-643.41).
  *
  * Lazily loaded ONLY when the founder activates editing (?edit=1, the session
  * flag, Ctrl/Cmd+Shift+E, or window.__wolfepackEnableCopyEditor()). Normal
@@ -19,9 +19,11 @@
   var TOKEN_KEY = "wolfepack-editor-token";
   var STATUS_URL = "/api/admin/copy-edit/status";
   var PUBLISH_URL = "/api/admin/copy-edit";
+  var MD_URL = "/api/admin/copy-edit/markdown";
   var Z_PILL = 2147483000;
   var Z_MODAL = 2147483600;
   var Z_TOAST = 2147483640;
+  var MD_MAX_DIFF_LINES = 5000;
 
   var state = {
     enabled: false,
@@ -46,7 +48,14 @@
     tokenError: null,
     modal: null,
     toast: null,
-    toastTimer: 0
+    toastTimer: 0,
+    // Phase 3 Markdown quick-edit drawer (wp-643.41)
+    md: null,
+    mdBtn: null,
+    mdKey: "",
+    mdFile: "",
+    mdPendingOpen: false,
+    mdLoading: false
   };
 
   /* ------------------------------------------------------------------ */
@@ -388,33 +397,43 @@
     });
     pill.appendChild(badge);
 
-    var count = make("span", "no edits");
-    css(count, { color: "var(--text-soft, #cdc4b7)", whiteSpace: "nowrap" });
-    pill.appendChild(count);
-    state.countEl = count;
+    // Phase 3 (wp-643.41): Markdown quick-edit entry for pages stamped with
+    // data-md-source; present even when the page has no [data-copy-key] blocks.
+    if (state.mdKey) {
+      var mdBtn = button("Edit Markdown", openMdDrawer);
+      pill.appendChild(mdBtn);
+      state.mdBtn = mdBtn;
+    }
 
-    var revertAll = button("Revert All", revertAll);
-    pill.appendChild(revertAll);
-    state.revertAllBtn = revertAll;
+    if (state.blocks.length) {
+      var count = make("span", "no edits");
+      css(count, { color: "var(--text-soft, #cdc4b7)", whiteSpace: "nowrap" });
+      pill.appendChild(count);
+      state.countEl = count;
 
-    var review = button("Review Diff", openModal);
-    pill.appendChild(review);
-    state.reviewBtn = review;
+      var revertAllBtn = button("Revert All", revertAll);
+      pill.appendChild(revertAllBtn);
+      state.revertAllBtn = revertAllBtn;
 
-    var modeRow = make("div");
-    css(modeRow, { display: "flex", gap: "4px", alignItems: "center" });
-    var prBtn = button("Open PR", function () { setPublishMode("pr"); });
-    var mainBtn = button("Commit to main", function () { setPublishMode("main"); });
-    modeRow.appendChild(prBtn);
-    modeRow.appendChild(mainBtn);
-    pill.appendChild(modeRow);
-    state.modeRow = modeRow;
-    state.prBtn = prBtn;
-    state.mainBtn = mainBtn;
+      var review = button("Review Diff", openModal);
+      pill.appendChild(review);
+      state.reviewBtn = review;
 
-    var publish = accentButton("Publish", publish);
-    pill.appendChild(publish);
-    state.publishBtn = publish;
+      var modeRow = make("div");
+      css(modeRow, { display: "flex", gap: "4px", alignItems: "center" });
+      var prBtn = button("Open PR", function () { setPublishMode("pr"); });
+      var mainBtn = button("Commit to main", function () { setPublishMode("main"); });
+      modeRow.appendChild(prBtn);
+      modeRow.appendChild(mainBtn);
+      pill.appendChild(modeRow);
+      state.modeRow = modeRow;
+      state.prBtn = prBtn;
+      state.mainBtn = mainBtn;
+
+      var publishBtn = accentButton("Publish", publish);
+      pill.appendChild(publishBtn);
+      state.publishBtn = publishBtn;
+    }
 
     var lock = button("Unlock", toggleLock);
     pill.appendChild(lock);
@@ -500,6 +519,8 @@
     state.unlocked = false;
     state.token = "";
     try { window.localStorage.removeItem(TOKEN_KEY); } catch (_err) { /* ignore */ }
+    // The drawer holds server content + sha fetched with the old token.
+    if (state.md) destroyMdDrawer();
     hideTokenRow();
     updateLockButton();
     toast("Copy editor locked.", "info");
@@ -528,11 +549,17 @@
         hideTokenRow();
         updateLockButton();
         toast("Unlocked. Edits publish as " + (state.publishMode === "pr" ? "a pull request" : "a direct main commit") + ".", "info");
+        if (state.mdPendingOpen) {
+          state.mdPendingOpen = false;
+          openMdDrawer();
+        }
       } else {
+        state.mdPendingOpen = false;
         state.tokenError.textContent = "Invalid token (HTTP " + res.status + ").";
         state.tokenError.style.display = "inline";
       }
     }).catch(function () {
+      state.mdPendingOpen = false;
       state.tokenError.textContent = "Network error — could not reach the server.";
       state.tokenError.style.display = "inline";
     });
@@ -804,6 +831,672 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Markdown quick-edit drawer (wp-643.41)                              */
+  /*                                                                     */
+  /* Right-hand slide-over for pages stamped [data-md-source]: fetches   */
+  /* the allow-listed .md source, edits it in a monospace textarea with  */
+  /* live line/char counts, shows a line-by-line diff, and publishes via */
+  /* a GitHub PR / main commit or the loopback --local-edit writer.      */
+  /* CSSOM-only styling (no <style> elements, no style= attributes) and  */
+  /* textContent/DOM APIs only (no HTML-injection sinks): style-src 'self' */
+  /* stays strict and the drawer cannot inject markup.                   */
+  /* ------------------------------------------------------------------ */
+
+  function mdHeaders(withBody) {
+    var headers = { "X-Wolfepack-Copy-Edit": "1" };
+    if (withBody) headers["Content-Type"] = "application/json";
+    if (state.token && !state.localEdit) {
+      headers.Authorization = "Bearer " + state.token;
+    }
+    return headers;
+  }
+
+  function mdToggleStyles(active) {
+    return active
+      ? { background: "var(--accent, #e8863e)", color: "var(--accent-ink, #140c06)", fontWeight: "600" }
+      : { background: "var(--surface, #191613)", color: "var(--text-soft, #cdc4b7)", fontWeight: "400" };
+  }
+
+  function openMdDrawer() {
+    if (!state.enabled || !state.mdKey) return;
+    if (!state.unlocked && !state.localEdit) {
+      state.mdPendingOpen = true;
+      showTokenRow();
+      toast("Unlock with your editor token first.", null);
+      return;
+    }
+    if (state.md) {
+      showMdDrawer();
+      return;
+    }
+    if (state.mdLoading) return;
+    state.mdLoading = true;
+    fetch(MD_URL + "?key=" + encodeURIComponent(state.mdKey), {
+      method: "GET",
+      credentials: "omit",
+      headers: mdHeaders(false)
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (body) {
+        return { status: resp.status, body: body };
+      });
+    }).then(function (res) {
+      state.mdLoading = false;
+      var data = res.body || {};
+      if (res.status === 200 && data.ok) {
+        state.md = {
+          key: data.key || state.mdKey,
+          file: data.file || state.mdFile,
+          kind: data.kind || "",
+          route: data.route || "",
+          title: data.title || "",
+          original: typeof data.content === "string" ? data.content : "",
+          sha: data.sha || "",
+          mode: "pr",
+          view: "edit",
+          note: "",
+          shown: false,
+          scrim: null,
+          panel: null,
+          textarea: null,
+          diffView: null,
+          editBtn: null,
+          diffBtn: null,
+          dirtyEl: null,
+          countEl: null,
+          modeRow: null,
+          prBtn: null,
+          mainBtn: null,
+          publishBtn: null
+        };
+        buildMdDrawer();
+        showMdDrawer();
+        return;
+      }
+      if (res.status === 401) {
+        state.unlocked = false;
+        state.token = "";
+        try { window.localStorage.removeItem(TOKEN_KEY); } catch (_err) { /* ignore */ }
+        updateLockButton();
+        toast(data.message || "Token rejected. Unlock again to retry.", null);
+        return;
+      }
+      if (res.status === 429) {
+        toast("Too many attempts — wait a minute, then retry.", null);
+        return;
+      }
+      toast(data.message || ("Could not load the Markdown source (HTTP " + res.status + ")."), null);
+    }).catch(function () {
+      state.mdLoading = false;
+      toast("Network error — could not reach the server.", null);
+    });
+  }
+
+  function buildMdDrawer() {
+    var md = state.md;
+    if (!md) return;
+
+    var scrim = make("div");
+    css(scrim, {
+      position: "fixed",
+      top: "0",
+      left: "0",
+      right: "0",
+      bottom: "0",
+      zIndex: String(Z_MODAL),
+      background: "rgba(0, 0, 0, 0.45)",
+      opacity: "0",
+      transition: "opacity 180ms ease",
+      display: "none"
+    });
+    scrim.addEventListener("click", hideMdDrawer);
+
+    var panel = make("div");
+    css(panel, {
+      position: "fixed",
+      top: "0",
+      right: "0",
+      bottom: "0",
+      zIndex: String(Z_MODAL + 1),
+      width: "min(560px, 100vw)",
+      maxWidth: "100vw",
+      display: "none",
+      flexDirection: "column",
+      background: "var(--bg-elevated, #12100e)",
+      color: "var(--text, #f4eee5)",
+      borderLeft: "1px solid var(--border-strong, rgba(245, 239, 230, 0.20))",
+      boxShadow: "-8px 0 32px rgba(0, 0, 0, 0.45)",
+      font: "inherit",
+      fontSize: "13px",
+      transform: "translateX(100%)",
+      transition: "transform 180ms ease",
+      paddingBottom: "env(safe-area-inset-bottom, 0px)"
+    });
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-label", "Edit Markdown source");
+
+    /* Header: title + repo-relative file badge + close. */
+    var head = make("div");
+    css(head, {
+      display: "flex",
+      alignItems: "center",
+      gap: "8px",
+      flexWrap: "wrap",
+      padding: "12px 14px 8px",
+      flexShrink: "0"
+    });
+    var title = make("strong", "Edit Markdown");
+    css(title, { fontSize: "15px", whiteSpace: "nowrap" });
+    var fileBadge = make("code", md.file);
+    css(fileBadge, {
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: "11px",
+      fontWeight: "700",
+      color: "var(--accent, #e8863e)",
+      border: "1px solid var(--border, rgba(245, 239, 230, 0.10))",
+      background: "var(--surface-inset, #100e0c)",
+      padding: "2px 6px",
+      borderRadius: "6px",
+      maxWidth: "100%",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap"
+    });
+    fileBadge.title = md.title || md.file;
+    var closeBtn = make("button", "×");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Close");
+    css(closeBtn, {
+      font: "inherit",
+      fontSize: "18px",
+      lineHeight: "1",
+      padding: "2px 8px",
+      marginLeft: "auto",
+      background: "transparent",
+      border: "none",
+      color: "var(--text-soft, #cdc4b7)",
+      cursor: "pointer"
+    });
+    closeBtn.addEventListener("click", hideMdDrawer);
+    head.appendChild(title);
+    head.appendChild(fileBadge);
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    /* Meta: kind badge + public route (plain text, same-origin page). */
+    var meta = make("div");
+    css(meta, {
+      display: "flex",
+      alignItems: "center",
+      gap: "8px",
+      flexWrap: "wrap",
+      padding: "0 14px 8px",
+      flexShrink: "0"
+    });
+    if (md.kind) {
+      var kindBadge = make("span", md.kind);
+      css(kindBadge, {
+        fontSize: "10px",
+        textTransform: "uppercase",
+        letterSpacing: "0.06em",
+        padding: "2px 6px",
+        borderRadius: "999px",
+        border: "1px solid var(--border-strong, rgba(245, 239, 230, 0.20))",
+        color: "var(--text-soft, #cdc4b7)"
+      });
+      meta.appendChild(kindBadge);
+    }
+    if (md.route) {
+      var routeLabel = make("span", md.route);
+      css(routeLabel, {
+        fontSize: "12px",
+        color: "var(--text-soft, #cdc4b7)",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap"
+      });
+      meta.appendChild(routeLabel);
+    }
+    panel.appendChild(meta);
+
+    /* Toolbar: Edit/Diff toggle + dirty state + line/char counts. */
+    var toolbar = make("div");
+    css(toolbar, {
+      display: "flex",
+      alignItems: "center",
+      gap: "6px",
+      flexWrap: "wrap",
+      padding: "6px 14px",
+      flexShrink: "0",
+      borderTop: "1px solid var(--border, rgba(245, 239, 230, 0.10))",
+      borderBottom: "1px solid var(--border, rgba(245, 239, 230, 0.10))"
+    });
+    var editBtn = button("Edit", function () { setMdView("edit"); });
+    var diffBtn = button("Diff", function () { setMdView("diff"); });
+    toolbar.appendChild(editBtn);
+    toolbar.appendChild(diffBtn);
+    var dirtyEl = make("span", "");
+    css(dirtyEl, { fontSize: "12px", whiteSpace: "nowrap" });
+    toolbar.appendChild(dirtyEl);
+    var countEl = make("span", "");
+    css(countEl, {
+      fontSize: "12px",
+      color: "var(--text-soft, #cdc4b7)",
+      whiteSpace: "nowrap",
+      marginLeft: "auto"
+    });
+    toolbar.appendChild(countEl);
+    panel.appendChild(toolbar);
+
+    /* Body: monospace textarea (edit view) + diff view. */
+    var body = make("div");
+    css(body, {
+      flex: "1 1 auto",
+      minHeight: "0",
+      display: "flex",
+      flexDirection: "column"
+    });
+    var textarea = document.createElement("textarea");
+    textarea.value = md.original;
+    textarea.setAttribute("spellcheck", "false");
+    textarea.setAttribute("aria-label", "Markdown source for " + md.file);
+    css(textarea, {
+      flex: "1 1 auto",
+      width: "100%",
+      boxSizing: "border-box",
+      margin: "0",
+      padding: "12px 14px",
+      border: "none",
+      outline: "none",
+      resize: "none",
+      background: "var(--surface-inset, #100e0c)",
+      color: "var(--text, #f4eee5)",
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: window.innerWidth <= 640 ? "16px" : "13px",
+      lineHeight: "1.55",
+      tabSize: "2"
+    });
+    textarea.addEventListener("input", function () {
+      updateMdCounts();
+      if (md.view === "diff") renderMdDiff(md);
+    });
+    md.textarea = textarea;
+    body.appendChild(textarea);
+
+    var diffView = make("div");
+    css(diffView, {
+      flex: "1 1 auto",
+      minHeight: "0",
+      display: "none",
+      overflow: "auto",
+      padding: "8px 0",
+      background: "var(--surface-inset, #100e0c)",
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: "12px",
+      lineHeight: "1.5"
+    });
+    md.diffView = diffView;
+    body.appendChild(diffView);
+    panel.appendChild(body);
+
+    /* Footer: commit note, publish target (hidden in --local-edit), actions. */
+    var footer = make("div");
+    css(footer, {
+      flexShrink: "0",
+      display: "flex",
+      flexDirection: "column",
+      gap: "8px",
+      padding: "10px 14px 12px",
+      borderTop: "1px solid var(--border, rgba(245, 239, 230, 0.10))"
+    });
+    var noteLabel = make("label", "Commit note (optional)");
+    css(noteLabel, { fontSize: "12px", color: "var(--text-soft, #cdc4b7)" });
+    var noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.placeholder = "e.g. Fix the quick-start steps";
+    css(noteInput, {
+      font: "inherit",
+      fontSize: "13px",
+      width: "100%",
+      boxSizing: "border-box",
+      padding: "7px 10px",
+      borderRadius: "8px",
+      border: "1px solid var(--border-strong, rgba(245, 239, 230, 0.20))",
+      background: "var(--surface-inset, #100e0c)",
+      color: "var(--text, #f4eee5)"
+    });
+    noteInput.addEventListener("input", function () { md.note = noteInput.value; });
+    footer.appendChild(noteLabel);
+    footer.appendChild(noteInput);
+
+    var modeRow = null;
+    var prBtn = null;
+    var mainBtn = null;
+    if (!state.localEdit) {
+      modeRow = make("div");
+      css(modeRow, { display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap" });
+      var modeLabel = make("span", "Publish as:");
+      css(modeLabel, { fontSize: "12px", color: "var(--text-soft, #cdc4b7)" });
+      prBtn = button("Open PR", function () { setMdPublishMode("pr"); });
+      mainBtn = button("Commit to main", function () { setMdPublishMode("main"); });
+      modeRow.appendChild(modeLabel);
+      modeRow.appendChild(prBtn);
+      modeRow.appendChild(mainBtn);
+      footer.appendChild(modeRow);
+    }
+    md.modeRow = modeRow;
+    md.prBtn = prBtn;
+    md.mainBtn = mainBtn;
+
+    var actions = make("div");
+    css(actions, { display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" });
+    var revertBtn = button("Revert", revertMd);
+    var closeFooterBtn = button("Close", hideMdDrawer);
+    var publishBtn = accentButton("Publish", publishMarkdown);
+    actions.appendChild(revertBtn);
+    actions.appendChild(closeFooterBtn);
+    actions.appendChild(publishBtn);
+    footer.appendChild(actions);
+    panel.appendChild(footer);
+
+    md.editBtn = editBtn;
+    md.diffBtn = diffBtn;
+    md.dirtyEl = dirtyEl;
+    md.countEl = countEl;
+    md.publishBtn = publishBtn;
+    md.scrim = scrim;
+    md.panel = panel;
+
+    document.body.appendChild(scrim);
+    document.body.appendChild(panel);
+
+    setMdView("edit");
+    setMdPublishMode("pr");
+    updateMdCounts();
+  }
+
+  function showMdDrawer() {
+    var md = state.md;
+    if (!md || !md.panel || !md.scrim) return;
+    if (md.shown) {
+      if (md.textarea) md.textarea.focus();
+      return;
+    }
+    md.shown = true;
+    md.scrim.style.display = "block";
+    md.panel.style.display = "flex";
+    // Force reflow so the slide-in transition animates from translateX(100%).
+    void md.panel.offsetWidth;
+    md.panel.style.transform = "translateX(0)";
+    md.scrim.style.opacity = "1";
+    document.addEventListener("keydown", mdKeydown);
+    if (md.textarea) md.textarea.focus();
+  }
+
+  function hideMdDrawer() {
+    var md = state.md;
+    if (!md || !md.panel || !md.scrim || !md.shown) return;
+    md.shown = false;
+    document.removeEventListener("keydown", mdKeydown);
+    if (md.textarea) md.textarea.blur();
+    md.panel.style.transform = "translateX(100%)";
+    md.scrim.style.opacity = "0";
+    window.setTimeout(function () {
+      // Skip when the drawer was re-opened (or destroyed) mid-animation.
+      if (state.md !== md || md.shown) return;
+      md.panel.style.display = "none";
+      md.scrim.style.display = "none";
+    }, 220);
+  }
+
+  function destroyMdDrawer() {
+    var md = state.md;
+    state.md = null;
+    if (!md) return;
+    document.removeEventListener("keydown", mdKeydown);
+    if (md.scrim && md.scrim.parentNode) md.scrim.parentNode.removeChild(md.scrim);
+    if (md.panel && md.panel.parentNode) md.panel.parentNode.removeChild(md.panel);
+  }
+
+  function mdKeydown(ev) {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      hideMdDrawer();
+    }
+  }
+
+  function computeLineDiff(before, after) {
+    var a = before.split("\n");
+    var b = after.split("\n");
+    var start = 0;
+    var maxStart = Math.min(a.length, b.length);
+    while (start < maxStart && a[start] === b[start]) start += 1;
+    var endA = a.length;
+    var endB = b.length;
+    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+      endA -= 1;
+      endB -= 1;
+    }
+    var midA = a.slice(start, endA);
+    var midB = b.slice(start, endB);
+    var ops = [];
+    var i;
+    for (i = 0; i < start; i += 1) ops.push({ type: "same", text: a[i] });
+    if (midA.length * midB.length > 1000000) {
+      // Pathological middle: skip the O(n*m) LCS and show a block replacement.
+      for (i = 0; i < midA.length; i += 1) ops.push({ type: "del", text: midA[i] });
+      for (i = 0; i < midB.length; i += 1) ops.push({ type: "add", text: midB[i] });
+    } else {
+      ops = ops.concat(lcsOps(midA, midB));
+    }
+    for (i = endA; i < a.length; i += 1) ops.push({ type: "same", text: a[i] });
+    return ops;
+  }
+
+  function lcsOps(a, b) {
+    var n = a.length;
+    var m = b.length;
+    var dp = [];
+    var i;
+    var j;
+    for (i = 0; i <= n; i += 1) dp.push(new Array(m + 1).fill(0));
+    for (i = n - 1; i >= 0; i -= 1) {
+      for (j = m - 1; j >= 0; j -= 1) {
+        dp[i][j] = a[i] === b[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    var ops = [];
+    i = 0;
+    j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        ops.push({ type: "same", text: a[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: "del", text: a[i] });
+        i += 1;
+      } else {
+        ops.push({ type: "add", text: b[j] });
+        j += 1;
+      }
+    }
+    while (i < n) {
+      ops.push({ type: "del", text: a[i] });
+      i += 1;
+    }
+    while (j < m) {
+      ops.push({ type: "add", text: b[j] });
+      j += 1;
+    }
+    return ops;
+  }
+
+  function renderMdDiff(md) {
+    var view = md.diffView;
+    if (!view) return;
+    while (view.firstChild) view.removeChild(view.firstChild);
+    var current = md.textarea ? md.textarea.value : md.original;
+    var ops = computeLineDiff(md.original, current);
+    var shown = 0;
+    var i;
+    for (i = 0; i < ops.length && shown < MD_MAX_DIFF_LINES; i += 1, shown += 1) {
+      var op = ops[i];
+      var prefix = op.type === "add" ? "+ " : op.type === "del" ? "- " : "  ";
+      var row = make("div", prefix + op.text);
+      css(row, {
+        whiteSpace: "pre-wrap",
+        wordBreak: "break-word",
+        padding: "0 14px",
+        background: op.type === "add"
+          ? "rgba(63, 185, 80, 0.16)"
+          : op.type === "del"
+            ? "rgba(248, 81, 73, 0.16)"
+            : "transparent",
+        color: op.type === "same" ? "var(--text-soft, #cdc4b7)" : "var(--text, #f4eee5)"
+      });
+      view.appendChild(row);
+    }
+    if (shown < ops.length) {
+      var more = make("div", "… " + (ops.length - shown) + " more lines omitted …");
+      css(more, { padding: "4px 14px", color: "var(--text-soft, #cdc4b7)", fontStyle: "italic" });
+      view.appendChild(more);
+    }
+    if (!ops.length) {
+      var empty = make("div", "No changes.");
+      css(empty, { padding: "8px 14px", color: "var(--text-soft, #cdc4b7)" });
+      view.appendChild(empty);
+    }
+  }
+
+  function setMdView(view) {
+    var md = state.md;
+    if (!md) return;
+    md.view = view === "diff" ? "diff" : "edit";
+    var editing = md.view === "edit";
+    if (md.textarea) md.textarea.style.display = editing ? "block" : "none";
+    if (md.diffView) md.diffView.style.display = editing ? "none" : "block";
+    if (md.editBtn) css(md.editBtn, mdToggleStyles(editing));
+    if (md.diffBtn) css(md.diffBtn, mdToggleStyles(!editing));
+    if (!editing) renderMdDiff(md);
+  }
+
+  function updateMdCounts() {
+    var md = state.md;
+    if (!md || !md.countEl || !md.dirtyEl) return;
+    var value = md.textarea ? md.textarea.value : md.original;
+    var lines = value === "" ? 0 : value.split("\n").length;
+    var chars = value.length;
+    var dirty = value !== md.original;
+    md.countEl.textContent = lines + " lines · " + chars + " chars";
+    md.dirtyEl.textContent = dirty ? "● unsaved changes" : "no changes";
+    css(md.dirtyEl, {
+      color: dirty ? "var(--accent, #e8863e)" : "var(--text-soft, #cdc4b7)",
+      fontWeight: dirty ? "600" : "400"
+    });
+    if (md.publishBtn) css(md.publishBtn, { opacity: dirty ? "1" : "0.55" });
+  }
+
+  function revertMd() {
+    var md = state.md;
+    if (!md || !md.textarea) return;
+    if (md.textarea.value === md.original) return;
+    md.textarea.value = md.original;
+    updateMdCounts();
+    if (md.view === "diff") renderMdDiff(md);
+    toast("Markdown reverted to the server version.", null);
+  }
+
+  function setMdPublishMode(mode) {
+    var md = state.md;
+    if (!md) return;
+    md.mode = mode === "main" ? "main" : "pr";
+    if (md.prBtn) css(md.prBtn, mdToggleStyles(md.mode === "pr"));
+    if (md.mainBtn) css(md.mainBtn, mdToggleStyles(md.mode === "main"));
+  }
+
+  function publishMarkdown() {
+    var md = state.md;
+    if (!md) return;
+    if (!state.enabled) {
+      toast("Copy editing is not enabled on this server.", null);
+      return;
+    }
+    if (!state.unlocked && !state.localEdit) {
+      hideMdDrawer();
+      showTokenRow();
+      toast("Unlock with your editor token first.", null);
+      return;
+    }
+    var content = md.textarea ? md.textarea.value : md.original;
+    if (content === md.original) {
+      toast("No Markdown changes to publish.", null);
+      return;
+    }
+    var body = JSON.stringify({
+      key: md.key,
+      content: content,
+      expected_sha: md.sha,
+      message: md.note || "",
+      mode: state.localEdit ? "pr" : md.mode
+    });
+    if (md.publishBtn) css(md.publishBtn, { opacity: "0.55" });
+    fetch(MD_URL, {
+      method: "POST",
+      credentials: "omit",
+      headers: mdHeaders(true),
+      body: body
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (parsed) {
+        return { status: resp.status, body: parsed };
+      });
+    }).then(function (res) {
+      if (state.md !== md) return; // drawer was closed or destroyed meanwhile
+      if (md.publishBtn) css(md.publishBtn, { opacity: "1" });
+      var data = res.body || {};
+      if (res.status === 200 && data.ok) {
+        destroyMdDrawer();
+        if (data.url) {
+          toast(
+            data.mode === "main" ? "Markdown committed to main." : "Markdown pull request opened.",
+            { href: data.url, label: data.mode === "main" ? "View commit ↗" : "Open PR ↗" }
+          );
+        } else if (data.local_edit) {
+          toast("Markdown saved and the site was rebuilt locally.", { href: "#", label: "Reload ↻", reload: true });
+        } else {
+          toast("Markdown saved.", null);
+        }
+        return;
+      }
+      if (res.status === 401) {
+        state.unlocked = false;
+        state.token = "";
+        try { window.localStorage.removeItem(TOKEN_KEY); } catch (_err) { /* ignore */ }
+        updateLockButton();
+        destroyMdDrawer();
+        showTokenRow();
+        toast((data.message || "Token rejected.") + " Unlock again to retry.", null);
+        return;
+      }
+      if (res.status === 409) {
+        toast(data.message || "The file changed on the server — close and reopen the drawer to reload it.", null);
+        return;
+      }
+      if (res.status === 429) {
+        toast("Too many attempts — wait a minute, then retry.", null);
+        return;
+      }
+      toast(data.message || ("Publish failed (HTTP " + res.status + ")."), null);
+    }).catch(function () {
+      if (state.md !== md) return;
+      if (md.publishBtn) css(md.publishBtn, { opacity: "1" });
+      toast("Network error — could not reach the server.", null);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Publish                                                              */
   /* ------------------------------------------------------------------ */
 
@@ -944,9 +1637,11 @@
       state.modeRow = null;
     }
     if (!state.enabled) {
-      [state.revertAllBtn, state.reviewBtn, state.publishBtn, state.modeRow].forEach(function (el) {
+      [state.revertAllBtn, state.reviewBtn, state.publishBtn, state.modeRow, state.mdBtn].forEach(function (el) {
         if (el && el.parentNode) el.parentNode.removeChild(el);
       });
+      state.mdBtn = null;
+      if (state.md) destroyMdDrawer();
       if (state.countEl) state.countEl.textContent = "server editing disabled";
       return;
     }
@@ -958,8 +1653,17 @@
       document.addEventListener("DOMContentLoaded", init);
       return;
     }
+    // Phase 3 (wp-643.41): /blog, /docs and /concepts pages stamp their article
+    // container with data-md-source / data-md-file. The drawer works even when
+    // the page carries no [data-copy-key] blocks.
+    var mdEl = document.querySelector("[data-md-source]");
+    if (mdEl) {
+      state.mdKey = mdEl.getAttribute("data-md-source") || "";
+      state.mdFile = mdEl.getAttribute("data-md-file") || "";
+    }
+
     var elements = document.querySelectorAll("[data-copy-key]");
-    if (!elements.length) {
+    if (!elements.length && !state.mdKey) {
       // Nothing editable on this page; stay invisible.
       return;
     }
@@ -981,7 +1685,7 @@
       paintBlock(b);
       state.blocks.push(b);
     });
-    if (!state.blocks.length) return;
+    if (!state.blocks.length && !state.mdKey) return;
 
     buildPill();
     refreshStatusFromServer().then(applyServerStateToPill);

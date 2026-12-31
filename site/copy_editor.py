@@ -19,11 +19,22 @@ Publish modes:
   - ``main``: commit straight to ``main`` (explicit request only).
   - ``local`` (``--local-edit``, loopback bind only): patch ``site/content/*.json``
     atomically in place and rebuild ``site/dist`` via ``site/build.py``.
+
+Founder Mode Phase 3 (wp-643.41) adds ``MarkdownEditorService``: the quick-edit
+stack for the Markdown sources behind ``/blog/<slug>``, ``/docs/<slug>`` and
+``/docs/concepts/<slug>`` (allow-listed by the ``markdown`` section of
+``dist/copy-manifest.json``), served by ``site/server.py`` as:
+  - ``GET  /api/admin/copy-edit/markdown?key=<md_key>``
+  - ``POST /api/admin/copy-edit/markdown``
+Same guards as Phase 2 (constant-time Bearer, CSRF header + loopback Origin in
+``--local-edit``, sliding-window rate limit). ``pr``/``main`` publish modes and
+the atomic local write + ``site/build.py`` rebuild mirror the copy pipeline.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import os
@@ -56,6 +67,16 @@ MAX_COPY_BODY_BYTES = 256 * 1024
 DEFAULT_BUILD_TIMEOUT_S = 300.0
 GITHUB_TIMEOUT_S = 15.0
 BRANCH_PREFIX = "copy-edit/"
+
+# Founder Mode Phase 3 (wp-643.41): Markdown quick-edit for the /blog, /docs and
+# /concepts pages. Manifest keys are "<prefix>.<slug>" where the prefix maps to
+# the entry kind; files are repo-relative .md sources strictly under docs/wiki/
+# or site/concepts/ — never anywhere else in the repository.
+MD_KIND_BY_PREFIX = {"blog": "blog", "docs": "doc", "concepts": "concept"}
+MD_KEY_RE = re.compile(r"^(blog|docs|concepts)\.[A-Za-z0-9][A-Za-z0-9._-]*$")
+MD_FILE_ROOTS = (("docs", "wiki"), ("site", "concepts"))
+MAX_MD_CONTENT_BYTES = 400_000
+MAX_MD_BODY_BYTES = 512 * 1024
 
 # Inline-mode allow-list: only these tags survive sanitization, and `span`
 # only with a class from the fixed allow-list (the classes the committed copy
@@ -710,3 +731,495 @@ class CopyEditorService:
             "branch": None,
             "sha": None,
         }
+
+
+# ---------------------------------------------------------------------------
+# Founder Mode Phase 3 (wp-643.41): Markdown quick-edit for /blog, /docs and
+# /concepts pages. Same guard stack, transport and publish modes as Phase 2,
+# scoped to the repo-relative .md sources the build allow-lists.
+# ---------------------------------------------------------------------------
+
+def load_markdown_manifest(manifest_path: pathlib.Path) -> dict[str, Any]:
+    """Load the Phase 3 `markdown` allow-list; tolerate a missing/invalid file as empty."""
+    path = pathlib.Path(manifest_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    markdown = data.get("markdown")
+    return markdown if isinstance(markdown, dict) else {}
+
+
+def _md_file_is_safe(rel_path: str) -> bool:
+    """True only for repo-relative paths strictly under docs/wiki/ or site/concepts/
+    whose final segment is a real `.md` file name (no traversal, no absolutes)."""
+    if not isinstance(rel_path, str) or not rel_path:
+        return False
+    if rel_path.startswith("/") or "\\" in rel_path or "\x00" in rel_path:
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in rel_path):
+        return False
+    parts = rel_path.split("/")
+    if len(parts) < 3 or tuple(parts[:2]) not in MD_FILE_ROOTS:
+        return False
+    if any((not part) or part in (".", "..") for part in parts):
+        return False
+    name = parts[-1]
+    return name.endswith(".md") and len(name) > len(".md")
+
+
+def _well_formed_markdown_entries(manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Keep only manifest entries with a safe file and a well-shaped {file, kind, route, title}."""
+    cleaned: dict[str, dict[str, str]] = {}
+    for key, entry in manifest.items():
+        if not isinstance(key, str) or not MD_KEY_RE.match(key):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        prefix = key.split(".", 1)[0]
+        kind = entry.get("kind")
+        file = entry.get("file")
+        route = entry.get("route")
+        title = entry.get("title")
+        if kind != MD_KIND_BY_PREFIX.get(prefix):
+            continue
+        if not isinstance(file, str) or not _md_file_is_safe(file):
+            continue
+        if not isinstance(route, str) or not route.startswith("/") or route.startswith("//"):
+            continue
+        if not isinstance(title, str):
+            continue
+        cleaned[key] = {"file": file, "kind": kind, "route": route, "title": title}
+    return cleaned
+
+
+def _resolve_markdown_file(repo_root: pathlib.Path, rel_file: str) -> pathlib.Path:
+    """Resolve an allow-listed .md path under repo_root, refusing traversal and symlinks."""
+    if not _md_file_is_safe(rel_file):
+        raise CopyEditError(
+            400, "invalid_md_file", f"Markdown file {rel_file!r} is outside the allow-list."
+        )
+    root = pathlib.Path(repo_root).resolve()
+    candidate = root.joinpath(*rel_file.split("/"))
+    probe = candidate
+    while probe != root:
+        if probe.is_symlink():
+            raise CopyEditError(
+                400, "md_symlink_rejected", f"{rel_file} must not be a symlink."
+            )
+        probe = probe.parent
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise CopyEditError(
+            400, "md_path_escape", f"{rel_file} resolves outside the repository root."
+        )
+    return resolved
+
+
+def _read_markdown_file(path: pathlib.Path) -> tuple[str, str]:
+    """Read an allow-listed .md file; returns (content, sha256 hex digest)."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise CopyEditError(
+            500, "md_file_unreadable", "The Markdown source file could not be read."
+        ) from exc
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CopyEditError(
+            500, "md_file_unreadable", "The Markdown source file is not valid UTF-8."
+        ) from exc
+    return content, hashlib.sha256(raw).hexdigest()
+
+
+def normalize_markdown_content(content: str) -> str:
+    """Normalize CRLF/CR line endings to LF and end the file with exactly one newline."""
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.rstrip("\n") + "\n"
+
+
+def validate_markdown_request(
+    payload: Any,
+    manifest: dict[str, dict[str, str]],
+) -> tuple[str, dict[str, str], str, str, str, str]:
+    """Validate a `POST /api/admin/copy-edit/markdown` payload against the allow-list.
+
+    Returns `(key, entry, content, expected_sha, message, publish_mode)` where
+    `content` is normalized (LF, single trailing newline). Raises `CopyEditError`
+    (400/409-class codes) on any contract violation.
+    """
+    if not isinstance(payload, dict):
+        raise CopyEditError(400, "invalid_payload", "Expected a JSON object.")
+
+    key = payload.get("key")
+    if not isinstance(key, str) or not key:
+        raise CopyEditError(400, "invalid_payload", "A string 'key' is required.")
+    if not MD_KEY_RE.match(key):
+        raise CopyEditError(400, "invalid_key", f"Markdown key {key!r} has an invalid charset.")
+    entry = manifest.get(key)
+    if entry is None:
+        raise CopyEditError(400, "unknown_key", f"Markdown key {key!r} is not in the site manifest.")
+
+    content = payload.get("content")
+    if not isinstance(content, str):
+        raise CopyEditError(400, "invalid_payload", "Markdown 'content' must be a string.")
+    if "\x00" in content:
+        raise CopyEditError(400, "nul_byte", "Markdown content must not contain NUL bytes.")
+    if len(content.encode("utf-8")) > MAX_MD_CONTENT_BYTES:
+        raise CopyEditError(
+            400, "content_too_large",
+            f"Markdown content must be at most {MAX_MD_CONTENT_BYTES} bytes.",
+        )
+    if not content.strip():
+        raise CopyEditError(400, "empty_content", "Markdown content must not be empty.")
+    content = normalize_markdown_content(content)
+
+    expected_sha = payload.get("expected_sha", "")
+    if expected_sha is None:
+        expected_sha = ""
+    if not isinstance(expected_sha, str):
+        raise CopyEditError(400, "invalid_payload", "expected_sha must be a string.")
+    expected_sha = expected_sha.strip()
+    if len(expected_sha) > 128:
+        raise CopyEditError(400, "invalid_payload", "expected_sha is too long.")
+
+    raw_mode = payload.get("mode", "pr")
+    if not isinstance(raw_mode, str) or raw_mode not in ("pr", "main"):
+        raise CopyEditError(400, "invalid_mode", "Mode must be 'pr' or 'main'.")
+    publish_mode = raw_mode
+
+    raw_message = payload.get("message", "")
+    if raw_message is None:
+        raw_message = ""
+    if not isinstance(raw_message, str):
+        raise CopyEditError(400, "invalid_payload", "Message must be a string.")
+    message = _CONTROL_CHARS_RE.sub("", raw_message).strip()
+    if len(message) > MAX_MESSAGE_LEN:
+        message = message[:MAX_MESSAGE_LEN]
+
+    return key, entry, content, expected_sha, message, publish_mode
+
+
+def fetch_markdown_via_github(
+    *,
+    transport: Transport,
+    repo: str,
+    github_token: str,
+    file_path: str,
+) -> tuple[str, str]:
+    """Read the current .md content + blob sha from GitHub; returns (content, sha)."""
+    if not github_token.strip():
+        raise CopyEditError(
+            503, "github_publisher_unconfigured",
+            "GITHUB_EDITOR_TOKEN is not set; the copy publisher is disabled.",
+        )
+    if not _is_valid_repo(repo):
+        raise CopyEditError(500, "invalid_repo", "GITHUB_REPO must look like 'owner/name'.")
+    quoted = urllib.parse.quote(file_path, safe="/")
+    blob = _github_api(
+        transport, repo, "GET", f"/repos/{{repo}}/contents/{quoted}?ref={BASE_BRANCH}"
+    )
+    blob_sha = blob.get("sha")
+    raw_content = blob.get("content")
+    if not isinstance(blob_sha, str) or not isinstance(raw_content, str):
+        raise CopyEditError(502, "github_api_error", f"Could not read {file_path} from GitHub.")
+    try:
+        content = base64.b64decode(raw_content).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise CopyEditError(
+            500, "md_file_unreadable", f"{file_path} is not valid UTF-8 on GitHub."
+        ) from exc
+    return content, blob_sha
+
+
+def publish_markdown_via_github(
+    *,
+    transport: Transport,
+    repo: str,
+    github_token: str,
+    file_path: str,
+    content: str,
+    expected_sha: str = "",
+    message: str = "",
+    publish_mode: str = "pr",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Commit an updated .md file to GitHub and open a PR (or commit straight to main).
+
+    `mode="pr"` (default) branches `copy-edit/<YYYYMMDD-HHMMSS>-<4hex>` from
+    `main` HEAD and opens a Pull Request. `mode="main"` commits straight to
+    `main`. When `expected_sha` is given it must match the current blob sha or
+    the publish is rejected with 409 `sha_mismatch` (optimistic concurrency).
+    """
+    if not github_token.strip():
+        raise CopyEditError(
+            503, "github_publisher_unconfigured",
+            "GITHUB_EDITOR_TOKEN is not set; the copy publisher is disabled.",
+        )
+    if not _is_valid_repo(repo):
+        raise CopyEditError(500, "invalid_repo", "GITHUB_REPO must look like 'owner/name'.")
+
+    quoted = urllib.parse.quote(file_path, safe="/")
+    contents_path = f"/repos/{{repo}}/contents/{quoted}"
+    blob = _github_api(transport, repo, "GET", f"{contents_path}?ref={BASE_BRANCH}")
+    blob_sha = blob.get("sha")
+    if not isinstance(blob_sha, str) or not blob_sha:
+        raise CopyEditError(502, "github_api_error", f"Could not read {file_path} from GitHub.")
+    if expected_sha and expected_sha != blob_sha:
+        raise CopyEditError(
+            409, "sha_mismatch",
+            f"{file_path} changed on the server; reload the latest version before publishing.",
+        )
+
+    commit_message = message or f"Founder Mode markdown edit ({file_path})"
+    now = now or datetime.now(timezone.utc)
+    branch = f"{BRANCH_PREFIX}{now.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    target_branch = branch if publish_mode == "pr" else BASE_BRANCH
+
+    if publish_mode == "pr":
+        base_ref = _github_api(
+            transport, repo, "GET", "/repos/{repo}/git/ref/heads/main"
+        )
+        base_sha = (
+            base_ref.get("object", {}).get("sha")
+            if isinstance(base_ref.get("object"), dict) else None
+        )
+        if not isinstance(base_sha, str) or not base_sha:
+            raise CopyEditError(502, "github_api_error", "Could not resolve main HEAD SHA.")
+        _github_api(
+            transport, repo, "POST", "/repos/{repo}/git/refs",
+            {"ref": f"refs/heads/{branch}", "sha": base_sha},
+        )
+
+    resp = _github_api(
+        transport, repo, "PUT", contents_path,
+        {
+            "message": commit_message,
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            "branch": target_branch,
+            "sha": blob_sha,
+        },
+    )
+    commit = resp.get("commit") if isinstance(resp.get("commit"), dict) else {}
+    head_sha = commit.get("sha") or blob_sha
+    commit_url = str(commit.get("html_url") or "")
+
+    if publish_mode == "pr":
+        pr = _github_api(
+            transport, repo, "POST", "/repos/{repo}/pulls",
+            {
+                "title": commit_message[:80],
+                "head": branch,
+                "base": BASE_BRANCH,
+                "body": (
+                    f"{message}\n\n" if message else ""
+                ) + f"Updated Markdown source: `{file_path}`\n\n"
+                "Generated by the Founder Mode markdown drawer (wp-643.41). "
+                "Review before merge."
+            },
+        )
+        url = str(pr.get("html_url") or "")
+    else:
+        url = commit_url or f"https://github.com/{repo}/commit/{head_sha}"
+
+    return {
+        "ok": True,
+        "mode": publish_mode,
+        "url": url,
+        "branch": target_branch,
+        "sha": head_sha,
+        "files_updated": [file_path],
+    }
+
+
+def default_markdown_build_runner(
+    build_py: pathlib.Path,
+    repo_root: pathlib.Path,
+    out_dir: pathlib.Path,
+    content_dir: pathlib.Path | None = None,
+) -> None:
+    """Rebuild the static site from a repo_root's own wiki/concepts sources
+    after a local Markdown edit (mirrors `default_build_runner`)."""
+    build_py = pathlib.Path(build_py)
+    if not build_py.is_file():
+        raise CopyEditError(500, "build_script_missing", "site/build.py is not available for rebuild.")
+    repo_root = pathlib.Path(repo_root)
+    cmd = [
+        sys.executable,
+        str(build_py),
+        "--wiki-dir", str(repo_root / "docs" / "wiki"),
+        "--concepts-dir", str(repo_root / "site" / "concepts"),
+        "--out-dir", str(pathlib.Path(out_dir)),
+    ]
+    if content_dir is not None:
+        cmd += ["--content-dir", str(pathlib.Path(content_dir))]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=DEFAULT_BUILD_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CopyEditError(500, "rebuild_failed", "Site rebuild timed out.") from exc
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        raise CopyEditError(500, "rebuild_failed", f"Site rebuild failed: {tail}")
+
+
+class MarkdownEditorService:
+    """Reads and publishes the allow-listed Markdown sources behind /blog, /docs
+    and /concepts pages, via GitHub or the loopback-only `--local-edit` writer."""
+
+    def __init__(
+        self,
+        *,
+        markdown_manifest: dict[str, Any],
+        repo_root: pathlib.Path,
+        dist_dir: pathlib.Path,
+        editor_token: str = "",
+        github_token: str = "",
+        github_repo: str = DEFAULT_GITHUB_REPO,
+        local_edit: bool = False,
+        content_dir: pathlib.Path | None = None,
+        transport: Transport | None = None,
+        build_runner: Callable[[pathlib.Path, pathlib.Path, pathlib.Path], None] | None = None,
+        build_py: pathlib.Path | None = None,
+    ) -> None:
+        self.manifest = _well_formed_markdown_entries(markdown_manifest)
+        self.repo_root = pathlib.Path(repo_root)
+        self.dist_dir = pathlib.Path(dist_dir)
+        self.editor_token = editor_token or ""
+        self.github_token = github_token or ""
+        self.github_repo = (github_repo or "").strip() or DEFAULT_GITHUB_REPO
+        self.local_edit = bool(local_edit)
+        self.content_dir = pathlib.Path(content_dir) if content_dir is not None else None
+        self.transport = transport
+        self.build_runner = build_runner
+        self.build_py = pathlib.Path(build_py) if build_py else None
+
+    @property
+    def enabled(self) -> bool:
+        return self.local_edit or bool(self.editor_token.strip())
+
+    @property
+    def key_count(self) -> int:
+        return len(self.manifest)
+
+    def read(self, key: Any) -> tuple[int, dict[str, Any]]:
+        """`GET /api/admin/copy-edit/markdown?key=...` -> (status, body)."""
+        if not isinstance(key, str) or not key:
+            return 400, {
+                "ok": False, "error": "invalid_key",
+                "message": "A 'key' query parameter is required.",
+            }
+        if not MD_KEY_RE.match(key):
+            return 400, {
+                "ok": False, "error": "invalid_key",
+                "message": f"Markdown key {key!r} has an invalid charset.",
+            }
+        entry = self.manifest.get(key)
+        if entry is None:
+            return 400, {
+                "ok": False, "error": "unknown_key",
+                "message": f"Markdown key {key!r} is not in the site manifest.",
+            }
+        try:
+            if self.local_edit:
+                path = _resolve_markdown_file(self.repo_root, entry["file"])
+                content, sha = _read_markdown_file(path)
+            else:
+                content, sha = fetch_markdown_via_github(
+                    transport=self.transport or GithubTransport(self.github_token),
+                    repo=self.github_repo,
+                    github_token=self.github_token,
+                    file_path=entry["file"],
+                )
+        except CopyEditError as exc:
+            return exc.status, {"ok": False, "error": exc.code, "message": exc.message}
+        except (OSError, ValueError) as exc:
+            return 500, {"ok": False, "error": "md_read_failed", "message": str(exc)[:200]}
+        return 200, {
+            "ok": True,
+            "key": key,
+            "file": entry["file"],
+            "kind": entry["kind"],
+            "route": entry["route"],
+            "title": entry["title"],
+            "content": content,
+            "sha": sha,
+        }
+
+    def process(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        """`POST /api/admin/copy-edit/markdown` -> (status, body)."""
+        try:
+            key, entry, content, expected_sha, message, publish_mode = validate_markdown_request(
+                payload, self.manifest
+            )
+        except CopyEditError as exc:
+            return exc.status, {"ok": False, "error": exc.code, "message": exc.message}
+        try:
+            if self.local_edit:
+                body = self._apply_local(key, entry, content, expected_sha)
+            else:
+                body = publish_markdown_via_github(
+                    transport=self.transport or GithubTransport(self.github_token),
+                    repo=self.github_repo,
+                    github_token=self.github_token,
+                    file_path=entry["file"],
+                    content=content,
+                    expected_sha=expected_sha,
+                    message=message,
+                    publish_mode=publish_mode,
+                )
+        except CopyEditError as exc:
+            return exc.status, {"ok": False, "error": exc.code, "message": exc.message}
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return 500, {"ok": False, "error": "md_publish_failed", "message": str(exc)[:200]}
+        return 200, body
+
+    def _apply_local(
+        self, key: str, entry: dict[str, str], content: str, expected_sha: str
+    ) -> dict[str, Any]:
+        path = _resolve_markdown_file(self.repo_root, entry["file"])
+        if not path.parent.is_dir():
+            raise CopyEditError(
+                500, "md_dir_missing", "The Markdown source directory is unavailable."
+            )
+        if expected_sha:
+            _, current_sha = _read_markdown_file(path)
+            if expected_sha != current_sha:
+                raise CopyEditError(
+                    409, "sha_mismatch",
+                    f"{entry['file']} changed locally; reload the latest version before publishing.",
+                )
+        _atomic_write_text(path, content)
+        self._run_build()
+        return {
+            "ok": True,
+            "mode": "local",
+            "local_edit": True,
+            "rebuilt": True,
+            "key": key,
+            "file": entry["file"],
+            "files_updated": [entry["file"]],
+            "url": None,
+            "branch": None,
+            "sha": None,
+        }
+
+    def _run_build(self) -> None:
+        build_py = self.build_py
+        if build_py is None:
+            build_py = pathlib.Path(__file__).resolve().parent / "build.py"
+        build_py = pathlib.Path(build_py)
+        if not build_py.is_file():
+            raise CopyEditError(
+                500, "build_script_missing", "site/build.py is not available for rebuild."
+            )
+        if self.build_runner is not None:
+            self.build_runner(build_py, self.repo_root, self.dist_dir)
+            return
+        default_markdown_build_runner(
+            build_py, self.repo_root, self.dist_dir, content_dir=self.content_dir
+        )

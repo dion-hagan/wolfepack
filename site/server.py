@@ -18,6 +18,10 @@ Zero-dependency Python 3.13 stdlib server (`ThreadingHTTPServer` + `sqlite3`):
     constant-time `SITE_EDITOR_TOKEN` Bearer auth (503 when unset, 401 when
     missing/wrong) + per-IP sliding-window rate limit; loopback-only
     `--local-edit` mode patches `site/content/*.json` and rebuilds `site/dist`
+  - Founder Mode Markdown quick-edit (wp-643.41, same guards): `GET`/`POST
+    /api/admin/copy-edit/markdown` reads & publishes the allow-listed `.md`
+    sources of /blog, /docs and /concepts pages via GitHub PR/commit, or
+    atomically + rebuild under loopback `--local-edit`
 """
 
 from __future__ import annotations
@@ -671,6 +675,9 @@ class SiteConfig:
     local_edit: bool = False
     content_dir: pathlib.Path = SITE_DIR / "content"
     copy_edit_rate_limit_max: int = 10
+    # Founder Mode Markdown quick-edit (wp-643.41): repo root holding docs/wiki
+    # and site/concepts, used by --local-edit reads/writes and the site rebuild.
+    repo_root: pathlib.Path = SITE_DIR.parent
 
 
 class WolfePackHTTPServer(ThreadingHTTPServer):
@@ -705,6 +712,19 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
             github_token=config.github_token,
             github_repo=config.github_repo,
             local_edit=config.local_edit,
+            build_py=SITE_DIR / "build.py",
+        )
+        # Founder Mode Phase 3 (wp-643.41): Markdown quick-edit allow-list + service.
+        self.copy_markdown_manifest = self._load_markdown_manifest()
+        self.copy_markdown_editor = copy_editor.MarkdownEditorService(
+            markdown_manifest=self.copy_markdown_manifest,
+            repo_root=config.repo_root,
+            dist_dir=config.dist_dir,
+            editor_token=config.editor_token,
+            github_token=config.github_token,
+            github_repo=config.github_repo,
+            local_edit=config.local_edit,
+            content_dir=config.content_dir,
             build_py=SITE_DIR / "build.py",
         )
         manifest_counts, built_base = self._load_manifest_meta()
@@ -760,6 +780,12 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
     def _load_copy_manifest(self) -> dict[str, dict[str, str]]:
         """Founder Mode copy allow-list emitted by `site/build.py` (wp-643.39)."""
         return copy_editor.load_copy_manifest(self.dist_root / "copy-manifest.json")
+
+    def _load_markdown_manifest(self) -> dict[str, Any]:
+        """Founder Mode Phase 3 Markdown allow-list (wp-643.41); same manifest file,
+        new sorted `markdown` section keyed by `blog.<slug>` / `docs.<slug>` /
+        `concepts.<slug>`."""
+        return copy_editor.load_markdown_manifest(self.dist_root / "copy-manifest.json")
 
     def _load_manifest_meta(self) -> tuple[dict[str, int], str]:
         manifest_file = self.dist_root / "manifest.json"
@@ -1523,6 +1549,124 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         status, body = service.process(payload)
         self._send_json(status, body)
 
+    # -- Founder Mode Markdown quick-edit (wp-643.41; logic in site/copy_editor.py) --
+
+    def _handle_copy_markdown_get(self, query: dict[str, list[str]], *, head_only: bool = False) -> None:
+        """`GET /api/admin/copy-edit/markdown?key=<md_key>` — Phase 2 guard stack."""
+        client_ip = self._client_ip()
+        allowed, retry_after = self.server.copy_edit_rate_limiter.allow(client_ip)
+        if not allowed:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+                head_only=head_only,
+            )
+            return
+
+        service = self.server.copy_markdown_editor
+        if not service.enabled:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "copy_edit_disabled"},
+                head_only=head_only,
+            )
+            return
+        if not self._copy_edit_csrf_ok(local_edit=service.local_edit):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "ok": False,
+                    "error": "csrf_rejected",
+                    "message": "Missing or invalid X-Wolfepack-Copy-Edit header or Origin.",
+                },
+                head_only=head_only,
+            )
+            return
+        if not service.local_edit and not self._copy_edit_authenticated():
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "unauthorized"},
+                extra_headers={"WWW-Authenticate": 'Bearer realm="wolfepack-copy-editor"'},
+                head_only=head_only,
+            )
+            return
+
+        status, body = service.read(query.get("key", [""])[0])
+        self._send_json(status, body, head_only=head_only)
+
+    def _handle_copy_markdown_post(self) -> None:
+        """`POST /api/admin/copy-edit/markdown` — Phase 2 guard stack + body cap."""
+        client_ip = self._client_ip()
+        allowed, retry_after = self.server.copy_edit_rate_limiter.allow(client_ip)
+        if not allowed:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+            )
+            return
+
+        service = self.server.copy_markdown_editor
+        if not service.enabled:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "copy_edit_disabled"},
+            )
+            return
+        if not self._copy_edit_csrf_ok(local_edit=service.local_edit):
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "ok": False,
+                    "error": "csrf_rejected",
+                    "message": "Missing or invalid X-Wolfepack-Copy-Edit header or Origin.",
+                },
+            )
+            return
+        if not service.local_edit and not self._copy_edit_authenticated():
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "unauthorized"},
+                extra_headers={"WWW-Authenticate": 'Bearer realm="wolfepack-copy-editor"'},
+            )
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._drain_unread_body()
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_content_length"})
+            return
+        if length < 0:
+            self._drain_unread_body()
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_content_length"})
+            return
+        if length > copy_editor.MAX_MD_BODY_BYTES:
+            self._drain_unread_body()
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"ok": False, "error": "payload_too_large"},
+            )
+            return
+
+        raw_body = self.rfile.read(length)
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_json", "message": "Expected valid JSON body."},
+            )
+            return
+
+        status, body = service.process(payload)
+        self._send_json(status, body)
+
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch_read(head_only=False)
 
@@ -1548,6 +1692,10 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/admin/copy-edit/status":
             self._handle_copy_edit_status(head_only=head_only)
             return
+        if path == "/api/admin/copy-edit/markdown":
+            query = urllib.parse.parse_qs(parsed.query)
+            self._handle_copy_markdown_get(query, head_only=head_only)
+            return
         if path.startswith("/api/"):
             method_only_paths = {"/api/waitlist", "/api/github/push-webhook"}
             self._send_json(
@@ -1571,6 +1719,9 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/copy-edit":
             self._handle_copy_edit_post()
+            return
+        if parsed.path == "/api/admin/copy-edit/markdown":
+            self._handle_copy_markdown_post()
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
@@ -1607,6 +1758,7 @@ def create_server(
     copy_edit_rate_limit_max: int | None = None,
     copy_editor_transport: copy_editor.Transport | None = None,
     copy_editor_build_runner: Any = None,
+    repo_root: pathlib.Path | None = None,
 ) -> WolfePackHTTPServer:
     resolved_dist = pathlib.Path(
         dist_dir if dist_dir is not None else os.environ.get("SITE_DIST_DIR", str(DEFAULT_DIST_DIR))
@@ -1684,6 +1836,11 @@ def create_server(
         if copy_edit_rate_limit_max is not None
         else int(os.environ.get("COPY_EDIT_RATE_LIMIT_MAX", "10"))
     )
+    # Founder Mode Markdown quick-edit (wp-643.41): repo root holding docs/wiki
+    # and site/concepts for --local-edit reads/writes and the site rebuild.
+    resolved_repo_root = pathlib.Path(
+        repo_root if repo_root is not None else os.environ.get("SITE_REPO_ROOT", str(SITE_DIR.parent))
+    )
     if resolved_local_edit and resolved_host not in LOOPBACK_HOSTS:
         raise ValueError(
             "--local-edit / SITE_LOCAL_EDIT requires a loopback bind "
@@ -1712,13 +1869,16 @@ def create_server(
         local_edit=resolved_local_edit,
         content_dir=resolved_content_dir,
         copy_edit_rate_limit_max=resolved_copy_rl_max,
+        repo_root=resolved_repo_root,
     )
     server = WolfePackHTTPServer((resolved_host, resolved_port), config)
     # Test seams: hermetic tests inject a fake GitHub transport / build runner.
     if copy_editor_transport is not None:
         server.copy_editor.transport = copy_editor_transport
+        server.copy_markdown_editor.transport = copy_editor_transport
     if copy_editor_build_runner is not None:
         server.copy_editor.build_runner = copy_editor_build_runner
+        server.copy_markdown_editor.build_runner = copy_editor_build_runner
     return server
 
 
@@ -1727,7 +1887,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--local-edit",
         action="store_true",
-        help="Founder Mode local dev: patch site/content/*.json and rebuild site/dist "
+        help="Founder Mode local dev: patch site/content/*.json and the allow-listed "
+             ".md sources of /blog, /docs and /concepts pages, rebuilding site/dist "
              "without auth. Loopback binds (127.0.0.1/::1/localhost) only.",
     )
     args = parser.parse_args(argv)
