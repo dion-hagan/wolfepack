@@ -596,12 +596,34 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
                 f"Footer nav still contains 'manifesto' in {html_file}"
             )
 
-    # wp-643.35: What / Why / How populist structure + electricity metaphor + preserved voice
+    # wp-643.36: restored galvanizing 20f18ac hero headline (with dotted-amber Runtime tooltip) & rallying cadence
+    assert re.search(
+        r'<h1>AI Is Power\. <em>Own the <button[^>]*class="term"[^>]*data-term="Runtime"[^>]*>Runtime</button>\.</em> Build on Your Own Iron\.</h1>',
+        landing_html,
+    ), "Landing hero H1 must restore 'AI Is Power. Own the Runtime. Build on Your Own Iron.' with Runtime .term tooltip"
+    assert "on hardware nobody can revoke." in landing_html
+    for soft_phrase in (
+        "Calm Home Office for AI Helpers",
+        "Use AI on Your Terms",
+    ):
+        assert soft_phrase not in landing_html, (
+            f"Soft brochure phrasing must not appear on /: {soft_phrase!r}"
+        )
+
+    # wp-643.36: What / Why / How arc + restored sharp 20f18ac editorial headlines + Electricity Question
     for required_copy in (
         "01 // What WolfePack Is",
+        "Local Silicon, Deterministic Rails, and Software You Actually Own",
         "02 // Why Local-First Matters",
+        "AI Is a Weapon as Much as a Tool",
         "03 // How WolfePack Works",
+        "Four Principles That Cut Through the Frontier-Cloud Spell",
+        "Escape the Sandbox",
+        "Local Inference Wins Whenever Control Matters",
+        "Own the Runtime, Rent the Model",
+        "Typing Gets Free",
         "04 // From Local Harness to Agent OS",
+        "A Single Harness Is Step One. Running a Real Operation Takes an <em>Agent OS</em>.",
         "05 // Updated Architecture &amp; Beta Nuances",
         "06 // Proof Over Hype",
         "07 // Join the Sovereign Builder Community",
@@ -614,9 +636,10 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
     ):
         assert required_copy in landing_html, f"Missing expected / copy: {required_copy!r}"
 
-    # wp-643.35: dotted-amber .term tooltips (shell container + all 7 terms)
+    # wp-643.35 + wp-643.36: dotted-amber .term tooltips (shell container + all 8 terms including Runtime)
     assert '<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>' in landing_html
     expected_terms = (
+        "Runtime",
         "sovereignty",
         "frontier cloud",
         "open-weight",
