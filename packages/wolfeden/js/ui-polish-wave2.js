@@ -198,7 +198,14 @@
     const v = normalizeViewId(targetView);
     const cur = String(currentHash == null ? "" : currentHash).trim();
     const o = opts && typeof opts === "object" ? opts : {};
-    const target = buildHashRoute(v, o);
+    let resolvedOpts = o;
+    if (v === "bead-show" && !(o.beadId && String(o.beadId).trim())) {
+      const parsedCur = parseWave2HashRoute(cur);
+      if (parsedCur && parsedCur.beadId && String(parsedCur.beadId).trim()) {
+        resolvedOpts = Object.assign({}, o, { beadId: parsedCur.beadId });
+      }
+    }
+    const target = buildHashRoute(v, resolvedOpts);
     const leakedLights = isLightsHash(cur) && v !== "schedules";
     return {
       nextHash: target,
@@ -409,6 +416,28 @@
       }
     }
     return computeActiveH1View(flags);
+  }
+
+  function getActiveBeadShowId() {
+    if (typeof window !== "undefined" && window.location && window.location.hash) {
+      const parsed = parseWave2HashRoute(window.location.hash);
+      if (parsed && parsed.beadId && String(parsed.beadId).trim()) {
+        return String(parsed.beadId).trim();
+      }
+    }
+    if (typeof document !== "undefined" && document) {
+      const idChip = document.getElementById("beadShowIdChip");
+      if (idChip) {
+        const chipId = String(idChip.textContent || "").trim();
+        if (chipId) return chipId;
+      }
+      const sec = document.getElementById("beadShowView");
+      if (sec) {
+        const dsId = String((sec.dataset && sec.dataset.beadId) || sec.getAttribute("data-bead-id") || "").trim();
+        if (dsId) return dsId;
+      }
+    }
+    return "";
   }
 
   function getActiveThreadId() {
@@ -849,7 +878,13 @@
     try {
       const b = window._wolfedenTeamDenBridge;
       if (route.view === "bead-show" && route.beadId && window._openBeadShowPage) {
-        window._openBeadShowPage(route.beadId, { skipHash: true });
+        const chip = typeof document !== "undefined" ? document.getElementById("beadShowIdChip") : null;
+        const alreadyOpenForSame = detectActiveView() === "bead-show"
+          && chip
+          && String(chip.textContent || "").trim() === route.beadId;
+        if (!alreadyOpenForSame) {
+          window._openBeadShowPage(route.beadId, { skipHash: true });
+        }
       } else if (b && typeof b.switchView === "function") {
         b.switchView(route.view, { outputId: route.outputId || "" });
         if (route.view === "threads" && route.threadId && typeof b.selectSession === "function") {
@@ -1201,7 +1236,12 @@
       if (activeView !== _lastKnownView) {
         const prev = _lastKnownView;
         _lastKnownView = activeView;
-        if (prev === "schedules" || activeView !== "threads") {
+        if (activeView === "bead-show") {
+          const beadId = getActiveBeadShowId();
+          if (beadId) {
+            pushCleanHashForView("bead-show", { beadId: beadId });
+          }
+        } else if (prev === "schedules" || activeView !== "threads") {
           pushCleanHashForView(activeView, {});
         } else {
           pushCleanHashForView("threads", { threadId: getActiveThreadId() });
