@@ -185,6 +185,113 @@ _GRADIENT_DIRECTION_RE = re.compile(
 )
 _THEME_TOKEN_KEY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 
+# ---------------------------------------------------------------------------
+# wp-3qi.9: Wave 1 shared contract expansion (chatCards, schedules,
+# notifiers, savedViews) — strict allowlists
+# ---------------------------------------------------------------------------
+
+MAX_CHAT_CARDS_PER_PLUGIN = 16
+RESERVED_CHAT_CARD_FENCES: frozenset[str] = frozenset({
+    "html",
+    "svg",
+    "mermaid",
+    "dispatch-card",
+    "action-card",
+    "decision-card",
+    "json",
+    "markdown",
+    "md",
+    "text",
+    "bash",
+    "sh",
+    "python",
+    "js",
+    "ts",
+    "css",
+    "yaml",
+    "toml",
+    "sql",
+    "diff",
+})
+
+MAX_SCHEDULES_PER_PLUGIN = 32
+SCHEDULE_OFFLINE_POLICIES: frozenset[str] = frozenset({
+    "standby_degraded",
+    "skip",
+    "pause",
+})
+
+MAX_NOTIFIERS_PER_PLUGIN = 16
+VALID_NOTIFIER_SIGNALS: frozenset[str] = frozenset({
+    "incident",
+    "attention",
+    "celebrate",
+    "calm",
+})
+NOTIFIER_OFFLINE_POLICIES: frozenset[str] = frozenset({
+    "standby_degraded",
+    "drop",
+    "queue",
+})
+
+MAX_SAVED_VIEWS_PER_PLUGIN = 32
+RESERVED_SAVED_VIEW_IDS: frozenset[str] = frozenset({
+    "all",
+    "open",
+    "ready",
+    "in-progress",
+    "blocked",
+    "closed",
+    "my-work",
+    "default",
+})
+SAVED_VIEW_LAYOUTS: frozenset[str] = frozenset({
+    "lanes",
+    "list",
+    "timeline",
+    "kanban",
+})
+SAVED_VIEW_GROUP_BY: frozenset[str] = frozenset({
+    "status",
+    "priority",
+    "epic",
+    "assignee",
+    "label",
+    "none",
+})
+SAVED_VIEW_SORT_BY: frozenset[str] = frozenset({
+    "priority",
+    "updated",
+    "created",
+    "title",
+})
+SAVED_VIEW_STATUSES: frozenset[str] = frozenset({
+    "open",
+    "in_progress",
+    "blocked",
+    "closed",
+})
+SAVED_VIEW_ISSUE_TYPES: frozenset[str] = frozenset({
+    "task",
+    "bug",
+    "feature",
+    "epic",
+})
+SAVED_VIEW_FILTER_KEYS: frozenset[str] = frozenset({
+    "status",
+    "priority",
+    "labels",
+    "issueTypes",
+    "search",
+    "hasParent",
+})
+
+_WAVE1_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
+_RPC_ACTION_RE = re.compile(r"^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$")
+_CRON_FIELD_RE = re.compile(r"^[0-9*/,-]+$")
+_SAVED_VIEW_LABEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
 # wp-3qi.2: RLock so the slot-bindings read-modify-write helpers can hold the
 # store lock across load()/save() (which also acquire it) without self-deadlock.
 _FILE_LOCK = threading.RLock()
@@ -997,6 +1104,526 @@ def _validate_themes(themes: Any, field: str, err) -> None:
                 )
 
 
+def _is_safe_bounded_text(
+    value: Any,
+    *,
+    max_len: int,
+    allow_empty: bool = False,
+    forbid_angles: bool = True,
+) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not allow_empty and not value.strip():
+        return False
+    if len(value) > max_len:
+        return False
+    if _THEME_CONTROL_RE.search(value):
+        return False
+    if forbid_angles and ("<" in value or ">" in value):
+        return False
+    return True
+
+
+def _validate_chat_card_entry(entry: Any) -> str | None:
+    """Validate a ``contributes.chatCards[].entry`` path (relative ``.html``, no scheme/traversal)."""
+    if not isinstance(entry, str):
+        return "chatCard entry must be a string"
+    if _THEME_CONTROL_RE.search(entry):
+        return f"chatCard entry {entry!r} must not contain control characters"
+    raw = entry.strip()
+    if not raw:
+        return f"chatCard entry {entry!r} must be a non-empty relative .html path"
+    if _URI_SCHEME_RE.match(raw):
+        return f"chatCard entry {entry!r} must not include a URI scheme"
+    if "?" in raw or "#" in raw:
+        return f"chatCard entry {entry!r} must not include query or fragment characters"
+    current = raw
+    for _ in range(3):
+        if _PERCENT_TRAVERSAL_RE.search(current):
+            return f"chatCard entry {entry!r} contains percent-encoded traversal characters"
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        current = decoded
+        if ".." in current or "\\" in current or _THEME_CONTROL_RE.search(current):
+            return f"chatCard entry {entry!r} decodes to disallowed traversal characters"
+    norm = normalize_repo_rel_path(raw)
+    if norm is None:
+        return f"chatCard entry {entry!r} must be a safe relative path without '..'"
+    if not norm.lower().endswith(".html"):
+        return f"chatCard entry {entry!r} must end with '.html'"
+    return None
+
+
+def _validate_chat_cards(chat_cards: Any, field: str, err) -> None:
+    """Validate ``contributes.chatCards`` (sandboxed iframe thread card renderers)."""
+    if not isinstance(chat_cards, list):
+        err("INVALID_CHAT_CARDS", field, "contributes.chatCards must be a list")
+        return
+    if len(chat_cards) > MAX_CHAT_CARDS_PER_PLUGIN:
+        err(
+            "TOO_MANY_CHAT_CARDS",
+            field,
+            f"a plugin may contribute at most {MAX_CHAT_CARDS_PER_PLUGIN} chatCards, got {len(chat_cards)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    seen_fences: set[str] = set()
+    for idx, card in enumerate(chat_cards):
+        cfield = f"{field}[{idx}]"
+        if not isinstance(card, dict):
+            err("INVALID_CHAT_CARD", cfield, "chatCard entry must be an object")
+            continue
+
+        cid = card.get("id")
+        if not isinstance(cid, str) or not _WAVE1_ID_RE.fullmatch(cid):
+            err(
+                "INVALID_CHAT_CARD_ID",
+                f"{cfield}.id",
+                f"chatCard id {cid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif cid in seen_ids:
+            err(
+                "DUPLICATE_CHAT_CARD_ID",
+                f"{cfield}.id",
+                f"chatCard id {cid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(cid)
+
+        fence = card.get("fence")
+        if not isinstance(fence, str) or not _WAVE1_ID_RE.fullmatch(fence):
+            err(
+                "INVALID_CHAT_CARD_FENCE",
+                f"{cfield}.fence",
+                f"chatCard fence {fence!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif fence in RESERVED_CHAT_CARD_FENCES:
+            err(
+                "RESERVED_CHAT_CARD_FENCE",
+                f"{cfield}.fence",
+                f"chatCard fence {fence!r} collides with a reserved built-in fence tag",
+            )
+        elif fence in seen_fences:
+            err(
+                "DUPLICATE_CHAT_CARD_FENCE",
+                f"{cfield}.fence",
+                f"chatCard fence {fence!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_fences.add(fence)
+
+        if "slot" in card and card["slot"] != "thread.card":
+            err(
+                "INVALID_CHAT_CARD_SLOT",
+                f"{cfield}.slot",
+                f"chatCard slot must be 'thread.card', got {card['slot']!r}",
+            )
+
+        if "mode" in card and card["mode"] != "sandboxed-iframe":
+            err(
+                "INVALID_CHAT_CARD_MODE",
+                f"{cfield}.mode",
+                f"chatCard mode must be 'sandboxed-iframe', got {card['mode']!r}",
+            )
+
+        entry_err = _validate_chat_card_entry(card.get("entry"))
+        if entry_err is not None:
+            err("INVALID_CHAT_CARD_ENTRY", f"{cfield}.entry", entry_err)
+
+        if "title" in card and not _is_safe_bounded_text(card["title"], max_len=80):
+            err(
+                "INVALID_CHAT_CARD_TITLE",
+                f"{cfield}.title",
+                "title must be a non-empty string <= 80 chars without '<', '>', or control characters",
+            )
+
+        if "maxHeightPx" in card:
+            mh = card["maxHeightPx"]
+            if isinstance(mh, bool) or not isinstance(mh, int) or mh < 60 or mh > 2400:
+                err(
+                    "INVALID_CHAT_CARD_MAX_HEIGHT",
+                    f"{cfield}.maxHeightPx",
+                    f"maxHeightPx must be an integer between 60 and 2400, got {mh!r}",
+                )
+
+
+def _is_valid_cron_5field(cron: Any) -> bool:
+    if not isinstance(cron, str) or _THEME_CONTROL_RE.search(cron):
+        return False
+    parts = cron.strip().split()
+    if len(parts) != 5:
+        return False
+    return all(_CRON_FIELD_RE.fullmatch(part) is not None for part in parts)
+
+
+def _validate_schedules(schedules: Any, field: str, err) -> None:
+    """Validate ``contributes.schedules`` (declarative cron entries targeting RPC methods)."""
+    if not isinstance(schedules, list):
+        err("INVALID_SCHEDULES", field, "contributes.schedules must be a list")
+        return
+    if len(schedules) > MAX_SCHEDULES_PER_PLUGIN:
+        err(
+            "TOO_MANY_SCHEDULES",
+            field,
+            f"a plugin may contribute at most {MAX_SCHEDULES_PER_PLUGIN} schedules, got {len(schedules)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, sched in enumerate(schedules):
+        sfield = f"{field}[{idx}]"
+        if not isinstance(sched, dict):
+            err("INVALID_SCHEDULE", sfield, "schedule entry must be an object")
+            continue
+
+        sid = sched.get("id")
+        if not isinstance(sid, str) or not _WAVE1_ID_RE.fullmatch(sid):
+            err(
+                "INVALID_SCHEDULE_ID",
+                f"{sfield}.id",
+                f"schedule id {sid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif sid in seen_ids:
+            err(
+                "DUPLICATE_SCHEDULE_ID",
+                f"{sfield}.id",
+                f"schedule id {sid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(sid)
+
+        cron = sched.get("cron")
+        if not _is_valid_cron_5field(cron):
+            err(
+                "INVALID_SCHEDULE_CRON",
+                f"{sfield}.cron",
+                f"schedule cron {cron!r} must be a valid 5-field cron expression using [0-9*/,-]+ only",
+            )
+
+        action = sched.get("action")
+        if not isinstance(action, str) or not _RPC_ACTION_RE.fullmatch(action):
+            err(
+                "INVALID_SCHEDULE_ACTION",
+                f"{sfield}.action",
+                f"schedule action {action!r} must match '^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{{0,63}}$'",
+            )
+
+        if "description" in sched and not _is_safe_bounded_text(
+            sched["description"], max_len=200, allow_empty=True, forbid_angles=False
+        ):
+            err(
+                "INVALID_SCHEDULE_DESCRIPTION",
+                f"{sfield}.description",
+                "description must be a string <= 200 chars without control characters",
+            )
+
+        if "enabledByDefault" in sched and not isinstance(sched["enabledByDefault"], bool):
+            err(
+                "INVALID_SCHEDULE_ENABLED",
+                f"{sfield}.enabledByDefault",
+                "enabledByDefault must be a boolean",
+            )
+
+        if "offlinePolicy" in sched and (
+            not isinstance(sched["offlinePolicy"], str)
+            or sched["offlinePolicy"] not in SCHEDULE_OFFLINE_POLICIES
+        ):
+            err(
+                "INVALID_SCHEDULE_OFFLINE_POLICY",
+                f"{sfield}.offlinePolicy",
+                f"offlinePolicy must be one of {sorted(SCHEDULE_OFFLINE_POLICIES)}, got {sched['offlinePolicy']!r}",
+            )
+
+        if "minGapSec" in sched:
+            gap = sched["minGapSec"]
+            if isinstance(gap, bool) or not isinstance(gap, int) or gap < 0 or gap > 86400:
+                err(
+                    "INVALID_SCHEDULE_MIN_GAP",
+                    f"{sfield}.minGapSec",
+                    f"minGapSec must be an integer between 0 and 86400, got {gap!r}",
+                )
+
+
+def _validate_signal_list(signals: Any, field: str, code: str, err, *, require_non_empty: bool) -> None:
+    if not isinstance(signals, list) or (require_non_empty and not signals):
+        err(
+            code,
+            field,
+            f"must be a {'non-empty ' if require_non_empty else ''}list of signals in {sorted(VALID_NOTIFIER_SIGNALS)}",
+        )
+        return
+    seen: set[str] = set()
+    for sidx, sig in enumerate(signals):
+        if not isinstance(sig, str) or sig not in VALID_NOTIFIER_SIGNALS:
+            err(
+                code,
+                f"{field}[{sidx}]",
+                f"signal {sig!r} must be one of {sorted(VALID_NOTIFIER_SIGNALS)}",
+            )
+        elif sig in seen:
+            err(
+                code,
+                f"{field}[{sidx}]",
+                f"signal {sig!r} is duplicated",
+            )
+        else:
+            seen.add(sig)
+
+
+def _validate_notifiers(notifiers: Any, field: str, err) -> None:
+    """Validate ``contributes.notifiers`` (unified ``notifier.v1`` alert sinks)."""
+    if not isinstance(notifiers, list):
+        err("INVALID_NOTIFIERS", field, "contributes.notifiers must be a list")
+        return
+    if len(notifiers) > MAX_NOTIFIERS_PER_PLUGIN:
+        err(
+            "TOO_MANY_NOTIFIERS",
+            field,
+            f"a plugin may contribute at most {MAX_NOTIFIERS_PER_PLUGIN} notifiers, got {len(notifiers)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, notif in enumerate(notifiers):
+        nfield = f"{field}[{idx}]"
+        if not isinstance(notif, dict):
+            err("INVALID_NOTIFIER", nfield, "notifier entry must be an object")
+            continue
+
+        nid = notif.get("id")
+        if not isinstance(nid, str) or not _WAVE1_ID_RE.fullmatch(nid):
+            err(
+                "INVALID_NOTIFIER_ID",
+                f"{nfield}.id",
+                f"notifier id {nid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif nid in seen_ids:
+            err(
+                "DUPLICATE_NOTIFIER_ID",
+                f"{nfield}.id",
+                f"notifier id {nid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(nid)
+
+        if not _is_safe_bounded_text(notif.get("name"), max_len=64):
+            err(
+                "INVALID_NOTIFIER_NAME",
+                f"{nfield}.name",
+                "name must be a non-empty string <= 64 chars without '<', '>', or control characters",
+            )
+
+        _validate_signal_list(
+            notif.get("signals"),
+            f"{nfield}.signals",
+            "INVALID_NOTIFIER_SIGNALS",
+            err,
+            require_non_empty=True,
+        )
+
+        action = notif.get("action")
+        if not isinstance(action, str) or not _RPC_ACTION_RE.fullmatch(action):
+            err(
+                "INVALID_NOTIFIER_ACTION",
+                f"{nfield}.action",
+                f"notifier action {action!r} must match '^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{{0,63}}$'",
+            )
+
+        if "cooldownSec" in notif:
+            cd = notif["cooldownSec"]
+            if isinstance(cd, bool) or not isinstance(cd, int) or cd < 0 or cd > 86400:
+                err(
+                    "INVALID_NOTIFIER_COOLDOWN",
+                    f"{nfield}.cooldownSec",
+                    f"cooldownSec must be an integer between 0 and 86400, got {cd!r}",
+                )
+
+        if "quietHours" in notif:
+            qh = notif["quietHours"]
+            qh_field = f"{nfield}.quietHours"
+            if not isinstance(qh, dict):
+                err("INVALID_NOTIFIER_QUIET_HOURS", qh_field, "quietHours must be an object")
+            else:
+                for hour_key in ("startHour", "endHour"):
+                    hr = qh.get(hour_key)
+                    if isinstance(hr, bool) or not isinstance(hr, int) or hr < 0 or hr > 23:
+                        err(
+                            "INVALID_NOTIFIER_QUIET_HOURS",
+                            f"{qh_field}.{hour_key}",
+                            f"{hour_key} must be an integer between 0 and 23, got {hr!r}",
+                        )
+                if "bypassSignals" in qh:
+                    _validate_signal_list(
+                        qh["bypassSignals"],
+                        f"{qh_field}.bypassSignals",
+                        "INVALID_NOTIFIER_QUIET_HOURS",
+                        err,
+                        require_non_empty=False,
+                    )
+
+        if "offlinePolicy" in notif and (
+            not isinstance(notif["offlinePolicy"], str)
+            or notif["offlinePolicy"] not in NOTIFIER_OFFLINE_POLICIES
+        ):
+            err(
+                "INVALID_NOTIFIER_OFFLINE_POLICY",
+                f"{nfield}.offlinePolicy",
+                f"offlinePolicy must be one of {sorted(NOTIFIER_OFFLINE_POLICIES)}, got {notif['offlinePolicy']!r}",
+            )
+
+
+def _validate_saved_views(saved_views: Any, field: str, err) -> None:
+    """Validate ``contributes.savedViews`` (pure declarative Beads/Tasks view presets)."""
+    if not isinstance(saved_views, list):
+        err("INVALID_SAVED_VIEWS", field, "contributes.savedViews must be a list")
+        return
+    if len(saved_views) > MAX_SAVED_VIEWS_PER_PLUGIN:
+        err(
+            "TOO_MANY_SAVED_VIEWS",
+            field,
+            f"a plugin may contribute at most {MAX_SAVED_VIEWS_PER_PLUGIN} savedViews, got {len(saved_views)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, view in enumerate(saved_views):
+        vfield = f"{field}[{idx}]"
+        if not isinstance(view, dict):
+            err("INVALID_SAVED_VIEW", vfield, "savedView entry must be an object")
+            continue
+
+        vid = view.get("id")
+        if not isinstance(vid, str) or not _WAVE1_ID_RE.fullmatch(vid):
+            err(
+                "INVALID_SAVED_VIEW_ID",
+                f"{vfield}.id",
+                f"savedView id {vid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif vid in RESERVED_SAVED_VIEW_IDS:
+            err(
+                "RESERVED_SAVED_VIEW_ID",
+                f"{vfield}.id",
+                f"savedView id {vid!r} collides with a reserved built-in view id",
+            )
+        elif vid in seen_ids:
+            err(
+                "DUPLICATE_SAVED_VIEW_ID",
+                f"{vfield}.id",
+                f"savedView id {vid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(vid)
+
+        if not _is_safe_bounded_text(view.get("label"), max_len=64):
+            err(
+                "INVALID_SAVED_VIEW_LABEL",
+                f"{vfield}.label",
+                "label must be a non-empty string <= 64 chars without '<', '>', or control characters",
+            )
+
+        if "description" in view and not _is_safe_bounded_text(
+            view["description"], max_len=160, allow_empty=True
+        ):
+            err(
+                "INVALID_SAVED_VIEW_DESCRIPTION",
+                f"{vfield}.description",
+                "description must be a string <= 160 chars without '<', '>', or control characters",
+            )
+
+        if "layout" in view and (
+            not isinstance(view["layout"], str) or view["layout"] not in SAVED_VIEW_LAYOUTS
+        ):
+            err(
+                "INVALID_SAVED_VIEW_LAYOUT",
+                f"{vfield}.layout",
+                f"layout must be one of {sorted(SAVED_VIEW_LAYOUTS)}, got {view['layout']!r}",
+            )
+
+        if "groupBy" in view and (
+            not isinstance(view["groupBy"], str) or view["groupBy"] not in SAVED_VIEW_GROUP_BY
+        ):
+            err(
+                "INVALID_SAVED_VIEW_GROUP_BY",
+                f"{vfield}.groupBy",
+                f"groupBy must be one of {sorted(SAVED_VIEW_GROUP_BY)}, got {view['groupBy']!r}",
+            )
+
+        if "sortBy" in view and (
+            not isinstance(view["sortBy"], str) or view["sortBy"] not in SAVED_VIEW_SORT_BY
+        ):
+            err(
+                "INVALID_SAVED_VIEW_SORT_BY",
+                f"{vfield}.sortBy",
+                f"sortBy must be one of {sorted(SAVED_VIEW_SORT_BY)}, got {view['sortBy']!r}",
+            )
+
+        filters = view.get("filters")
+        ffield = f"{vfield}.filters"
+        if not isinstance(filters, dict):
+            err("INVALID_SAVED_VIEW_FILTERS", ffield, "filters must be an object")
+            continue
+        for fkey, fval in filters.items():
+            if fkey not in SAVED_VIEW_FILTER_KEYS:
+                err(
+                    "UNKNOWN_SAVED_VIEW_FILTER_KEY",
+                    f"{ffield}.{fkey}",
+                    f"unknown filter key {fkey!r}; allowed keys: {sorted(SAVED_VIEW_FILTER_KEYS)}",
+                )
+                continue
+            if fkey == "status":
+                if not isinstance(fval, list) or not all(
+                    isinstance(s, str) and s in SAVED_VIEW_STATUSES for s in fval
+                ):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.status",
+                        f"status must be a list of values in {sorted(SAVED_VIEW_STATUSES)}",
+                    )
+            elif fkey == "priority":
+                if not isinstance(fval, list) or not all(
+                    not isinstance(p, bool) and isinstance(p, int) and 0 <= p <= 4 for p in fval
+                ):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.priority",
+                        "priority must be a list of integers between 0 and 4",
+                    )
+            elif fkey == "labels":
+                if not isinstance(fval, list) or not all(
+                    isinstance(lbl, str) and _SAVED_VIEW_LABEL_RE.fullmatch(lbl) is not None for lbl in fval
+                ):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.labels",
+                        "labels must be a list of safe label strings matching '^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$'",
+                    )
+            elif fkey == "issueTypes":
+                if not isinstance(fval, list) or not all(
+                    isinstance(it, str) and it in SAVED_VIEW_ISSUE_TYPES for it in fval
+                ):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.issueTypes",
+                        f"issueTypes must be a list of values in {sorted(SAVED_VIEW_ISSUE_TYPES)}",
+                    )
+            elif fkey == "search":
+                if not _is_safe_bounded_text(fval, max_len=120, allow_empty=True):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.search",
+                        "search must be a string <= 120 chars without '<', '>', or control characters",
+                    )
+            elif fkey == "hasParent":
+                if not isinstance(fval, bool):
+                    err(
+                        "INVALID_SAVED_VIEW_FILTER",
+                        f"{ffield}.hasParent",
+                        "hasParent must be a boolean",
+                    )
+
+
 # ---------------------------------------------------------------------------
 # Static manifest validator (zero plugin code execution)
 # ---------------------------------------------------------------------------
@@ -1220,6 +1847,48 @@ def validate_manifest(
             themes = contributes.get("themes")
             if themes is not None:
                 _validate_themes(themes, "contributes.themes", err)
+
+            # Saved views (wp-3qi.9): pure declarative Beads/Tasks view presets
+            # (allowed on both declarative and subprocess_rpc runtimes).
+            saved_views = contributes.get("savedViews")
+            if saved_views is not None:
+                _validate_saved_views(saved_views, "contributes.savedViews", err)
+
+            # Chat cards (wp-3qi.9): sandboxed iframe thread card renderers.
+            chat_cards = contributes.get("chatCards")
+            if chat_cards is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.chatCards",
+                        "declarative runtime plugins execute no code and cannot contribute chatCards",
+                    )
+                else:
+                    _validate_chat_cards(chat_cards, "contributes.chatCards", err)
+
+            # Schedules (wp-3qi.9): declarative cron entries invoking RPC methods.
+            schedules = contributes.get("schedules")
+            if schedules is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.schedules",
+                        "declarative runtime plugins execute no code and cannot contribute schedules",
+                    )
+                else:
+                    _validate_schedules(schedules, "contributes.schedules", err)
+
+            # Notifiers (wp-3qi.9): unified notifier.v1 alert sinks invoking RPC methods.
+            notifiers = contributes.get("notifiers")
+            if notifiers is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.notifiers",
+                        "declarative runtime plugins execute no code and cannot contribute notifiers",
+                    )
+                else:
+                    _validate_notifiers(notifiers, "contributes.notifiers", err)
 
             # Hooks: cannot weaken or claim immutable Gate 0 hooks / priority 0.
             hooks = contributes.get("hooks")
@@ -2220,6 +2889,21 @@ __all__ = [
     "RESERVED_THEME_IDS",
     "ALLOWED_THEME_TOKENS",
     "REQUIRED_THEME_COLOR_TOKENS",
+    "MAX_CHAT_CARDS_PER_PLUGIN",
+    "RESERVED_CHAT_CARD_FENCES",
+    "MAX_SCHEDULES_PER_PLUGIN",
+    "SCHEDULE_OFFLINE_POLICIES",
+    "MAX_NOTIFIERS_PER_PLUGIN",
+    "VALID_NOTIFIER_SIGNALS",
+    "NOTIFIER_OFFLINE_POLICIES",
+    "MAX_SAVED_VIEWS_PER_PLUGIN",
+    "RESERVED_SAVED_VIEW_IDS",
+    "SAVED_VIEW_LAYOUTS",
+    "SAVED_VIEW_GROUP_BY",
+    "SAVED_VIEW_SORT_BY",
+    "SAVED_VIEW_STATUSES",
+    "SAVED_VIEW_ISSUE_TYPES",
+    "SAVED_VIEW_FILTER_KEYS",
     "normalize_theme_token_key",
     "is_safe_css_color",
     "is_safe_theme_length",
