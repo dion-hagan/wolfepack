@@ -21682,7 +21682,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           <button class="inbox-chip" type="button" data-inbox-type="image" aria-pressed="false">Images</button>
           <button class="inbox-chip" type="button" data-inbox-type="pdf" aria-pressed="false">PDFs</button>
           <button class="inbox-chip" type="button" data-inbox-type="markdown" aria-pressed="false">Markdown</button>
-          <button class="inbox-chip inbox-chip-saved" type="button" data-inbox-type="saved" aria-pressed="false">Saved</button>
+          <button class="inbox-chip inbox-chip-saved" type="button" data-inbox-type="saved" aria-pressed="false" aria-label="Favorites (0)"><span class="inbox-chip-star" aria-hidden="true">&#9733;</span> Favorites <span class="inbox-chip-count" id="inboxFavoritesCount">(0)</span></button>
         </div>
         <div class="inbox-filter-row">
           <div class="inbox-unread-toggle" id="inboxUnreadToggle" role="group" aria-label="Filter read state">
@@ -22203,7 +22203,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
               <button class="artifact-filter-pill" type="button" data-artifact-filter="docs" aria-pressed="false">Docs</button>
               <button class="artifact-filter-pill" type="button" data-artifact-filter="cards" aria-pressed="false">Cards</button>
               <button class="artifact-filter-pill" type="button" data-artifact-filter="images" aria-pressed="false">Images</button>
-              <button class="artifact-filter-pill artifact-filter-pill-saved" type="button" data-artifact-filter="saved" aria-pressed="false">Saved</button>
+              <button class="artifact-filter-pill artifact-filter-pill-saved" type="button" data-artifact-filter="saved" aria-pressed="false" aria-label="Favorites (0)"><span class="inbox-chip-star" aria-hidden="true">&#9733;</span> Favorites <span class="artifact-saved-count" id="artifactFavoritesCount">(0)</span></button>
             </div>
             <div class="artifacts-stepper">
               <button class="drawer-icon-btn" id="artifactPrevBtn" type="button" title="Previous artifact" aria-label="Previous artifact" disabled>&lsaquo;</button>
@@ -42267,6 +42267,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         pills[i].classList.toggle("active", active);
         pills[i].setAttribute("aria-pressed", active ? "true" : "false");
       }
+      if (_suiRen && _suiRen.syncFavoritesPillCount) _suiRen.syncFavoritesPillCount(el.artifactsFilterBar, state.panelArtifacts);
     }
     if (el.artifactStepCounter) {
       el.artifactStepCounter.textContent = total ? (idx + 1) + " / " + total : "0 / 0";
@@ -50468,6 +50469,10 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       const chip = ev.target.closest("[data-inbox-type]");
       if (!chip) return;
       state.inboxFilter = chip.dataset.inboxType || "all";
+      if (state.inboxFilter === "saved" && state.inboxUnreadOnly) {
+        state.inboxUnreadOnly = false;
+        if (el.inboxUnreadToggle) for (const b of el.inboxUnreadToggle.querySelectorAll("[data-inbox-read]")) { const on = b.dataset.inboxRead === "all"; b.classList.toggle("active", on); b.setAttribute("aria-pressed", on ? "true" : "false"); }
+      }
       for (const c of el.inboxTypeFilters.querySelectorAll("[data-inbox-type]")) {
         const active = c === chip;
         c.classList.toggle("active", active);

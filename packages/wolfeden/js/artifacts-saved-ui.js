@@ -118,6 +118,39 @@
     return false;
   }
 
+  const MAX_CLIENT_SNAPSHOT_CHARS = 256 * 1024;
+
+  function truncateUtf8Safe(raw, maxBytes) {
+    const str = String(raw == null ? "" : raw);
+    if (!str) return { text: "", truncated: false };
+    if (str.length * 3 <= maxBytes) return { text: str, truncated: false };
+    let bytes = 0;
+    let out = "";
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.codePointAt(i);
+      const ch = code > 0xffff ? str.slice(i, i + 2) : str.charAt(i);
+      const chBytes = code <= 0x7f ? 1 : (code <= 0x7ff ? 2 : (code <= 0xffff ? 3 : 4));
+      if (bytes + chBytes > maxBytes) {
+        return { text: out, truncated: true };
+      }
+      out += ch;
+      bytes += chBytes;
+      if (code > 0xffff) i += 1;
+    }
+    return { text: out, truncated: false };
+  }
+
+  function sanitizePreviewUrl(rawUrl) {
+    const u = cleanStr(rawUrl);
+    if (!u) return "";
+    if (u.charAt(0) === "/" && u.charAt(1) !== "/" && u.charAt(1) !== "\\") return u.slice(0, 1024);
+    const low = u.toLowerCase();
+    if (low.indexOf("https://") === 0 || low.indexOf("http://") === 0 || low.indexOf("data:image/") === 0) {
+      return u.slice(0, 1024);
+    }
+    return "";
+  }
+
   function buildSavePayload(art, ctx) {
     const a = art && typeof art === "object" ? art : {};
     const c = ctx && typeof ctx === "object" ? ctx : {};
@@ -126,17 +159,63 @@
     const type = normalizeSavedType(a.type || a.kind, a.lang);
     const sessionId = cleanStr(a.originSessionId || a.session_id || a.thread_id || c.sessionId).slice(0, 256);
     const projectId = cleanStr(a.projectId || a.project_id || c.projectId).slice(0, 128);
-    const rawPath = cleanStr(a.localFilePath || a.file_path || a.path);
+    const rawPath = cleanStr(a.resolved_file_path || a.localFilePath || a.file_path || a.path);
     const payload = {
       artifact_key: key,
       title: title || key,
       type: type,
+      kind: type,
       session_id: sessionId,
+      thread_id: sessionId,
       project_id: projectId,
     };
     if (rawPath && !hasDotDotSegment(rawPath) && rawPath.length <= 1024) {
       payload.path = rawPath;
+      payload.file_path = rawPath;
     }
+    const repoRel = cleanStr(a.repo_rel_path || a.repoRelPath);
+    if (repoRel && !hasDotDotSegment(repoRel) && repoRel.length <= 1024) {
+      payload.repo_rel_path = repoRel;
+    }
+    if (cleanStr(a.summary)) {
+      payload.summary = cleanStr(a.summary).slice(0, 240);
+    }
+    if (cleanStr(a.mime_type || a.mimeType)) {
+      payload.mime_type = cleanStr(a.mime_type || a.mimeType).slice(0, 128);
+    }
+    if (cleanStr(a.created_at || a.source_ts || a.timestamp)) {
+      payload.source_ts = cleanStr(a.created_at || a.source_ts || a.timestamp).slice(0, 64);
+    }
+    let truncated = false;
+    const htmlRaw = String(a.preview_html || a.html_content || (type === "html" || type === "svg" ? (a.content || "") : ""));
+    if (htmlRaw) {
+      const h = truncateUtf8Safe(htmlRaw, MAX_CLIENT_SNAPSHOT_CHARS);
+      payload.preview_html = h.text;
+      if (h.truncated) truncated = true;
+    }
+    const mdRaw = String(a.markdown || a.markdown_content || (type === "markdown" || type === "doc" ? (a.content || "") : ""));
+    if (mdRaw) {
+      const m = truncateUtf8Safe(mdRaw, MAX_CLIENT_SNAPSHOT_CHARS);
+      payload.markdown = m.text;
+      if (m.truncated) truncated = true;
+    }
+    if (!htmlRaw && !mdRaw && typeof a.content === "string" && a.content) {
+      const ct = truncateUtf8Safe(a.content, MAX_CLIENT_SNAPSHOT_CHARS);
+      payload.content = ct.text;
+      if (ct.truncated) truncated = true;
+    }
+    if (truncated) payload.snapshot_truncated = true;
+
+    const previewUrl = sanitizePreviewUrl(a.preview_url || a.previewSrc || a.url || a.src || a.image_url);
+    if (previewUrl) {
+      payload.preview_url = previewUrl;
+      payload.url = previewUrl;
+      if (type === "image") {
+        payload.image_url = previewUrl;
+        payload.src = previewUrl;
+      }
+    }
+
     const meta = {};
     if (cleanStr(a.lang)) meta.lang = cleanStr(a.lang).slice(0, 32);
     if (a.shiftNumber != null && Number(a.shiftNumber) > 0) meta.shift_number = Math.floor(Number(a.shiftNumber));
@@ -144,9 +223,8 @@
     if (cleanStr(a.thread_title)) meta.thread_title = cleanStr(a.thread_title).slice(0, 120);
     if (cleanStr(a.project_name)) meta.project_name = cleanStr(a.project_name).slice(0, 120);
     if (cleanStr(a.summary)) meta.summary = cleanStr(a.summary).slice(0, 240);
-    if (cleanStr(a.preview_url || a.previewSrc)) {
-      const pu = cleanStr(a.preview_url || a.previewSrc);
-      if (pu.charAt(0) === "/" && pu.charAt(1) !== "/") meta.preview_url = pu.slice(0, 512);
+    if (previewUrl && previewUrl.charAt(0) === "/") {
+      meta.preview_url = previewUrl.slice(0, 512);
     }
     if (Object.keys(meta).length > 0) payload.meta = meta;
     return payload;
@@ -199,8 +277,10 @@
           ? raw.html_content
           : (raw.markdown_content || ""))
     );
-    const filePath = cleanStr(raw.file_path || raw.localFilePath);
-    const previewUrl = cleanStr(raw.preview_url || raw.previewSrc);
+    const origFilePath = cleanStr(raw.file_path || raw.localFilePath || raw.path);
+    const resolvedFilePath = cleanStr(raw.resolved_file_path || raw.resolvedFilePath);
+    const filePath = resolvedFilePath || origFilePath;
+    const previewUrl = cleanStr(raw.preview_url || raw.previewSrc || raw.image_url || raw.src || raw.url);
     const title = cleanStr(raw.title || raw.file_name || raw.filename || mapped.type.toUpperCase()) || "Artifact";
     const isSaved = Boolean(raw.saved || (savedSet && artKey && savedSet.has(artKey)));
 
@@ -215,6 +295,9 @@
       content: content,
       previewSrc: previewUrl,
       localFilePath: filePath,
+      resolvedFilePath: resolvedFilePath,
+      pathFallbackUsed: Boolean(raw.path_fallback_used || raw.pathFallbackUsed),
+      repoRelPath: cleanStr(raw.repo_rel_path || raw.repoRelPath),
       alt: cleanStr(raw.alt || (mapped.type === "image" ? title : "")),
       lineCount: Number(raw.lineCount) > 0 ? Math.floor(Number(raw.lineCount)) : countLines(content),
       msgIndex: (typeof raw.msgIndex === "number" && isFinite(raw.msgIndex)) ? raw.msgIndex : -1,
@@ -544,8 +627,8 @@
       if (typeof btnEl.setAttribute === "function") {
         btnEl.setAttribute("aria-pressed", isSaved ? "true" : "false");
         const cleanTitle = cleanStr(title) || "artifact";
-        btnEl.setAttribute("aria-label", (isSaved ? "Unsave " : "Save ") + cleanTitle);
-        btnEl.setAttribute("title", isSaved ? "Remove from Saved" : "Save to Favorites");
+        btnEl.setAttribute("aria-label", (isSaved ? "Remove from Favorites: " : "Save to Favorites: ") + cleanTitle);
+        btnEl.setAttribute("title", isSaved ? "Remove from Favorites" : "Save to Favorites");
       }
     }
 
@@ -764,6 +847,20 @@
       });
     }
 
+    function syncFavoritesPillCount(containerEl, listOrCount) {
+      if (!containerEl || typeof containerEl.querySelector !== "function") return 0;
+      const count = typeof listOrCount === "number"
+        ? Math.max(0, Math.floor(listOrCount))
+        : filterArtifacts(listOrCount, "saved").length;
+      const countEl = containerEl.querySelector("#artifactFavoritesCount, .artifact-saved-count");
+      if (countEl) countEl.textContent = "(" + count + ")";
+      const pillEl = containerEl.querySelector('[data-artifact-filter="saved"]');
+      if (pillEl && typeof pillEl.setAttribute === "function") {
+        pillEl.setAttribute("aria-label", "Favorites (" + count + ")");
+      }
+      return count;
+    }
+
     function renderStarButtonHtml(art, opts2) {
       const o2 = opts2 && typeof opts2 === "object" ? opts2 : {};
       const key = cleanStr(o2.artifactKey) || resolveArtifactKey(art);
@@ -776,14 +873,14 @@
           : (ctx === "inbox-row" ? " inbox-card-star"
             : (ctx === "inbox-viewer" ? " inbox-viewer-star" : "")));
       const showLabel = Boolean(o2.showLabel);
-      const labelHtml = showLabel ? ('<span>' + esc(saved ? "Saved" : "Save") + "</span>") : "";
+      const labelHtml = showLabel ? ('<span>' + esc(saved ? "Favorited" : "Favorite") + "</span>") : "";
       return (
         '<button type="button" class="artifact-star-btn' + (saved ? " is-saved" : "") + ctxCls + '"' +
           ' data-artifact-action="toggle-save"' +
           ' data-artifact-star-key="' + esc(key) + '"' +
           ' aria-pressed="' + (saved ? "true" : "false") + '"' +
-          ' aria-label="' + esc((saved ? "Unsave " : "Save ") + title) + '"' +
-          ' title="' + esc(saved ? "Remove from Saved" : "Save to Favorites") + '">' +
+          ' aria-label="' + esc((saved ? "Remove from Favorites: " : "Save to Favorites: ") + title) + '"' +
+          ' title="' + esc(saved ? "Remove from Favorites" : "Save to Favorites") + '">' +
           STAR_SVG +
           labelHtml +
         "</button>"
@@ -801,6 +898,7 @@
       isArtifactSaved: isArtifactSaved,
       isLoaded: function () { return loaded; },
       syncSavedKeys: syncSavedKeys,
+      syncFavoritesPillCount: syncFavoritesPillCount,
       getSavedRecords: getSavedRecords,
       onSavedChange: onSavedChange,
       loadSavedArtifacts: loadSavedArtifacts,

@@ -50,9 +50,18 @@ MAX_SAVED_ARTIFACTS = 2000
 MAX_SAVED_TITLE_LEN = 160
 MAX_SAVED_PATH_LEN = 1024
 MAX_SAVED_META_BYTES = 16_384
+MAX_SAVED_SNAPSHOT_BYTES = 256 * 1024
+MAX_SAVED_SUMMARY_LEN = 240
+MAX_SAVED_MIME_LEN = 128
 VALID_SAVED_TYPES: frozenset[str] = frozenset({
     "html", "svg", "card", "code", "image", "pdf", "markdown", "doc", "other",
 })
+_WORKTREE_REL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"/\.claude/worktrees/[^/]+/(.+)$", re.IGNORECASE),
+    re.compile(r"/\.worktrees/[^/]+/(.+)$", re.IGNORECASE),
+    re.compile(r"/[^/]+-wt/[^/]+/(.+)$", re.IGNORECASE),
+)
+_SAFE_URL_SCHEME_RE = re.compile(r"^(?:https?://|data:image/)", re.IGNORECASE)
 _FENCE_BLOCK_RE = re.compile(
     r"(?P<prefix>^|\n)[ \t]*(?P<ticks>`{3,})[ \t]*(?P<lang>[A-Za-z0-9_+-]*)[ \t]*(?P<info>[^\n]*)\n(?P<body>.*?)(?:\n[ \t]*(?P=ticks)[ \t]*(?=\n|$)|[ \t]*(?P=ticks)[ \t]*(?=\n|$))",
     re.DOTALL,
@@ -320,6 +329,403 @@ def is_valid_artifact_key(key: Any) -> bool:
     return bool(_ARTIFACT_KEY_RE.fullmatch(text))
 
 
+def _sanitize_saved_url(raw_url: Any) -> str:
+    s = str(raw_url or "").strip()
+    if not s or "\x00" in s or "%00" in s.lower():
+        return ""
+    if s.startswith("/") and not s.startswith(("//", "/\\")):
+        return s[:MAX_SAVED_PATH_LEN]
+    if _SAFE_URL_SCHEME_RE.match(s):
+        return s[:MAX_SAVED_PATH_LEN]
+    return ""
+
+
+def _unwrap_file_uri_or_path(raw_path: str) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(text)
+        if parsed.netloc and parsed.netloc.lower() not in ("", "localhost"):
+            return ""
+        unq = urllib.parse.unquote(parsed.path or "")
+        if re.match(r"^/[A-Za-z]:/", unq):
+            unq = unq[1:]
+        return unq
+    return text
+
+
+def _normalize_repo_rel_path(raw_rel: Any) -> str:
+    """Validate and normalize a strictly relative POSIX repository path."""
+    text = str(raw_rel or "").strip()
+    if not text or "\x00" in text or "%00" in text.lower():
+        return ""
+    if text.lower().startswith("file://"):
+        return ""
+    if text.startswith(("/", "\\")) or _WIN_DRIVE_RE.match(text):
+        return ""
+    if _has_dotdot_segment(text):
+        return ""
+    if "%" in text and _has_dotdot_segment(urllib.parse.unquote(text)):
+        return ""
+    posix = text.replace("\\", "/")
+    while posix.startswith("./"):
+        posix = posix[2:]
+    posix = re.sub(r"/{2,}", "/", posix).strip("/")
+    if not posix or posix == "." or _has_dotdot_segment(posix):
+        return ""
+    if len(posix) > MAX_SAVED_PATH_LEN:
+        return ""
+    return posix
+
+
+def _norm_posix_for_match(path_str: str) -> str:
+    text = str(path_str or "").strip().replace("\\", "/")
+    text = re.sub(r"/{2,}", "/", text)
+    if len(text) > 1:
+        text = text.rstrip("/")
+    return os.path.normcase(text).replace("\\", "/")
+
+
+def _strip_prefix_rel(target_norm: str, target_orig_posix: str, base_raw: str) -> str:
+    base = str(base_raw or "").strip()
+    if not base:
+        return ""
+    for candidate_base in (base,):
+        try:
+            real_base = os.path.realpath(os.path.expanduser(candidate_base))
+        except OSError:
+            real_base = candidate_base
+        for b in (candidate_base, real_base):
+            b_posix = str(b or "").replace("\\", "/")
+            b_posix = re.sub(r"/{2,}", "/", b_posix).rstrip("/")
+            if not b_posix:
+                continue
+            b_norm = os.path.normcase(b_posix).replace("\\", "/")
+            prefix = b_norm + "/"
+            if target_norm.startswith(prefix):
+                rel = target_orig_posix[len(b_posix) + 1:]
+                norm_rel = _normalize_repo_rel_path(rel)
+                if norm_rel:
+                    return norm_rel
+    return ""
+
+
+def extract_repo_rel_path(
+    file_path: str,
+    *,
+    project_root: str = "",
+    session_cwd: str = "",
+    strict_root: bool = False,
+) -> str:
+    """Extract a validated POSIX repository-relative path from a repo or worktree path.
+
+    Rejects NUL bytes, drive-prefixed/absolute outputs, and ``..`` traversal.
+    When ``strict_root`` is True and ``project_root`` is provided, worktree
+    pattern matching is restricted strictly to worktrees belonging to that
+    project root.
+    """
+    raw = str(file_path or "").strip()
+    if not raw or "\x00" in raw or "%00" in raw.lower():
+        return ""
+    if _has_dotdot_segment(raw) or ("%" in raw and _has_dotdot_segment(urllib.parse.unquote(raw))):
+        return ""
+    unwrapped = _unwrap_file_uri_or_path(raw)
+    if not unwrapped or _has_dotdot_segment(unwrapped):
+        return ""
+    if not unwrapped.startswith(("/", "\\")) and not _WIN_DRIVE_RE.match(unwrapped):
+        return _normalize_repo_rel_path(unwrapped)
+
+    orig_posix = re.sub(r"/{2,}", "/", unwrapped.replace("\\", "/"))
+    norm_posix = _norm_posix_for_match(orig_posix)
+
+    # Check exact target AND realpath against session_cwd / project_root.
+    real_variants = [(norm_posix, orig_posix)]
+    try:
+        real_fp = os.path.realpath(unwrapped)
+        real_posix = re.sub(r"/{2,}", "/", real_fp.replace("\\", "/"))
+        real_norm = _norm_posix_for_match(real_posix)
+        if real_norm != norm_posix:
+            real_variants.append((real_norm, real_posix))
+    except OSError:
+        pass
+
+    # 1. Check explicit worktree patterns tied to project_root FIRST so nested
+    #    worktrees (<root>/.claude/worktrees/<name>/<rel> and <root>/.worktrees/<name>/<rel>)
+    #    strip the worktree prefix instead of returning ".claude/worktrees/<name>/<rel>".
+    if project_root:
+        root_candidates = [project_root]
+        try:
+            real_pr = os.path.realpath(os.path.expanduser(project_root))
+            if real_pr and real_pr not in root_candidates:
+                root_candidates.append(real_pr)
+        except OSError:
+            pass
+        for pr in root_candidates:
+            pr_posix = re.sub(r"/{2,}", "/", str(pr).replace("\\", "/")).rstrip("/")
+            if not pr_posix:
+                continue
+            pr_parent = pr_posix.rsplit("/", 1)[0] if "/" in pr_posix else ""
+            pr_name = pr_posix.rsplit("/", 1)[-1]
+            pr_norm = os.path.normcase(pr_posix).replace("\\", "/")
+            wt_sibling_prefix = os.path.normcase(f"{pr_parent}/{pr_name}-wt/" if pr_parent else f"{pr_name}-wt/").replace("\\", "/")
+            for t_norm, t_orig in real_variants:
+                for marker in ("/.claude/worktrees/", "/.worktrees/"):
+                    expected = pr_norm + marker
+                    if t_norm.startswith(expected):
+                        rest = t_orig[len(pr_posix) + len(marker):]
+                        if "/" in rest:
+                            rel = _normalize_repo_rel_path(rest.split("/", 1)[1])
+                            if rel:
+                                return rel
+                if pr_name and t_norm.startswith(wt_sibling_prefix):
+                    rest = t_orig[len(wt_sibling_prefix):]
+                    if "/" in rest:
+                        rel = _normalize_repo_rel_path(rest.split("/", 1)[1])
+                        if rel:
+                            return rel
+
+    # 2. Check exact target AND realpath directly against session_cwd / project_root.
+    for base in (session_cwd, project_root):
+        if not base:
+            continue
+        for t_norm, t_orig in real_variants:
+            rel = _strip_prefix_rel(t_norm, t_orig, base)
+            if rel:
+                return rel
+
+    if project_root and strict_root:
+        return ""
+
+    # 3. Generic worktree convention fallback (when project_root is unknown or non-strict).
+    for _, t_orig in real_variants:
+        for pat in _WORKTREE_REL_PATTERNS:
+            m = pat.search(t_orig)
+            if m:
+                rel = _normalize_repo_rel_path(m.group(1))
+                if rel:
+                    return rel
+    return ""
+
+
+def _basic_is_sensitive_path(path_str: str) -> bool:
+    parts = [seg.lower() for seg in re.split(r"[\\/]+", str(path_str or "")) if seg]
+    if not parts:
+        return True
+    name = parts[-1]
+    if any(seg in {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".vault-token"} for seg in parts):
+        return True
+    if ".git" in parts[:-1]:
+        return True
+    if name in (".env.example", ".env.sample"):
+        return False
+    if name == ".env" or name.startswith(".env.") or name.endswith(".env"):
+        return True
+    if name.endswith((".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".pkcs12", ".ppk", ".kdbx", ".ovpn", ".token")):
+        return True
+    if "secret" in name or "credential" in name or "private_key" in name or "privatekey" in name:
+        return True
+    return False
+
+
+def _is_sensitive_path(path_str: str, srv: Any = None) -> bool:
+    if srv is not None and callable(getattr(srv, "_is_sensitive_local_file", None)):
+        return bool(srv._is_sensitive_local_file(path_str))
+    return _basic_is_sensitive_path(path_str)
+
+
+def _path_within_roots(real_target: str, roots: list[str], srv: Any = None) -> bool:
+    if not roots:
+        return False
+    if srv is not None and callable(getattr(srv, "_is_path_within_roots", None)):
+        try:
+            return bool(srv._is_path_within_roots(real_target, roots))
+        except Exception:
+            pass
+    norm_target = os.path.normcase(os.path.normpath(real_target))
+    for root in roots:
+        norm_root = os.path.normcase(os.path.normpath(root))
+        try:
+            if os.path.commonpath([norm_target, norm_root]) == norm_root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _collect_project_roots(project_id: str, session_cwd: str, srv: Any = None) -> tuple[list[str], list[str]]:
+    """Return ``(main_roots, fence_roots)`` canonicalized for a project."""
+    main_roots: list[str] = []
+    fence_roots: list[str] = []
+
+    def _add(target: list[str], raw_dir: Any) -> None:
+        text = str(raw_dir or "").strip()
+        if not text:
+            return
+        try:
+            real = os.path.realpath(os.path.expanduser(text))
+        except OSError:
+            return
+        if real and real not in target:
+            target.append(real)
+
+    pid = str(project_id or "").strip()
+    if pid and srv is not None and getattr(srv, "_projects", None) is not None:
+        try:
+            proj = srv._projects.get_project(pid)
+        except Exception:
+            proj = None
+        if isinstance(proj, dict):
+            _add(main_roots, proj.get("root_cwd"))
+            _add(main_roots, proj.get("cwd"))
+            for mr in main_roots:
+                if mr not in fence_roots:
+                    fence_roots.append(mr)
+            for extra in (proj.get("extra_dirs") or ()):
+                if isinstance(extra, str):
+                    _add(fence_roots, extra)
+                elif isinstance(extra, dict):
+                    _add(fence_roots, extra.get("path") or extra.get("cwd"))
+
+    if session_cwd:
+        _add(fence_roots, session_cwd)
+        if not main_roots:
+            _add(main_roots, session_cwd)
+    return main_roots, fence_roots
+
+
+def resolve_saved_artifact_path(
+    file_path: str,
+    *,
+    repo_rel_path: str = "",
+    project_id: str = "",
+    session_cwd: str = "",
+    srv: Any = None,
+) -> dict[str, Any]:
+    """Resolve a saved artifact file path with fenced main-repo worktree fallback.
+
+    Returns ``{resolved_file_path, path_fallback_used, repo_rel_path, exists}``.
+    Strictly enforces ``os.path.realpath``, ``_is_sensitive_local_file``,
+    traversal denial, and single-project root fencing.
+    """
+    raw_fp = str(file_path or "").strip()
+    raw_rel = str(repo_rel_path or "").strip()
+    empty_res = {
+        "resolved_file_path": "",
+        "path_fallback_used": False,
+        "repo_rel_path": "",
+        "exists": False,
+    }
+    if (raw_fp and ("\x00" in raw_fp or "%00" in raw_fp.lower())):
+        return empty_res
+    if raw_fp and (_has_dotdot_segment(raw_fp) or ("%" in raw_fp and _has_dotdot_segment(urllib.parse.unquote(raw_fp)))):
+        return empty_res
+    if raw_rel and ("\x00" in raw_rel or "%00" in raw_rel.lower()):
+        return empty_res
+    if raw_rel and (_has_dotdot_segment(raw_rel) or ("%" in raw_rel and _has_dotdot_segment(urllib.parse.unquote(raw_rel)))):
+        return empty_res
+
+    main_roots, fence_roots = _collect_project_roots(project_id, session_cwd, srv=srv)
+    primary_root = main_roots[0] if main_roots else ""
+
+    eff_rel = _normalize_repo_rel_path(raw_rel) if raw_rel else ""
+    if not eff_rel and raw_fp:
+        eff_rel = extract_repo_rel_path(
+            raw_fp,
+            project_root=primary_root,
+            session_cwd=session_cwd,
+            strict_root=bool(primary_root),
+        )
+
+    # Reject sensitive targets unconditionally before consulting the filesystem.
+    if raw_fp and _is_sensitive_path(raw_fp, srv):
+        return {
+            "resolved_file_path": "",
+            "path_fallback_used": False,
+            "repo_rel_path": "",
+            "exists": False,
+        }
+    if eff_rel and _is_sensitive_path(eff_rel, srv):
+        return {
+            "resolved_file_path": "",
+            "path_fallback_used": False,
+            "repo_rel_path": "",
+            "exists": False,
+        }
+
+    # 1. Try the original path if it is valid, fenced, non-sensitive, and exists.
+    if raw_fp:
+        parsed_orig = ""
+        low = raw_fp.lower()
+        is_abs_or_uri = (
+            low.startswith("file://")
+            or raw_fp.startswith(("/", "\\"))
+            or bool(_WIN_DRIVE_RE.match(raw_fp))
+        )
+        if is_abs_or_uri:
+            if srv is not None and callable(getattr(srv, "_parse_local_file_path", None)):
+                try:
+                    parsed_orig = srv._parse_local_file_path(raw_fp)
+                except (ValueError, PermissionError, OSError):
+                    return {
+                        "resolved_file_path": "",
+                        "path_fallback_used": False,
+                        "repo_rel_path": eff_rel,
+                        "exists": False,
+                    }
+            else:
+                parsed_orig = _unwrap_file_uri_or_path(raw_fp)
+        elif session_cwd:
+            parsed_orig = os.path.join(session_cwd, raw_fp)
+
+        if parsed_orig and not _is_sensitive_path(parsed_orig, srv):
+            orig_roots = fence_roots
+            if not orig_roots and not project_id and srv is not None and callable(getattr(srv, "_local_file_allowed_roots", None)):
+                orig_roots = list(srv._local_file_allowed_roots() or [])
+            try:
+                real_orig = os.path.realpath(parsed_orig)
+            except OSError:
+                real_orig = ""
+            if real_orig and not _is_sensitive_path(real_orig, srv) and _path_within_roots(real_orig, orig_roots, srv):
+                if os.path.isfile(real_orig):
+                    return {
+                        "resolved_file_path": real_orig,
+                        "path_fallback_used": False,
+                        "repo_rel_path": eff_rel,
+                        "exists": True,
+                    }
+
+    # 2. Fall back to main project root(s) using strictly validated repo_rel_path.
+    if eff_rel and main_roots:
+        rel_parts = eff_rel.split("/")
+        for root in main_roots:
+            candidate = os.path.join(root, *rel_parts)
+            if _has_dotdot_segment(candidate) or _is_sensitive_path(candidate, srv):
+                continue
+            try:
+                real_target = os.path.realpath(candidate)
+            except OSError:
+                continue
+            if _is_sensitive_path(real_target, srv):
+                continue
+            if not _path_within_roots(real_target, [root], srv):
+                continue
+            if os.path.isfile(real_target):
+                return {
+                    "resolved_file_path": real_target,
+                    "path_fallback_used": True,
+                    "repo_rel_path": eff_rel,
+                    "exists": True,
+                }
+
+    return {
+        "resolved_file_path": "",
+        "path_fallback_used": False,
+        "repo_rel_path": eff_rel,
+        "exists": False,
+    }
+
+
 def _normalize_saved_record(artifact_key: str, raw: dict[str, Any], *, saved_at: str | None = None) -> dict[str, Any]:
     raw_type = str(raw.get("type") or raw.get("kind") or "other").strip().lower()
     if raw_type not in VALID_SAVED_TYPES:
@@ -334,17 +740,78 @@ def _normalize_saved_record(artifact_key: str, raw: dict[str, Any], *, saved_at:
         except (TypeError, ValueError):
             meta = {}
     ts = _iso_utc(saved_at if saved_at is not None else raw.get("saved_at"))
-    path_val = str(raw.get("path") or "").strip()[:MAX_SAVED_PATH_LEN]
-    return {
+    path_val = str(raw.get("path") or raw.get("file_path") or "").strip()[:MAX_SAVED_PATH_LEN]
+    file_path_val = str(raw.get("file_path") or path_val or "").strip()[:MAX_SAVED_PATH_LEN]
+    session_id = str(raw.get("session_id") or raw.get("thread_id") or "").strip()[:256]
+    thread_id = str(raw.get("thread_id") or session_id or "").strip()[:256]
+    rec: dict[str, Any] = {
         "artifact_key": artifact_key,
         "title": _truncate_text(str(raw.get("title") or artifact_key), MAX_SAVED_TITLE_LEN),
         "type": raw_type,
-        "session_id": str(raw.get("session_id") or "").strip()[:256],
+        "kind": raw_type,
+        "session_id": session_id,
+        "thread_id": thread_id,
         "project_id": str(raw.get("project_id") or "").strip()[:128],
         "path": path_val,
+        "file_path": file_path_val,
         "meta": meta,
         "saved_at": ts,
     }
+
+    # Optional durable preview snapshot fields (bounded collectively by MAX_SAVED_SNAPSHOT_BYTES).
+    remaining = MAX_SAVED_SNAPSHOT_BYTES
+    truncated = bool(raw.get("snapshot_truncated"))
+    snapshot_sources: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("preview_html", ("preview_html", "html_content")),
+        ("markdown", ("markdown", "markdown_content")),
+        ("content", ("content",)),
+        ("body", ("body",)),
+    )
+    for dest_key, src_keys in snapshot_sources:
+        val_str = ""
+        for sk in src_keys:
+            sv = raw.get(sk)
+            if isinstance(sv, str) and sv:
+                val_str = sv
+                break
+        if not val_str:
+            continue
+        raw_bytes = len(val_str.encode("utf-8", errors="replace"))
+        if remaining <= 0:
+            truncated = True
+            break
+        if raw_bytes > remaining:
+            val_str = _truncate_utf8_bytes(val_str, remaining)
+            truncated = True
+        stored_bytes = len(val_str.encode("utf-8", errors="replace"))
+        if stored_bytes > 0:
+            rec[dest_key] = val_str
+            remaining = max(0, remaining - stored_bytes)
+
+    if truncated:
+        rec["snapshot_truncated"] = True
+
+    mime_type = str(raw.get("mime_type") or "").strip()[:MAX_SAVED_MIME_LEN]
+    if mime_type:
+        rec["mime_type"] = mime_type
+    for url_field in ("image_url", "src", "url", "preview_url"):
+        cleaned_url = _sanitize_saved_url(raw.get(url_field))
+        if cleaned_url:
+            rec[url_field] = cleaned_url
+
+    repo_rel = _normalize_repo_rel_path(raw.get("repo_rel_path"))
+    if repo_rel:
+        rec["repo_rel_path"] = repo_rel
+    project_root = str(raw.get("project_root") or "").strip()[:MAX_SAVED_PATH_LEN]
+    if project_root and not _has_dotdot_segment(project_root) and "\x00" not in project_root:
+        rec["project_root"] = project_root
+    summary = str(raw.get("summary") or meta.get("summary") or "").strip()
+    if summary:
+        rec["summary"] = _truncate_text(summary, MAX_SAVED_SUMMARY_LEN)
+    source_ts_raw = raw.get("source_ts") or raw.get("created_at")
+    if source_ts_raw:
+        rec["source_ts"] = _iso_utc(source_ts_raw)
+    return rec
 
 
 def _load_state_unlocked(state_path: pathlib.Path) -> dict[str, Any]:
@@ -423,7 +890,14 @@ def get_saved_artifact(artifact_key: str, *, demo_mode: bool = False) -> dict[st
         return dict(found) if found is not None else None
 
 
-def list_saved_artifacts(*, project_id: str = "", demo_mode: bool = False) -> list[dict[str, Any]]:
+def list_saved_artifacts(
+    *,
+    project_id: str = "",
+    demo_mode: bool = False,
+    srv: Any = None,
+    rehydrate: bool = False,
+    strict_project_fence: bool = False,
+) -> list[dict[str, Any]]:
     """Return saved artifacts sorted newest-first, optionally filtered by project_id."""
     saved_map = load_saved_artifacts_map(demo_mode=demo_mode)
     target_pid = str(project_id or "").strip()
@@ -433,7 +907,29 @@ def list_saved_artifacts(*, project_id: str = "", demo_mode: bool = False) -> li
     ]
     items.sort(key=lambda r: r.get("artifact_key", ""))
     items.sort(key=lambda r: r.get("saved_at", ""), reverse=True)
+    if srv is not None and rehydrate and not demo_mode and items:
+        try:
+            import artifacts_lineage as _artifacts_lineage
+        except Exception:
+            _artifacts_lineage = None
+        if _artifacts_lineage is not None and hasattr(_artifacts_lineage, "rehydrate_saved_artifact"):
+            shift_cache: dict[str, list[dict[str, Any]]] = {}
+            items = [
+                _artifacts_lineage.rehydrate_saved_artifact(
+                    rec,
+                    srv,
+                    shift_cache=shift_cache,
+                    project_id_override=target_pid or str(rec.get("project_id") or ""),
+                    strict_project_fence=strict_project_fence,
+                )
+                for rec in items
+            ]
     return items
+
+
+def count_saved_artifacts(*, project_id: str = "", demo_mode: bool = False) -> int:
+    """Return the count of unique saved favorite artifacts for a project filter."""
+    return len(list_saved_artifacts(project_id=project_id, demo_mode=demo_mode))
 
 
 def save_artifact(record: dict[str, Any], *, demo_mode: bool = False) -> tuple[dict[str, Any], bool]:
@@ -1448,6 +1944,82 @@ def _filter_items_for_list(
     }
 
 
+def _saved_record_to_inbox_item(rec: dict[str, Any], reviewed_map: dict[str, str]) -> dict[str, Any]:
+    """Convert a normalized/rehydrated saved artifact record into an inbox list item."""
+    art_key = str(rec.get("artifact_key") or "").strip()
+    raw_type = str(rec.get("kind") or rec.get("type") or "other").strip().lower()
+    if raw_type in ("html", "svg"):
+        kind = "html"
+        lang = "svg" if raw_type == "svg" else str((rec.get("meta") or {}).get("lang") or "html")
+    elif raw_type == "image":
+        kind = "image"
+        lang = str((rec.get("meta") or {}).get("lang") or "image")
+    elif raw_type == "pdf":
+        kind = "pdf"
+        lang = "pdf"
+    else:
+        kind = "markdown"
+        lang = str((rec.get("meta") or {}).get("lang") or "markdown")
+
+    meta_obj = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+    resolved_fp = str(rec.get("resolved_file_path") or "").strip()
+    orig_fp = str(rec.get("file_path") or rec.get("path") or "").strip()
+    effective_fp = resolved_fp or orig_fp
+    preview_html = str(rec.get("preview_html") or rec.get("html_content") or "")
+    markdown_text = str(rec.get("markdown") or rec.get("markdown_content") or "")
+    content_text = str(rec.get("content") or rec.get("body") or "")
+    if not preview_html and kind == "html" and content_text:
+        preview_html = content_text
+    if not markdown_text and kind == "markdown" and content_text:
+        markdown_text = content_text
+    preview_url = str(rec.get("preview_url") or rec.get("url") or rec.get("image_url") or rec.get("src") or "")
+    if not preview_url and effective_fp and kind in ("image", "pdf", "markdown"):
+        ep = "/api/local-pdf" if kind == "pdf" else ("/api/local-image" if kind == "image" else "/api/local-file")
+        preview_url = ep + "?path=" + urllib.parse.quote(effective_fp, safe="")
+
+    is_rev = art_key in reviewed_map
+    return {
+        "id": art_key,
+        "artifact_key": art_key,
+        "kind": kind,
+        "lang": lang,
+        "saved_raw_type": raw_type,
+        "title": str(rec.get("title") or art_key),
+        "summary": str(rec.get("summary") or meta_obj.get("summary") or ""),
+        "curated": True,
+        "saved": True,
+        "filter_reason": "favorite",
+        "project_id": str(rec.get("project_id") or ""),
+        "project_name": str(rec.get("project_name") or meta_obj.get("project_name") or ""),
+        "project_slug": str(rec.get("project_slug") or ""),
+        "thread_id": str(rec.get("thread_id") or rec.get("session_id") or ""),
+        "session_id": str(rec.get("session_id") or rec.get("thread_id") or ""),
+        "thread_title": str(rec.get("thread_title") or meta_obj.get("thread_title") or ""),
+        "agent_name": str(rec.get("agent_name") or ""),
+        "role": str(rec.get("role") or ""),
+        "created_at": str(rec.get("source_ts") or rec.get("saved_at") or _now_iso_utc()),
+        "saved_at": str(rec.get("saved_at") or ""),
+        "preview_url": preview_url,
+        "src": str(rec.get("src") or rec.get("image_url") or preview_url),
+        "image_url": str(rec.get("image_url") or ""),
+        "mime_type": str(rec.get("mime_type") or ""),
+        "html_content": preview_html,
+        "preview_html": preview_html,
+        "markdown_content": markdown_text,
+        "markdown": markdown_text,
+        "content": content_text or preview_html or markdown_text,
+        "file_path": orig_fp,
+        "resolved_file_path": resolved_fp,
+        "path_fallback_used": bool(rec.get("path_fallback_used")),
+        "repo_rel_path": str(rec.get("repo_rel_path") or ""),
+        "file_name": os.path.basename(effective_fp) if effective_fp else "",
+        "reviewed": is_rev,
+        "read": is_rev,
+        "snapshot_truncated": bool(rec.get("snapshot_truncated")),
+        "rehydrated_from_session": bool(rec.get("rehydrated_from_session")),
+    }
+
+
 def list_inbox_outputs(
     srv: Any,
     project_id: str = "",
@@ -1460,6 +2032,19 @@ def list_inbox_outputs(
 ) -> dict[str, Any]:
     """List extracted Visual Output Inbox items with counts and filters."""
     all_items = _collect_all_items(srv)
+    is_demo = bool(getattr(srv, "DEMO_MODE", False))
+    kind_norm = (kind or "all").strip().lower()
+    saved_map = load_saved_artifacts_map(demo_mode=is_demo)
+    fav_ids: set[str] = set()
+    for it in all_items:
+        if it.get("saved") and _matches_project_filter(it, project_id):
+            fav_ids.add(str(it.get("artifact_key") or it.get("id") or ""))
+    target_pid = str(project_id or "").strip()
+    for k, rec in saved_map.items():
+        if not target_pid or str(rec.get("project_id") or "").strip().lower() == target_pid.lower():
+            fav_ids.add(k)
+    fav_ids.discard("")
+
     result = _filter_items_for_list(
         all_items,
         project_id=project_id,
@@ -1469,6 +2054,64 @@ def list_inbox_outputs(
         limit=limit,
         include_all=include_all,
     )
+    result["favorites_count"] = len(fav_ids)
+
+    if kind_norm == "saved":
+        reviewed_map = _load_reviewed_map() if not is_demo else set()
+        if isinstance(reviewed_map, set):
+            with _STATE_LOCK:
+                reviewed_dict = {oid: "" for oid in _DEMO_REVIEWED}
+        else:
+            reviewed_dict = reviewed_map
+        try:
+            eff_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
+        except (TypeError, ValueError):
+            eff_limit = DEFAULT_LIST_LIMIT
+        search_norm = (search or "").strip().lower()
+        merged: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        saved_records = list_saved_artifacts(
+            project_id=target_pid,
+            demo_mode=is_demo,
+            srv=srv,
+            rehydrate=(not is_demo and not summary_only),
+        )
+        in_window_by_key = {
+            str(it.get("artifact_key") or it.get("id") or ""): it
+            for it in all_items
+            if _matches_project_filter(it, project_id) and it.get("saved")
+        }
+        for rec in saved_records:
+            akey = str(rec.get("artifact_key") or "").strip()
+            if not akey or akey in seen_keys:
+                continue
+            seen_keys.add(akey)
+            item = _saved_record_to_inbox_item(rec, reviewed_dict)
+            live = in_window_by_key.get(akey)
+            if live is not None:
+                for field in ("html_content", "markdown_content", "preview_url", "title", "summary", "thread_title", "agent_name", "role", "project_name", "project_slug"):
+                    if not item.get(field) and live.get(field):
+                        item[field] = live[field]
+                if not item.get("file_path") and live.get("file_path"):
+                    item["file_path"] = live["file_path"]
+                    item["file_name"] = live.get("file_name") or item["file_name"]
+                item["reviewed"] = bool(live.get("reviewed"))
+                item["read"] = bool(live.get("read"))
+            if search_norm and not _matches_search(item, search_norm):
+                continue
+            merged.append(item)
+        for akey, live in in_window_by_key.items():
+            if akey in seen_keys:
+                continue
+            seen_keys.add(akey)
+            if search_norm and not _matches_search(live, search_norm):
+                continue
+            merged.append(dict(live))
+        merged.sort(key=lambda r: (str(r.get("saved_at") or r.get("created_at") or ""), str(r.get("id") or "")), reverse=True)
+        result["total_count"] = len(merged)
+        result["items"] = [] if summary_only else merged[:eff_limit]
+        return result
+
     if summary_only:
         result["items"] = []
     return result

@@ -34,7 +34,10 @@ import visual_inbox as _visual_inbox
 MAX_LINEAGE_SHIFTS = 100
 MAX_CODE_CONTENT_BYTES = 64 * 1024
 MIN_CODE_SNIPPET_CHARS = 16
-MAX_SAVED_BODY_BYTES = 32 * 1024
+MAX_SAVED_BODY_BYTES = 512 * 1024
+
+extract_repo_rel_path = _visual_inbox.extract_repo_rel_path
+resolve_saved_artifact_path = _visual_inbox.resolve_saved_artifact_path
 
 _CARD_FENCE_LANGS: frozenset[str] = frozenset({
     "action-card",
@@ -672,6 +675,289 @@ def _handle_get_session_artifacts(
     })
 
 
+_MIME_BY_KIND: dict[str, str] = {
+    "html": "text/html",
+    "svg": "image/svg+xml",
+    "markdown": "text/markdown",
+    "doc": "text/markdown",
+    "pdf": "application/pdf",
+    "code": "text/plain",
+    "card": "application/json",
+}
+_MIME_BY_EXT: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".mdx": "text/markdown",
+    ".html": "text/html",
+    ".htm": "text/html",
+}
+
+
+def _infer_mime_type(kind: str, file_path: str = "", existing: str = "") -> str:
+    if existing:
+        return existing
+    if file_path:
+        ext = pathlib.Path(file_path).suffix.lower()
+        if ext in _MIME_BY_EXT:
+            return _MIME_BY_EXT[ext]
+    return _MIME_BY_KIND.get(str(kind or "").strip().lower(), "")
+
+
+def _rewrite_local_api_url(raw_url: str, resolved_path: str, kind: str) -> str:
+    url = str(raw_url or "").strip()
+    if not resolved_path:
+        return url
+    encoded = urllib.parse.quote(resolved_path, safe="")
+    if url.lower().startswith("/api/local-image?"):
+        return f"/api/local-image?path={encoded}"
+    if url.lower().startswith("/api/local-pdf?"):
+        return f"/api/local-pdf?path={encoded}"
+    if url.lower().startswith("/api/local-file?"):
+        return f"/api/local-file?path={encoded}"
+    if not url:
+        k = str(kind or "").strip().lower()
+        if k == "image":
+            return f"/api/local-image?path={encoded}"
+        if k == "pdf":
+            return f"/api/local-pdf?path={encoded}"
+        if k in ("markdown", "doc"):
+            return f"/api/local-file?path={encoded}"
+    return url
+
+
+def _saved_has_preview_snapshot(rec: dict[str, Any]) -> bool:
+    for key in ("preview_html", "html_content", "markdown", "markdown_content", "content", "body", "image_url", "src"):
+        val = rec.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def _load_lineage_artifacts_for_rehydrate(
+    session_id: str,
+    project_id: str,
+    srv: Any,
+    shift_cache: dict[str, list[dict[str, Any]]],
+    *,
+    strict_project_fence: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    root_meta = _load_session_meta_only(session_id, srv)
+    if root_meta is None:
+        return [], None
+    tp = _load_thread_projects(srv)
+    if project_id:
+        root_pid = _resolve_session_project_id_strict(session_id, root_meta, tp, srv)
+        if (strict_project_fence and not root_pid) or (root_pid and root_pid != project_id):
+            return [], None
+
+    cache_key = f"{session_id}::strict:{project_id}" if strict_project_fence else session_id
+    if cache_key in shift_cache:
+        return shift_cache[cache_key], root_meta
+
+    shifts, _truncated = _walk_shift_lineage(session_id, root_meta, srv, include_prior=True)
+    extracted: list[dict[str, Any]] = []
+    for s_meta in shifts:
+        sid = str(s_meta.get("id") or "")
+        if not sid:
+            continue
+        s_pid = _resolve_session_project_id_strict(sid, s_meta, tp, srv)
+        if project_id and ((strict_project_fence and not s_pid) or (s_pid and s_pid != project_id)):
+            continue
+        s_cache_key = f"{sid}::strict:{project_id}" if strict_project_fence else sid
+        if s_cache_key in shift_cache:
+            extracted.extend(shift_cache[s_cache_key])
+            continue
+        shift_arts = _extract_shift_artifacts(
+            s_meta,
+            s_pid or project_id,
+            int(s_meta.get("_resolved_shift_number") or 1),
+            {},
+            srv,
+        )
+        shift_cache[s_cache_key] = shift_arts
+        extracted.extend(shift_arts)
+    shift_cache[cache_key] = extracted
+    return extracted, root_meta
+
+
+def rehydrate_saved_artifact(
+    rec: dict[str, Any],
+    srv: Any,
+    *,
+    shift_cache: dict[str, list[dict[str, Any]]] | None = None,
+    project_id_override: str = "",
+    strict_project_fence: bool = False,
+) -> dict[str, Any]:
+    """Ensure a saved favorite has a durable preview snapshot and resolved path.
+
+    - Serves persisted snapshot fields directly when already stored.
+    - Re-hydrates legacy snapshot-less records directly from ``session_id`` and
+      its shift lineage (even when older than the 40-session inbox window).
+    - Resolves stale deleted worktree paths back to the project's main root
+      using strict realpath + sensitive-file + single-project fencing.
+    """
+    out = dict(rec)
+    art_key = str(out.get("artifact_key") or "").strip()
+    session_id = str(out.get("session_id") or out.get("thread_id") or "").strip()
+    project_id = str(project_id_override or out.get("project_id") or "").strip()
+    cache = shift_cache if shift_cache is not None else {}
+
+    session_meta: dict[str, Any] | None = None
+    session_cwd = ""
+    if not _saved_has_preview_snapshot(out) and session_id:
+        candidates, session_meta = _load_lineage_artifacts_for_rehydrate(
+            session_id,
+            project_id,
+            srv,
+            cache,
+            strict_project_fence=strict_project_fence,
+        )
+        if session_meta is not None:
+            session_cwd = str(session_meta.get("cwd") or "").strip()
+        raw_fp_hint = str(out.get("file_path") or out.get("path") or "").strip()
+        matched: dict[str, Any] | None = None
+        for cand in candidates:
+            if art_key and str(cand.get("artifact_key") or cand.get("id") or "") == art_key:
+                matched = cand
+                break
+        if matched is None and raw_fp_hint:
+            hint_norm = os.path.normcase(raw_fp_hint.replace("\\", "/"))
+            for cand in candidates:
+                cfp = str(cand.get("file_path") or "").strip()
+                if cfp and os.path.normcase(cfp.replace("\\", "/")) == hint_norm:
+                    matched = cand
+                    break
+        if matched is not None:
+            m_kind = str(matched.get("type") or matched.get("kind") or out.get("type") or "other").strip().lower()
+            out["kind"] = m_kind
+            if not out.get("title") or out.get("title") == art_key:
+                out["title"] = str(matched.get("title") or out.get("title") or art_key)
+            if not out.get("summary") and matched.get("summary"):
+                out["summary"] = str(matched.get("summary"))
+            if not out.get("source_ts") and matched.get("created_at"):
+                out["source_ts"] = _visual_inbox._iso_utc(matched.get("created_at"))
+            if not out.get("thread_id") and matched.get("session_id"):
+                out["thread_id"] = str(matched.get("session_id"))
+            if not out.get("file_path") and matched.get("file_path"):
+                out["file_path"] = str(matched.get("file_path"))
+            if not out.get("path") and matched.get("file_path"):
+                out["path"] = str(matched.get("file_path"))
+            html_c = str(matched.get("html_content") or "")
+            md_c = str(matched.get("markdown_content") or "")
+            raw_c = str(matched.get("content") or "")
+            if html_c and not out.get("preview_html"):
+                out["preview_html"] = _visual_inbox._truncate_utf8_bytes(html_c, _visual_inbox.MAX_SAVED_SNAPSHOT_BYTES)
+            if md_c and not out.get("markdown"):
+                out["markdown"] = _visual_inbox._truncate_utf8_bytes(md_c, _visual_inbox.MAX_SAVED_SNAPSHOT_BYTES)
+            if raw_c and not out.get("content"):
+                out["content"] = _visual_inbox._truncate_utf8_bytes(raw_c, _visual_inbox.MAX_SAVED_SNAPSHOT_BYTES)
+            pu = _visual_inbox._sanitize_saved_url(matched.get("preview_url"))
+            if pu:
+                out["preview_url"] = pu
+                if m_kind == "image" and not out.get("image_url"):
+                    out["image_url"] = pu
+                if m_kind == "image" and not out.get("src"):
+                    out["src"] = pu
+                if not out.get("url"):
+                    out["url"] = pu
+            out["rehydrated_from_session"] = True
+    elif session_id:
+        meta_cand = _load_session_meta_only(session_id, srv)
+        if meta_cand is not None and strict_project_fence and project_id:
+            tp = _load_thread_projects(srv)
+            meta_pid = _resolve_session_project_id_strict(session_id, meta_cand, tp, srv)
+            if not meta_pid or meta_pid != project_id:
+                meta_cand = None
+        if meta_cand is not None:
+            session_meta = meta_cand
+            session_cwd = str(session_meta.get("cwd") or "").strip()
+
+    # Main-repo path fallback for cleaned-up worktree paths.
+    raw_fp = str(out.get("file_path") or out.get("path") or "").strip()
+    raw_rel = str(out.get("repo_rel_path") or "").strip()
+    if raw_fp or raw_rel:
+        resolved = resolve_saved_artifact_path(
+            raw_fp,
+            repo_rel_path=raw_rel,
+            project_id=project_id,
+            session_cwd=session_cwd,
+            srv=srv,
+        )
+        out["resolved_file_path"] = resolved["resolved_file_path"]
+        out["path_fallback_used"] = bool(resolved["path_fallback_used"])
+        if resolved["repo_rel_path"]:
+            out["repo_rel_path"] = resolved["repo_rel_path"]
+
+        if resolved["resolved_file_path"] and resolved["path_fallback_used"]:
+            eff_kind = str(out.get("kind") or out.get("type") or "").strip().lower()
+            new_pu = _rewrite_local_api_url(out.get("preview_url") or "", resolved["resolved_file_path"], eff_kind)
+            if new_pu:
+                out["preview_url"] = new_pu
+            for ufield in ("url", "image_url", "src"):
+                cur_u = str(out.get(ufield) or "")
+                if cur_u.lower().startswith(("/api/local-image?", "/api/local-pdf?", "/api/local-file?")):
+                    out[ufield] = _rewrite_local_api_url(cur_u, resolved["resolved_file_path"], eff_kind)
+            if eff_kind in ("markdown", "doc") and not out.get("markdown") and not out.get("content"):
+                md_info = _visual_inbox._read_bounded_markdown(resolved["resolved_file_path"])
+                if md_info is not None:
+                    md_content, md_title, md_summary = md_info
+                    out["markdown"] = _visual_inbox._truncate_utf8_bytes(md_content, _visual_inbox.MAX_SAVED_SNAPSHOT_BYTES)
+                    if not out.get("summary") and md_summary:
+                        out["summary"] = md_summary
+                    if (not out.get("title") or out.get("title") == art_key) and md_title:
+                        out["title"] = md_title
+        elif resolved["resolved_file_path"] and not out.get("preview_url"):
+            eff_kind = str(out.get("kind") or out.get("type") or "").strip().lower()
+            if eff_kind in ("image", "pdf", "markdown", "doc"):
+                out["preview_url"] = _rewrite_local_api_url("", resolved["resolved_file_path"], eff_kind)
+        elif resolved["resolved_file_path"] and not out.get("markdown") and not out.get("content"):
+            eff_kind = str(out.get("kind") or out.get("type") or "").strip().lower()
+            if eff_kind in ("markdown", "doc"):
+                md_info = _visual_inbox._read_bounded_markdown(resolved["resolved_file_path"])
+                if md_info is not None:
+                    out["markdown"] = _visual_inbox._truncate_utf8_bytes(md_info[0], _visual_inbox.MAX_SAVED_SNAPSHOT_BYTES)
+    else:
+        out["resolved_file_path"] = ""
+        out["path_fallback_used"] = False
+
+    eff_kind = str(out.get("kind") or out.get("type") or "other").strip().lower()
+    if eff_kind in ("html", "svg") and out.get("preview_html") and not out.get("html_content"):
+        out["html_content"] = out["preview_html"]
+    if eff_kind in ("markdown", "doc") and out.get("markdown") and not out.get("markdown_content"):
+        out["markdown_content"] = out["markdown"]
+    if not out.get("mime_type"):
+        inferred = _infer_mime_type(eff_kind, out.get("resolved_file_path") or raw_fp)
+        if inferred:
+            out["mime_type"] = inferred
+    if session_meta is not None:
+        meta_obj = out.get("meta") if isinstance(out.get("meta"), dict) else {}
+        if not out.get("thread_title"):
+            tt = str(session_meta.get("display_title") or session_meta.get("title") or session_meta.get("label") or meta_obj.get("thread_title") or "").strip()
+            if tt:
+                out["thread_title"] = tt
+        if not out.get("agent_name"):
+            an = str(session_meta.get("agent_name") or session_meta.get("display_name") or session_meta.get("alpha_name") or "").strip()
+            if an:
+                out["agent_name"] = an
+    if project_id and not out.get("project_name"):
+        try:
+            proj = srv._projects.get_project(project_id)
+            if isinstance(proj, dict):
+                pname = str(proj.get("name") or proj.get("slug") or "").strip()
+                if pname:
+                    out["project_name"] = pname
+        except Exception:
+            pass
+    return out
+
+
 def _handle_get_saved_artifacts(handler: Any, query: dict[str, list[str]], srv: Any) -> None:
     caller = _require_authenticated_caller(handler)
     if caller is None:
@@ -688,7 +974,13 @@ def _handle_get_saved_artifacts(handler: Any, query: dict[str, list[str]], srv: 
         effective_pid = req_pid
 
     is_demo = bool(getattr(srv, "DEMO_MODE", False))
-    items = _visual_inbox.list_saved_artifacts(project_id=effective_pid, demo_mode=is_demo)
+    items = _visual_inbox.list_saved_artifacts(
+        project_id=effective_pid,
+        demo_mode=is_demo,
+        srv=srv,
+        rehydrate=not is_demo,
+        strict_project_fence=scoped,
+    )
     keys = [str(it.get("artifact_key") or "") for it in items if it.get("artifact_key")]
     handler._json(200, {
         "ok": True,
@@ -728,14 +1020,23 @@ def _handle_post_saved_artifact(handler: Any, srv: Any) -> None:
 
     req_pid = str(body.get("project_id") or "").strip()
     session_id = str(body.get("session_id") or "").strip()
+    thread_id = str(body.get("thread_id") or "").strip()
+    if session_id and thread_id and session_id != thread_id:
+        handler._json(400, {
+            "ok": False,
+            "error": "session_id and thread_id mismatch",
+            "code": "session_thread_mismatch",
+        })
+        return
+    effective_session_id = session_id or thread_id
     session_cwd = ""
     session_pid = ""
-    if session_id:
-        s_meta = _load_session_meta_only(session_id, srv)
+    if effective_session_id:
+        s_meta = _load_session_meta_only(effective_session_id, srv)
         if s_meta is not None:
             session_cwd = str(s_meta.get("cwd") or "").strip()
             tp = _load_thread_projects(srv)
-            session_pid = _resolve_session_project_id_strict(session_id, s_meta, tp, srv)
+            session_pid = _resolve_session_project_id_strict(effective_session_id, s_meta, tp, srv)
 
     scoped = _is_project_scoped_agent(caller)
     if scoped:
@@ -746,7 +1047,7 @@ def _handle_post_saved_artifact(handler: Any, srv: Any) -> None:
         if req_pid and req_pid != caller_pid:
             handler._json(403, {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"})
             return
-        if session_pid and session_pid != caller_pid:
+        if effective_session_id and (not session_pid or session_pid != caller_pid):
             handler._json(403, {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"})
             return
         existing = _visual_inbox.get_saved_artifact(art_key, demo_mode=False)
@@ -759,7 +1060,7 @@ def _handle_post_saved_artifact(handler: Any, srv: Any) -> None:
     else:
         effective_pid = req_pid or session_pid
 
-    raw_path = str(body.get("path") or "").strip()
+    raw_path = str(body.get("path") or body.get("file_path") or "").strip()
     if raw_path:
         ok_path, path_err = _validate_saved_path(raw_path, effective_pid, session_cwd, srv)
         if not ok_path:
@@ -767,21 +1068,89 @@ def _handle_post_saved_artifact(handler: Any, srv: Any) -> None:
             handler._json(status, {"ok": False, "error": path_err, "code": "invalid_path"})
             return
 
-    record = {
+    raw_rel_path = str(body.get("repo_rel_path") or "").strip()
+    if raw_rel_path:
+        if "\x00" in raw_rel_path or "%00" in raw_rel_path.lower() or _visual_inbox._has_dotdot_segment(raw_rel_path) or ("%" in raw_rel_path and _visual_inbox._has_dotdot_segment(urllib.parse.unquote(raw_rel_path))):
+            handler._json(403, {"ok": False, "error": "path traversal is not allowed", "code": "invalid_path"})
+            return
+        if srv._is_sensitive_local_file(raw_rel_path):
+            handler._json(403, {"ok": False, "error": "access to sensitive or secret files is forbidden", "code": "invalid_path"})
+            return
+
+    main_roots, _fence_roots = _visual_inbox._collect_project_roots(effective_pid, session_cwd, srv=srv)
+    primary_root = str((main_roots[0] if main_roots else "") or "").strip()
+    computed_rel = _visual_inbox._normalize_repo_rel_path(raw_rel_path) if raw_rel_path else ""
+    if not computed_rel and raw_path:
+        computed_rel = extract_repo_rel_path(
+            raw_path,
+            project_root=primary_root,
+            session_cwd=session_cwd,
+            strict_root=bool(primary_root),
+        )
+
+    record: dict[str, Any] = {
         "artifact_key": art_key,
         "title": str(body.get("title") or art_key),
         "type": str(body.get("type") or body.get("kind") or "other"),
-        "session_id": session_id,
+        "kind": str(body.get("kind") or body.get("type") or "other"),
+        "session_id": effective_session_id,
+        "thread_id": effective_session_id,
         "project_id": effective_pid,
         "path": raw_path,
+        "file_path": str(body.get("file_path") or raw_path or ""),
+        "repo_rel_path": computed_rel,
+        "project_root": primary_root,
         "meta": body.get("meta") if isinstance(body.get("meta"), dict) else {},
     }
+    for snap_key in (
+        "preview_html",
+        "html_content",
+        "markdown",
+        "markdown_content",
+        "content",
+        "body",
+        "mime_type",
+        "image_url",
+        "src",
+        "url",
+        "preview_url",
+        "summary",
+        "source_ts",
+        "created_at",
+        "snapshot_truncated",
+    ):
+        if snap_key in body and body[snap_key] is not None:
+            record[snap_key] = body[snap_key]
+
+    # When the save payload lacks preview content, attempt server-side re-hydration
+    # from the source session/lineage right at save time so the snapshot persists durably.
+    if not _saved_has_preview_snapshot(record) and (effective_session_id or raw_path):
+        rehydrated = rehydrate_saved_artifact(
+            record,
+            srv,
+            project_id_override=effective_pid,
+            strict_project_fence=scoped,
+        )
+        for copy_key in (
+            "title", "kind", "summary", "mime_type", "preview_html", "markdown",
+            "content", "preview_url", "image_url", "src", "url", "file_path",
+            "path", "repo_rel_path", "thread_id", "source_ts",
+        ):
+            if rehydrated.get(copy_key) and (not record.get(copy_key) or (copy_key == "title" and record.get("title") == art_key)):
+                record[copy_key] = rehydrated[copy_key]
+
     try:
         saved_entry, created = _visual_inbox.save_artifact(record, demo_mode=False)
     except ValueError as exc:
         handler._json(400, {"ok": False, "error": str(exc), "code": "save_failed"})
         return
 
+    resolved_entry = rehydrate_saved_artifact(
+        saved_entry,
+        srv,
+        project_id_override=effective_pid,
+        strict_project_fence=scoped,
+    )
     all_saved = _visual_inbox.list_saved_artifacts(
         project_id=(caller.get("project_id") or "") if scoped else "",
         demo_mode=False,
@@ -790,7 +1159,7 @@ def _handle_post_saved_artifact(handler: Any, srv: Any) -> None:
         "ok": True,
         "saved": True,
         "created": created,
-        "artifact": saved_entry,
+        "artifact": resolved_entry,
         "saved_keys": [str(it.get("artifact_key") or "") for it in all_saved if it.get("artifact_key")],
     })
 
