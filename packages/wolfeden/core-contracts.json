@@ -9,7 +9,11 @@
     "events.schema": "1.1.0",
     "skills.manifest": "1.0.0",
     "hooks.runtime": "1.0.0",
-    "backend.sdk": "1.0.0"
+    "backend.sdk": "1.0.0",
+    "ui.chat_cards": "1.0.0",
+    "schedules.declarative": "1.0.0",
+    "notifier.v1": "1.0.0",
+    "ui.saved_views": "1.0.0"
   },
   "v1UiSlots": {
     "nav.primary": {
@@ -36,6 +40,11 @@
       "exclusive": false,
       "maxOwners": null,
       "backingModule": "js/four-page-shell.js"
+    },
+    "thread.card": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
     }
   },
   "reservedRoutePrefixes": [
