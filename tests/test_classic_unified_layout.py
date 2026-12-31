@@ -306,6 +306,169 @@ class TestClassicUnifiedLayoutE2E(_HermeticE2EServerMixin, unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_retired_team_den_controls_hidden_across_views(self) -> None:
+        retired_selectors = [
+            ".td-filters-toggle-row",
+            ".td-hub-shortcuts",
+            ".td-pane-back-bar",
+            ".td-hdr-health-pill",
+            ".td-hdr-roster-btn",
+            ".td-density-toggle-btn",
+            ".td-typing-presence",
+        ]
+        views = ("threads", "inbox", "command", "settings")
+
+        def handle_onboarding(route) -> None:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "ok": True,
+                    "install_profile": "existing_complete",
+                    "state": "celebration_complete",
+                    "dismissed": True,
+                }),
+            )
+
+        with sync_playwright() as pw:
+            browser = launch_chromium_hermetic(pw, headless=True)
+            try:
+                for vp_name, width, height in self.VIEWPORTS:
+                    context = browser.new_context(viewport={"width": width, "height": height})
+                    context.add_init_script(
+                        """try {
+                          localStorage.setItem("wolfeden_theme", "dark");
+                          localStorage.removeItem("wolfeden_color_theme");
+                        } catch (_) {}"""
+                    )
+                    page = context.new_page()
+                    page.route("**/api/onboarding", handle_onboarding)
+                    page_errors: list[str] = []
+                    console_errors: list[str] = []
+                    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                    try:
+                        page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_selector("#tdChannelsSection", state="attached", timeout=15000)
+                        page.wait_for_timeout(300)
+
+                        # Switch across Threads, Inbox, Command/Tasks, and Settings
+                        for view in views:
+                            label = f"{vp_name}/{view}"
+                            page.evaluate(
+                                """(targetView) => {
+                                  const btn = document.querySelector(`#navTabs .nav-tab[data-view="${targetView}"]`);
+                                  if (btn) btn.click();
+                                }""",
+                                view,
+                            )
+                            page.wait_for_timeout(150)
+                            if view == "command":
+                                page.evaluate(
+                                    """() => {
+                                      const tasksBtn = document.querySelector('#commandSidebar [data-view="tasks"]');
+                                      if (tasksBtn) tasksBtn.click();
+                                    }"""
+                                )
+                                page.wait_for_timeout(150)
+
+                            state = page.evaluate(
+                                """(selectors) => {
+                                  const retired = [];
+                                  for (const sel of selectors) {
+                                    const els = Array.from(document.querySelectorAll(sel));
+                                    for (const el of els) {
+                                      const cs = getComputedStyle(el);
+                                      const r = el.getBoundingClientRect();
+                                      retired.push({
+                                        sel,
+                                        id: el.id || "",
+                                        display: cs.display,
+                                        width: r.width,
+                                        height: r.height,
+                                      });
+                                    }
+                                  }
+                                  const filters = document.getElementById("tdFiltersCollapsible");
+                                  const navTabs = document.getElementById("navTabs");
+                                  const navCs = navTabs ? getComputedStyle(navTabs) : null;
+                                  const navRect = navTabs ? navTabs.getBoundingClientRect() : null;
+                                  const navBtns = navTabs
+                                    ? Array.from(navTabs.querySelectorAll(".nav-tab")).map((b) => {
+                                        const cs = getComputedStyle(b);
+                                        const r = b.getBoundingClientRect();
+                                        return {
+                                          view: b.getAttribute("data-view") || "",
+                                          display: cs.display,
+                                          width: r.width,
+                                          height: r.height,
+                                        };
+                                      })
+                                    : [];
+                                  return {
+                                    retired,
+                                    filtersExists: Boolean(filters),
+                                    filtersDisplay: filters ? getComputedStyle(filters).display : null,
+                                    navTabsExists: Boolean(navTabs),
+                                    navTabsDisplay: navCs ? navCs.display : null,
+                                    navTabsWidth: navRect ? navRect.width : 0,
+                                    navTabsHeight: navRect ? navRect.height : 0,
+                                    navBtns,
+                                    paneCount: document.querySelectorAll(".sidebar-pane").length,
+                                  };
+                                }""",
+                                retired_selectors,
+                            )
+
+                            # Every retired element must be completely hidden (display: none & 0x0 rect)
+                            seen_sels = {item["sel"] for item in state["retired"]}
+                            for sel in retired_selectors:
+                                self.assertIn(sel, seen_sels, f"[{label}] expected retired DOM node for {sel} (zero-DOM-loss)")
+                            for item in state["retired"]:
+                                self.assertEqual(
+                                    item["display"],
+                                    "none",
+                                    f"[{label}] {item['sel']}#{item['id']} display={item['display']}",
+                                )
+                                self.assertEqual(
+                                    item["width"],
+                                    0,
+                                    f"[{label}] {item['sel']}#{item['id']} width={item['width']}",
+                                )
+                                self.assertEqual(
+                                    item["height"],
+                                    0,
+                                    f"[{label}] {item['sel']}#{item['id']} height={item['height']}",
+                                )
+
+                            # Classic filters wrapper must remain mounted and visible on Desktop
+                            self.assertTrue(state["filtersExists"], f"[{label}] #tdFiltersCollapsible missing")
+                            if vp_name == "desktop":
+                                self.assertNotEqual(
+                                    state["filtersDisplay"],
+                                    "none",
+                                    f"[{label}] #tdFiltersCollapsible must remain visible on Desktop",
+                                )
+
+                            # Classic #navTabs must remain mounted and cleanly styled (grid, non-zero on desktop/iPad)
+                            self.assertTrue(state["navTabsExists"], f"[{label}] #navTabs missing")
+                            self.assertNotEqual(state["navTabsDisplay"], "none", f"[{label}] #navTabs hidden")
+                            if vp_name in ("desktop", "ipad"):
+                                self.assertGreater(state["navTabsWidth"], 0, f"[{label}] #navTabs width=0")
+                                self.assertGreater(state["navTabsHeight"], 0, f"[{label}] #navTabs height=0")
+                                self.assertEqual(len(state["navBtns"]), 4, f"[{label}] expected 4 #navTabs buttons")
+                                for nb in state["navBtns"]:
+                                    self.assertNotEqual(nb["display"], "none", f"[{label}] nav-tab {nb['view']} hidden")
+                                    self.assertGreater(nb["width"], 0, f"[{label}] nav-tab {nb['view']} width=0")
+                                    self.assertGreater(nb["height"], 0, f"[{label}] nav-tab {nb['view']} height=0")
+                    finally:
+                        context.close()
+
+                    self.assertEqual(page_errors, [], f"[{vp_name}] pageerrors: {page_errors}")
+                    self.assertEqual(console_errors, [], f"[{vp_name}] console errors: {console_errors}")
+            finally:
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()
