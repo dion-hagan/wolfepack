@@ -4,6 +4,7 @@
   "contracts": {
     "ui.slots": "1.0.0",
     "ui.bridge": "1.0.0",
+    "ui.themes": "1.0.0",
     "http.plugin_router": "1.0.0",
     "events.schema": "1.1.0",
     "skills.manifest": "1.0.0",

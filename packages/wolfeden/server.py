@@ -133,6 +133,7 @@ import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 import callback_wiring as _callback_wiring  # noqa: E402
 import callback_batching as _callback_batching  # noqa: E402  # wp-06a.81: coalesce rapid agent callbacks
 import agent_profile_routes as _agent_profile_routes  # noqa: E402  # wp-3s5: GET /api/agents/<handle>/profile
+import plugin_themes as _plugin_themes  # noqa: E402  # wp-3qi.8: GET /api/plugins/themes (declarative theme plugins)
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -25376,6 +25377,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
                 "X-WolfeDen-Role": role_now,
             })
+            return
+        if _plugin_themes.handle_get_plugin_themes(self, path):
             return
         if path == "/pair" and len(parts) == 1:
             if DEMO_MODE:

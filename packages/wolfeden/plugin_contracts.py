@@ -40,6 +40,9 @@ REQUIRED_CONTRACT_SURFACES: tuple[str, ...] = (
 
 VALID_ORIGINS: frozenset[str] = frozenset({"core", "community", "local"})
 VALID_TRUST_TIERS: frozenset[str] = frozenset({"sandboxed_rpc", "local_trusted"})
+# wp-3qi.8: v1 runtimes. 'declarative' plugins are metadata-only (themes):
+# no worker entry required, no routes/commands, zero code execution.
+VALID_RUNTIME_KINDS: frozenset[str] = frozenset({"subprocess_rpc", "declarative"})
 VALID_VERDICTS: tuple[str, ...] = (
     "READY",
     "AUTO_MIGRATABLE",
@@ -78,6 +81,109 @@ _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
 # wp-3qi.2: percent-encoded traversal characters (%2e %2f %5c %00, any hex case).
 _PERCENT_TRAVERSAL_RE = re.compile(r"%2e|%2f|%5c|%00", re.IGNORECASE)
+
+# ---------------------------------------------------------------------------
+# wp-3qi.8: declarative theme plugins (contributes.themes) — strict allowlists
+# ---------------------------------------------------------------------------
+
+MAX_THEMES_PER_PLUGIN = 16
+
+# Built-in palette ids that a plugin theme must never claim (css/themes.css).
+RESERVED_THEME_IDS: frozenset[str] = frozenset({
+    "default",
+    "green-day",
+    "green-night",
+    "pink-room",
+    "hacker",
+    "christmas",
+    "kanagawa",
+})
+
+# Allowed theme token names -> CSS custom property + value type. The
+# camelCase keys are canonical in the wolfeden-plugin-themes.v1 payload;
+# '--kebab-case' manifest keys normalise to them before lookup.
+ALLOWED_THEME_TOKENS: dict[str, dict[str, str]] = {
+    "bg": {"var": "--bg", "type": "color"},
+    "sidebar": {"var": "--sidebar", "type": "color"},
+    "surface": {"var": "--surface", "type": "color"},
+    "surface2": {"var": "--surface-2", "type": "color"},
+    "elevated": {"var": "--elevated", "type": "color"},
+    "hover": {"var": "--hover", "type": "color"},
+    "border": {"var": "--border", "type": "color"},
+    "borderStrong": {"var": "--border-strong", "type": "color"},
+    "text": {"var": "--text", "type": "color"},
+    "muted": {"var": "--muted", "type": "color"},
+    "dim": {"var": "--dim", "type": "color"},
+    "accent": {"var": "--accent", "type": "color"},
+    "claude": {"var": "--claude", "type": "color"},
+    "accent2": {"var": "--accent-2", "type": "color"},
+    "ok": {"var": "--ok", "type": "color"},
+    "warn": {"var": "--warn", "type": "color"},
+    "danger": {"var": "--danger", "type": "color"},
+    "accentSoft": {"var": "--accent-soft", "type": "color"},
+    "accentLine": {"var": "--accent-line", "type": "color"},
+    "bgRail": {"var": "--bg-rail", "type": "color"},
+    "zoneRail": {"var": "--zone-rail", "type": "color"},
+    "zoneControls": {"var": "--zone-controls", "type": "color"},
+    "zoneList": {"var": "--zone-list", "type": "color"},
+    "zoneCanvas": {"var": "--zone-canvas", "type": "color"},
+    "radiusSm": {"var": "--radius-sm", "type": "length"},
+    "radiusMd": {"var": "--radius-md", "type": "length"},
+    "radiusLg": {"var": "--radius-lg", "type": "length"},
+    "cardRadius": {"var": "--theme-card-radius", "type": "length"},
+}
+
+# Minimum colour tokens every contributed theme must define.
+REQUIRED_THEME_COLOR_TOKENS: tuple[str, ...] = (
+    "bg",
+    "sidebar",
+    "surface",
+    "surface2",
+    "border",
+    "borderStrong",
+    "text",
+    "muted",
+    "dim",
+    "accent",
+    "ok",
+    "warn",
+    "danger",
+)
+
+_THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
+_THEME_META_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+# Strict colour allowlist: #RGB / #RRGGBB / #RRGGBBAA, or rgb()/rgba()/hsl()/
+# hsla() whose arguments are numbers or percentages only. No functions,
+# no nesting, no keywords, no var().
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_FUNC_COLOR_RE = re.compile(r"^(?:rgb|rgba|hsl|hsla)\(([^()]*)\)$")
+_FUNC_COLOR_ARG_RE = re.compile(r"^\d{1,3}(?:\.\d+)?%?$")
+_THEME_LENGTH_RE = re.compile(r"^\d{1,3}(?:\.\d{1,2})?(?:px|rem|em)$")
+# Control characters (incl. NUL, CR, LF) are never legitimate inside a value.
+_THEME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Substrings that turn a colour-looking value into a CSS/JS injection attempt.
+_THEME_FORBIDDEN_SUBSTRINGS = (
+    "url(",
+    "expression(",
+    "var(",
+    "@import",
+    "javascript:",
+    "<script",
+    ";",
+    "{",
+    "}",
+    "/*",
+    "*/",
+    "<",
+    ">",
+    "\\",
+)
+_GRADIENT_STOP_POS_RE = re.compile(r"^(.*?)\s+(\d{1,3}(?:\.\d+)?(?:%|px))$")
+_GRADIENT_ANGLE_RE = re.compile(r"^\d{1,3}(?:\.\d+)?deg$")
+_GRADIENT_DIRECTION_RE = re.compile(
+    r"^to\s+(?:top|bottom|left|right)(?:\s+(?:top|bottom|left|right))?$"
+)
+_THEME_TOKEN_KEY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 
 # wp-3qi.2: RLock so the slot-bindings read-modify-write helpers can hold the
 # store lock across load()/save() (which also acquire it) without self-deadlock.
@@ -601,6 +707,297 @@ def resolve_symbol_move(
 
 
 # ---------------------------------------------------------------------------
+# wp-3qi.8: theme token/swatch validators (strict CSS-injection rejection)
+# ---------------------------------------------------------------------------
+
+
+def normalize_theme_token_key(key: Any) -> str | None:
+    """Map a manifest token key to its canonical camelCase allowlist name.
+
+    Accepts ``camelCase`` (``borderStrong``) and ``--kebab-case``
+    (``--border-strong``, ``--surface-2``) spellings. Returns ``None`` when
+    the key is not a plausible token name at all; callers still verify the
+    result against :data:`ALLOWED_THEME_TOKENS`.
+    """
+    if not isinstance(key, str):
+        return None
+    raw = key.strip()
+    if raw.startswith("--"):
+        raw = raw[2:]
+    if not raw or not _THEME_TOKEN_KEY_RE.match(raw):
+        return None
+    if "-" not in raw:
+        return raw
+    parts = [p for p in raw.split("-") if p]
+    if not parts:
+        return None
+    return parts[0].lower() + "".join(p[:1].upper() + p[1:].lower() for p in parts[1:])
+
+
+def is_safe_css_color(value: Any) -> bool:
+    """True only for strict ``#RGB``/``#RRGGBB``/``#RRGGBBAA`` or
+    ``rgb()/rgba()/hsl()/hsla()`` values with numeric/percentage arguments."""
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v:
+        return False
+    if _HEX_COLOR_RE.match(v):
+        return True
+    m = _FUNC_COLOR_RE.match(v)
+    if m is None:
+        return False
+    args = [tok for tok in re.split(r"[,\s]+", m.group(1).strip()) if tok]
+    if len(args) not in (3, 4):
+        return False
+    return all(_FUNC_COLOR_ARG_RE.match(a) for a in args)
+
+
+def is_safe_theme_length(value: Any) -> bool:
+    """True only for ``0`` or a strict ``<number>px|rem|em`` length."""
+    if not isinstance(value, str):
+        return False
+    return value == "0" or bool(_THEME_LENGTH_RE.match(value))
+
+
+def _has_forbidden_css_payload(value: str) -> bool:
+    """True when *value* carries control characters or injection substrings."""
+    if not isinstance(value, str):
+        return True
+    if _THEME_CONTROL_RE.search(value):
+        return True
+    lowered = value.lower()
+    return any(tok in lowered for tok in _THEME_FORBIDDEN_SUBSTRINGS)
+
+
+def _split_top_level_commas(text: str) -> list[str] | None:
+    """Split on commas outside parentheses; ``None`` on unbalanced parens."""
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if depth != 0:
+        return None
+    parts.append("".join(cur).strip())
+    return [p for p in parts if p]
+
+
+def is_safe_theme_swatch(value: Any) -> bool:
+    """True only for a solid allowlisted colour or a
+    ``linear-gradient(<angle|to-direction>, <colour stop>, ...)`` built only
+    from allowlisted colours. ``url()``, ``expression()``, ``var()``, ``;``,
+    braces, angle brackets and comment markers are rejected anywhere."""
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v or _has_forbidden_css_payload(v):
+        return False
+    if is_safe_css_color(v):
+        return True
+    prefix = "linear-gradient("
+    if not v.startswith(prefix) or not v.endswith(")"):
+        return False
+    parts = _split_top_level_commas(v[len(prefix):-1])
+    if parts is None or len(parts) < 2:
+        return False
+    head = parts[0]
+    if not (_GRADIENT_ANGLE_RE.match(head) or _GRADIENT_DIRECTION_RE.match(head)):
+        return False
+    for stop in parts[1:]:
+        m = _GRADIENT_STOP_POS_RE.match(stop)
+        colour = m.group(1) if m else stop
+        if not is_safe_css_color(colour):
+            return False
+    return True
+
+
+def _validate_themes(themes: Any, field: str, err) -> None:
+    """Validate ``contributes.themes`` against the strict token allowlist.
+
+    Emits granular error codes (``INVALID_THEME_ID``, ``RESERVED_THEME_ID``,
+    ``INVALID_THEME_TOKEN_VALUE``, ``INVALID_THEME_SWATCH``, ...) through the
+    caller's ``err(code, field, message)`` sink. Zero plugin code runs here.
+    """
+    if not isinstance(themes, list):
+        err("INVALID_THEMES", field, "contributes.themes must be a list of theme objects")
+        return
+    if not themes:
+        err("INVALID_THEMES", field, "contributes.themes must be a non-empty list when present")
+        return
+    if len(themes) > MAX_THEMES_PER_PLUGIN:
+        err(
+            "TOO_MANY_THEMES",
+            field,
+            f"a plugin may contribute at most {MAX_THEMES_PER_PLUGIN} themes, got {len(themes)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, theme in enumerate(themes):
+        tfield = f"{field}[{idx}]"
+        if not isinstance(theme, dict):
+            err("INVALID_THEME", tfield, "theme entry must be an object")
+            continue
+
+        # id: kebab-case slug, not reserved, unique within the manifest.
+        tid = theme.get("id")
+        if not isinstance(tid, str) or not _THEME_ID_RE.match(tid):
+            err(
+                "INVALID_THEME_ID",
+                f"{tfield}.id",
+                f"theme id {tid!r} must match '^[a-z0-9][a-z0-9-]{{1,47}}$'",
+            )
+        elif tid in RESERVED_THEME_IDS:
+            err(
+                "RESERVED_THEME_ID",
+                f"{tfield}.id",
+                f"theme id {tid!r} is a reserved built-in palette id",
+            )
+        elif tid in seen_ids:
+            err(
+                "DUPLICATE_THEME_ID",
+                f"{tfield}.id",
+                f"theme id {tid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(tid)
+
+        # label: required, bounded, no angle brackets.
+        label = theme.get("label")
+        if (
+            not isinstance(label, str)
+            or not label.strip()
+            or len(label) > 64
+            or "<" in label
+            or ">" in label
+        ):
+            err(
+                "INVALID_THEME_LABEL",
+                f"{tfield}.label",
+                "label must be a non-empty string <= 64 chars without '<' or '>'",
+            )
+
+        # blurb: optional, bounded, no angle brackets.
+        if "blurb" in theme:
+            blurb = theme["blurb"]
+            if not isinstance(blurb, str) or len(blurb) > 140 or "<" in blurb or ">" in blurb:
+                err(
+                    "INVALID_THEME_BLURB",
+                    f"{tfield}.blurb",
+                    "blurb must be a string <= 140 chars without '<' or '>'",
+                )
+
+        # scheme: strictly dark|light.
+        scheme = theme.get("scheme")
+        if scheme not in ("dark", "light"):
+            err(
+                "INVALID_THEME_SCHEME",
+                f"{tfield}.scheme",
+                f"scheme must be 'dark' or 'light', got {scheme!r}",
+            )
+
+        # pairId: optional kebab-case partner theme id.
+        if "pairId" in theme:
+            pair = theme["pairId"]
+            if not isinstance(pair, str) or not _THEME_ID_RE.match(pair):
+                err(
+                    "INVALID_THEME_PAIR_ID",
+                    f"{tfield}.pairId",
+                    "pairId must be a kebab-case theme id slug",
+                )
+
+        # metaColor: optional strict hex.
+        if "metaColor" in theme:
+            meta = theme["metaColor"]
+            if not isinstance(meta, str) or not _THEME_META_COLOR_RE.match(meta):
+                err(
+                    "INVALID_THEME_META_COLOR",
+                    f"{tfield}.metaColor",
+                    "metaColor must be a strict hex color (#RGB/#RRGGBB/#RRGGBBAA)",
+                )
+
+        # swatch: optional solid colour or restricted linear-gradient.
+        if "swatch" in theme and not is_safe_theme_swatch(theme["swatch"]):
+            err(
+                "INVALID_THEME_SWATCH",
+                f"{tfield}.swatch",
+                "swatch must be a solid allowlisted colour or linear-gradient(...) "
+                "of allowlisted colours; url()/expression()/var()/; < > are rejected",
+            )
+
+        # tokens: required, allowlisted names, typed values, injection-free.
+        tokens = theme.get("tokens")
+        if not isinstance(tokens, dict) or not tokens:
+            err(
+                "INVALID_THEME_TOKENS",
+                f"{tfield}.tokens",
+                "tokens must be a non-empty object of allowlisted token names",
+            )
+            continue
+        present: set[str] = set()
+        for key, value in tokens.items():
+            canon = normalize_theme_token_key(key)
+            if canon is None or canon not in ALLOWED_THEME_TOKENS:
+                err(
+                    "INVALID_THEME_TOKEN_NAME",
+                    f"{tfield}.tokens.{key}",
+                    f"theme token {key!r} is not in the allowed token allowlist",
+                )
+                continue
+            spec = ALLOWED_THEME_TOKENS[canon]
+            if not isinstance(value, str):
+                err(
+                    "INVALID_THEME_TOKEN_VALUE",
+                    f"{tfield}.tokens.{key}",
+                    "token value must be a string",
+                )
+                continue
+            if _has_forbidden_css_payload(value):
+                err(
+                    "INVALID_THEME_TOKEN_VALUE",
+                    f"{tfield}.tokens.{key}",
+                    f"token value for {key!r} contains forbidden CSS payload characters",
+                )
+                continue
+            if spec["type"] == "color":
+                if not is_safe_css_color(value):
+                    err(
+                        "INVALID_THEME_TOKEN_VALUE",
+                        f"{tfield}.tokens.{key}",
+                        f"token value {value!r} is not a strict hex/rgb/rgba/hsl/hsla colour",
+                    )
+                    continue
+            elif not is_safe_theme_length(value):
+                err(
+                    "INVALID_THEME_TOKEN_VALUE",
+                    f"{tfield}.tokens.{key}",
+                    f"token value {value!r} is not a strict length (px/rem/em) or 0",
+                )
+                continue
+            present.add(canon)
+        for req in REQUIRED_THEME_COLOR_TOKENS:
+            if req not in present:
+                err(
+                    "MISSING_THEME_TOKEN",
+                    f"{tfield}.tokens",
+                    f"required theme token {req!r} is missing",
+                )
+
+
+# ---------------------------------------------------------------------------
 # Static manifest validator (zero plugin code execution)
 # ---------------------------------------------------------------------------
 
@@ -681,25 +1078,41 @@ def validate_manifest(
                     f"invalid SemVer range {req_range!r} for surface {surface!r}",
                 )
 
-    # Runtime: v1 allows subprocess_rpc only.
+    # Runtime: v1 allows 'subprocess_rpc' (worker process) or 'declarative'
+    # (metadata-only theme plugins, wp-3qi.8: no entry, no executable
+    # contributions, zero code execution).
     runtime = manifest.get("runtime")
+    runtime_kind: Any = None
     if not isinstance(runtime, dict):
-        err("INVALID_RUNTIME", "runtime", "runtime must be an object with kind 'subprocess_rpc'")
+        err(
+            "INVALID_RUNTIME",
+            "runtime",
+            "runtime must be an object with kind 'subprocess_rpc' or 'declarative'",
+        )
     else:
-        kind = runtime.get("kind")
-        if kind != "subprocess_rpc":
+        runtime_kind = runtime.get("kind")
+        if runtime_kind not in VALID_RUNTIME_KINDS:
             err(
                 "INVALID_RUNTIME_KIND",
                 "runtime.kind",
-                f"runtime.kind must be 'subprocess_rpc' in v1, got {kind!r}",
+                f"runtime.kind must be one of {sorted(VALID_RUNTIME_KINDS)} in v1, got {runtime_kind!r}",
             )
         entry = runtime.get("entry")
-        if not isinstance(entry, str) or normalize_repo_rel_path(entry) is None:
-            err(
-                "INVALID_RUNTIME_ENTRY",
-                "runtime.entry",
-                f"runtime.entry {entry!r} must be a safe relative path",
-            )
+        if runtime_kind == "declarative":
+            if entry is not None and entry != "":
+                err(
+                    "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                    "runtime.entry",
+                    "declarative runtime plugins execute no code and cannot specify runtime.entry",
+                )
+        elif entry is not None or runtime_kind == "subprocess_rpc":
+            # Required for worker plugins; optional (but still safe) otherwise.
+            if not isinstance(entry, str) or normalize_repo_rel_path(entry) is None:
+                err(
+                    "INVALID_RUNTIME_ENTRY",
+                    "runtime.entry",
+                    f"runtime.entry {entry!r} must be a safe relative path",
+                )
         for num_field in ("startupTimeoutMs", "timeoutMs", "maxRssMb", "maxInFlight"):
             if num_field in runtime:
                 val = runtime[num_field]
@@ -757,7 +1170,13 @@ def validate_manifest(
             # Commands: <plugin_id>:<kebab-name> (string or dict with id/name)
             commands = contributes.get("commands")
             if commands is not None:
-                if not isinstance(commands, list):
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.commands",
+                        "declarative runtime plugins execute no code and cannot contribute commands",
+                    )
+                elif not isinstance(commands, list):
                     err("INVALID_COMMANDS", "contributes.commands", "contributes.commands must be a list")
                 else:
                     for idx, cmd in enumerate(commands):
@@ -773,7 +1192,13 @@ def validate_manifest(
             # Routes: strictly fenced under /api/plugins/<plugin_id>/*
             routes = contributes.get("routes")
             if routes is not None:
-                if not isinstance(routes, list):
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.routes",
+                        "declarative runtime plugins execute no code and cannot contribute routes",
+                    )
+                elif not isinstance(routes, list):
                     err("INVALID_ROUTES", "contributes.routes", "contributes.routes must be a list")
                 else:
                     for idx, route in enumerate(routes):
@@ -781,10 +1206,31 @@ def validate_manifest(
                         if route_err is not None:
                             err("INVALID_ROUTE_FENCE", f"contributes.routes[{idx}]", route_err)
 
+            # Core routes: disallowed for declarative plugins (executable endpoints).
+            core_routes = contributes.get("coreRoutes")
+            if core_routes is not None and runtime_kind == "declarative":
+                err(
+                    "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                    "contributes.coreRoutes",
+                    "declarative runtime plugins execute no code and cannot contribute coreRoutes",
+                )
+
+            # Themes (wp-3qi.8): declarative palette contributions with a strict
+            # token allowlist and CSS-injection rejection.
+            themes = contributes.get("themes")
+            if themes is not None:
+                _validate_themes(themes, "contributes.themes", err)
+
             # Hooks: cannot weaken or claim immutable Gate 0 hooks / priority 0.
             hooks = contributes.get("hooks")
             if hooks is not None:
-                if not isinstance(hooks, list):
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.hooks",
+                        "declarative runtime plugins execute no code and cannot contribute hooks",
+                    )
+                elif not isinstance(hooks, list):
                     err("INVALID_HOOKS", "contributes.hooks", "contributes.hooks must be a list")
                 else:
                     for idx, hook in enumerate(hooks):
@@ -808,7 +1254,13 @@ def validate_manifest(
             # UI slots: must match v1UiSlots and use sandboxed-iframe in v1.
             ui_slots = contributes.get("uiSlots")
             if ui_slots is not None:
-                if not isinstance(ui_slots, list):
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.uiSlots",
+                        "declarative runtime plugins execute no code and cannot contribute uiSlots",
+                    )
+                elif not isinstance(ui_slots, list):
                     err("INVALID_UI_SLOTS", "contributes.uiSlots", "contributes.uiSlots must be a list")
                 else:
                     for idx, slot_entry in enumerate(ui_slots):
@@ -848,7 +1300,13 @@ def validate_manifest(
             # L4 patches: banned path guard + anchor fields + 3-release TTL ceiling.
             l4_patches = contributes.get("l4Patches")
             if l4_patches is not None:
-                if not isinstance(l4_patches, list):
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.l4Patches",
+                        "declarative runtime plugins execute no code and cannot contribute l4Patches",
+                    )
+                elif not isinstance(l4_patches, list):
                     err("INVALID_L4_PATCHES", "contributes.l4Patches", "contributes.l4Patches must be a list")
                 else:
                     for idx, patch in enumerate(l4_patches):
@@ -1198,14 +1656,31 @@ def preflight_plugin(
         target_file = normalize_repo_rel_path(patch["targetFile"]) or patch["targetFile"]
         anchor_symbol = patch["anchorSymbol"]
         expected_sha = patch["expectedAnchorSha256"].lower()
-        ttl = int(patch.get("ttlReleases", max_ttl))
+        raw_ttl = patch.get("ttlReleases", max_ttl)
+        if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, int):
+            bump("BLOCKED")
+            msg = f"L4 overlay '{patch_name}' has invalid ttlReleases (must be an integer)."
+            add_reason("INVALID_L4_TTL", "BLOCKED", msg, {"patch": patch_name})
+            add_cond("BLOCKED", "human_only", msg, False, [quarantine_action])
+            continue
+        ttl = raw_ttl
 
         # TTL expiry check via override, patch field, or minor-release delta.
         elapsed: int | None = None
         if releases_elapsed_by_patch and patch_name in releases_elapsed_by_patch:
             elapsed = releases_elapsed_by_patch[patch_name]
         elif "releasesSinceAdded" in patch:
-            elapsed = int(patch["releasesSinceAdded"])
+            raw_elapsed = patch["releasesSinceAdded"]
+            if isinstance(raw_elapsed, bool) or not isinstance(raw_elapsed, int) or raw_elapsed < 0:
+                bump("BLOCKED")
+                msg = (
+                    f"L4 overlay '{patch_name}' has invalid releasesSinceAdded "
+                    "(must be a non-negative integer)."
+                )
+                add_reason("INVALID_L4_TTL", "BLOCKED", msg, {"patch": patch_name})
+                add_cond("BLOCKED", "human_only", msg, False, [quarantine_action])
+                continue
+            elapsed = raw_elapsed
         else:
             elapsed = _minor_releases_elapsed(patch.get("introducedInCore"), core_ver)
 
@@ -1739,7 +2214,16 @@ __all__ = [
     "REQUIRED_CONTRACT_SURFACES",
     "VALID_ORIGINS",
     "VALID_TRUST_TIERS",
+    "VALID_RUNTIME_KINDS",
     "VALID_VERDICTS",
+    "MAX_THEMES_PER_PLUGIN",
+    "RESERVED_THEME_IDS",
+    "ALLOWED_THEME_TOKENS",
+    "REQUIRED_THEME_COLOR_TOKENS",
+    "normalize_theme_token_key",
+    "is_safe_css_color",
+    "is_safe_theme_length",
+    "is_safe_theme_swatch",
     "DEFAULT_CORE_CONTRACTS_PATH",
     "DEFAULT_SYMBOL_MOVES_PATH",
     "DEFAULT_SLOT_BINDINGS_PATH",
