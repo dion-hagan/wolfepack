@@ -1,0 +1,1006 @@
+/* ==========================================================================
+   onboarding-wizard.css — Guided First-Run Onboarding UI (wp-06a.35 Phase 2B)
+   ==========================================================================
+   100% theme-token stylesheet (zero hardcoded hex / rgb / rgba / hsl values).
+   Covers Dark (Warm Obsidian), Light (Warm Editorial Ivory), and all custom
+   color themes via canonical tokens from `css/wolfeden-tokens.css` and
+   `--den-lead-crown-text` / `--ctx-*` variables defined in the host page.
+
+   Sable's 4 Mandatory Contrast & Touch Rules enforced:
+     1. Never use `--den-lead-gold` for text in Light mode; use
+        `var(--den-lead-crown-text, var(--accent))` for crown/accent labels.
+     2. Use `--ctx-ok-fg` / `--ctx-warn-fg` / `--ctx-danger-fg` on
+        `--ctx-ok-bg` / `--ctx-warn-bg` / `--ctx-danger-bg` for pills,
+        validation badges, and error callouts.
+     3. Use `--muted` (never `--dim`) for body and helper copy.
+     4. Elevate interactive input/card/step borders with
+        `color-mix(in srgb, var(--muted) 55%, var(--border-strong))`
+        and enforce `min-height: 44px; min-width: 44px` touch targets on all
+        wizard CTAs, step buttons, close buttons, chips, and resume pills.
+   ========================================================================== */
+
+:root,
+:root[data-theme="dark"] {
+  --ob-cta-fg: var(--bg-rail, var(--bg));
+  --ob-border-interactive: color-mix(in srgb, var(--muted) 55%, var(--border-strong));
+  --ob-scrim: color-mix(in srgb, var(--bg-rail, var(--bg)) 78%, transparent);
+  --ob-shadow: 0 28px 72px color-mix(in srgb, var(--bg-rail, var(--bg)) 68%, transparent);
+  --ob-crown-text: var(--den-lead-crown-text, var(--accent));
+  --ob-crown-bg: var(--den-lead-gold-soft, var(--accent-soft));
+  --ob-crown-border: var(--den-lead-gold-border, var(--ob-border-interactive));
+}
+
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --ob-cta-fg: var(--elevated, var(--surface));
+  --ob-scrim: color-mix(in srgb, var(--text) 34%, transparent);
+  --ob-shadow: 0 24px 60px color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+/* Lock page scroll while wizard dialog is open */
+body.ob-scroll-locked {
+  overflow: hidden;
+}
+
+/* --------------------------------------------------------------------------
+   Backdrop & Dialog Container
+   -------------------------------------------------------------------------- */
+.ob-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+  background: var(--ob-scrim);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 160ms ease, visibility 160ms ease;
+}
+
+.ob-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.ob-dialog {
+  width: 100%;
+  max-width: 900px;
+  max-height: calc(100dvh - 48px);
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  overflow: hidden;
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--ob-border-interactive);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--ob-shadow);
+  font-family: var(--font-sans);
+}
+
+.ob-dialog *,
+.ob-dialog *::before,
+.ob-dialog *::after {
+  box-sizing: border-box;
+}
+
+/* Focus ring (WCAG AA) */
+.ob-dialog :is(button, a, input, textarea, select, [tabindex]):focus-visible,
+.ob-resume-pill :is(button, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   Left Stepper Rail (Desktop)
+   -------------------------------------------------------------------------- */
+.ob-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 24px 20px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  min-width: 0;
+}
+
+.ob-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ob-brand-mark {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  border-radius: var(--radius-md, 10px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ob-crown-bg);
+  border: 1px solid var(--ob-crown-border);
+  color: var(--ob-crown-text);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.ob-brand-copy {
+  min-width: 0;
+}
+
+.ob-brand-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.ob-brand-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.3;
+  margin-top: 2px;
+}
+
+.ob-stepper-progress-text {
+  display: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ob-crown-text);
+  letter-spacing: 0.02em;
+}
+
+.ob-stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-step-item {
+  margin: 0;
+  padding: 0;
+}
+
+.ob-step-btn {
+  width: 100%;
+  min-height: 44px;
+  min-width: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ob-step-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--ob-border-interactive);
+}
+
+.ob-step-btn:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.ob-step-item.is-current .ob-step-btn {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--ob-border-interactive);
+  font-weight: 600;
+}
+
+.ob-step-item.is-done .ob-step-btn {
+  color: var(--text);
+}
+
+.ob-step-dot {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  border-radius: var(--radius-pill, 999px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.ob-step-item.is-current .ob-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ob-cta-fg);
+}
+
+.ob-step-item.is-done .ob-step-dot {
+  background: var(--ctx-ok-bg);
+  border-color: var(--ctx-ok-border, var(--ok));
+  color: var(--ctx-ok-fg);
+}
+
+.ob-step-label {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.ob-rail-footer {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   Main Stage (Header, Body, Footer)
+   -------------------------------------------------------------------------- */
+.ob-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100dvh - 48px);
+  background: var(--surface);
+}
+
+.ob-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 12px;
+  flex-shrink: 0;
+}
+
+.ob-header-text {
+  min-width: 0;
+}
+
+.ob-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ob-crown-text);
+  margin-bottom: 6px;
+}
+
+.ob-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  outline: none;
+}
+
+.ob-desc {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 58ch;
+}
+
+.ob-close-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.ob-close-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.ob-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Status Pills, Callouts, Readiness Badge (Sable Rule 2: --ctx-* pairs)
+   -------------------------------------------------------------------------- */
+.ob-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ctx-ok-border, var(--border-strong));
+  background: var(--ctx-ok-bg);
+  color: var(--ctx-ok-fg);
+}
+
+.ob-pill.is-warn {
+  border-color: var(--ctx-warn-border, var(--warn));
+  background: var(--ctx-warn-bg);
+  color: var(--ctx-warn-fg);
+}
+
+.ob-pill.is-danger {
+  border-color: var(--ctx-danger-border, var(--danger));
+  background: var(--ctx-danger-bg);
+  color: var(--ctx-danger-fg);
+}
+
+.ob-pill.is-crown {
+  border-color: var(--ob-crown-border);
+  background: var(--ob-crown-bg);
+  color: var(--ob-crown-text);
+}
+
+.ob-alert {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--ctx-danger-border, var(--danger));
+  background: var(--ctx-danger-bg);
+  color: var(--ctx-danger-fg);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ob-alert.is-ok {
+  border-color: var(--ctx-ok-border, var(--ok));
+  background: var(--ctx-ok-bg);
+  color: var(--ctx-ok-fg);
+}
+
+.ob-alert.is-warn {
+  border-color: var(--ctx-warn-border, var(--warn));
+  background: var(--ctx-warn-bg);
+  color: var(--ctx-warn-fg);
+}
+
+/* --------------------------------------------------------------------------
+   Editorial Cards & Grids
+   -------------------------------------------------------------------------- */
+.ob-card {
+  background: var(--surface-2);
+  border: 1px solid var(--ob-border-interactive);
+  border-radius: var(--radius-md, 10px);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ob-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.ob-card-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.ob-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ob-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ob-role-card {
+  background: var(--surface-2);
+  border: 1px solid var(--ob-border-interactive);
+  border-radius: var(--radius-md, 10px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ob-role-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ob-crown-text);
+}
+
+.ob-role-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ob-role-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.ob-runtime-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* --------------------------------------------------------------------------
+   Forms, Inputs, Selectable Cards & Starter Chips (Rule 4: elevated borders + 44px)
+   -------------------------------------------------------------------------- */
+.ob-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ob-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ob-help {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.ob-input,
+.ob-textarea,
+.ob-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.4;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ob-textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.ob-input::placeholder,
+.ob-textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.82;
+}
+
+.ob-input:hover,
+.ob-textarea:hover,
+.ob-select:hover {
+  border-color: var(--accent);
+}
+
+.ob-input:focus,
+.ob-textarea:focus,
+.ob-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: none;
+}
+
+.ob-project-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ob-option-btn {
+  width: 100%;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.ob-option-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.ob-option-btn.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.ob-option-title {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ob-option-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ob-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ob-chip-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.ob-chip-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.ob-chip-btn.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   Celebration Hero
+   -------------------------------------------------------------------------- */
+.ob-celebrate-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--ctx-ok-border, var(--ok));
+  background: var(--ctx-ok-bg);
+  animation: ob-celebrate-pulse 420ms ease-out 1;
+}
+
+.ob-celebrate-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--ctx-ok-border, var(--ok));
+  background: var(--surface);
+  color: var(--ctx-ok-fg);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ob-celebrate-heading {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ob-celebrate-sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@keyframes ob-celebrate-pulse {
+  0% {
+    transform: scale(0.985);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Footer Actions (44px min touch target everywhere)
+   -------------------------------------------------------------------------- */
+.ob-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ob-footer-left,
+.ob-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ob-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 18px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.ob-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.ob-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.ob-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ob-cta-fg);
+}
+
+.ob-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+
+.ob-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 10px 12px;
+}
+
+.ob-btn-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--ob-border-interactive);
+  color: var(--text);
+}
+
+.ob-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Calm Resume Setup Pill (dismissed incomplete or recovery banner)
+   -------------------------------------------------------------------------- */
+.ob-resume-pill {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--ob-border-interactive);
+  background: var(--elevated, var(--surface));
+  color: var(--text);
+  box-shadow: var(--ob-shadow);
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+}
+
+.ob-resume-pill.is-hidden {
+  display: none;
+}
+
+.ob-resume-action {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-pill, 999px);
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ob-resume-action:hover {
+  background: var(--hover);
+}
+
+.ob-resume-badge {
+  color: var(--ob-crown-text);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ob-resume-dismiss {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: var(--radius-pill, 999px);
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ob-resume-dismiss:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* --------------------------------------------------------------------------
+   Responsive — iPad Parity Family (1024px & 820px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 1024px) {
+  .ob-backdrop {
+    padding: 16px;
+  }
+
+  .ob-dialog {
+    max-width: 720px;
+    max-height: calc(100dvh - 32px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .ob-rail {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 14px 18px;
+    gap: 10px;
+  }
+
+  .ob-brand-row,
+  .ob-brand {
+    justify-content: flex-start;
+  }
+
+  .ob-stepper-progress-text {
+    display: block;
+  }
+
+  .ob-stepper {
+    flex-direction: row;
+    gap: 6px;
+    justify-content: space-between;
+  }
+
+  .ob-step-item {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .ob-step-btn {
+    justify-content: center;
+    padding: 6px 4px;
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .ob-step-label {
+    display: none;
+  }
+
+  .ob-rail-footer {
+    display: none;
+  }
+
+  .ob-main {
+    max-height: none;
+  }
+
+  .ob-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Responsive — Compact Phone Sheet (<= 480px, covers iOS 390x844)
+   -------------------------------------------------------------------------- */
+@media (max-width: 480px) {
+  .ob-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .ob-dialog {
+    max-width: none;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .ob-rail {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 10px;
+  }
+
+  .ob-header {
+    padding: 14px 16px 8px;
+  }
+
+  .ob-title {
+    font-size: 19px;
+  }
+
+  .ob-body {
+    padding: 8px 16px 16px;
+  }
+
+  .ob-project-list,
+  .ob-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ob-footer {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .ob-footer-left,
+  .ob-footer-right {
+    width: 100%;
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .ob-footer .ob-btn {
+    width: 100%;
+  }
+
+  .ob-resume-pill {
+    right: 12px;
+    left: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    justify-content: space-between;
+  }
+
+  .ob-resume-action {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Reduced Motion
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .ob-backdrop,
+  .ob-step-btn,
+  .ob-close-btn,
+  .ob-input,
+  .ob-textarea,
+  .ob-select,
+  .ob-option-btn,
+  .ob-chip-btn,
+  .ob-btn {
+    transition: none;
+  }
+
+  .ob-celebrate-hero {
+    animation: none;
+  }
+}
