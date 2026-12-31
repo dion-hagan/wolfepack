@@ -58,6 +58,13 @@ _AUDIT_CALLER_PROJECT = "project"
 _AUDIT_CALLER_DEN = "den"
 _VALID_AUDIT_CALLER_SCOPES = frozenset({_AUDIT_CALLER_PROJECT, _AUDIT_CALLER_DEN})
 
+# wp-06a.94: the canonical Tier-3 classifier lives in task_ledger (the M1
+# durable schema owner); the cascade re-exports it so consumers may import
+# from either module. Tier-3 cards are never auto-decided and every
+# automated resolve attempt is refused ``tier3_autopick_forbidden``.
+is_tier3_card = task_ledger.is_tier3_card
+normalize_card_tier = task_ledger.normalize_card_tier
+
 # Stored-text bounds for the reconciliation meta (the ledger's own record
 # fields are bounded by task_ledger; these bound the CEO answer payload).
 _ANSWER_TEXT_MAX = 2000
@@ -191,6 +198,10 @@ def dedup_or_record_decision(
     bead_ids: Any = None,
     options: Any = None,
     recommendation: Any = "",
+    tier: Any = None,
+    approval_tier: Any = None,
+    human_only: Any = None,
+    requires_human_approval: Any = None,
     roles: Any = None,
     summary: str = "",
     path: Any = None,
@@ -228,7 +239,11 @@ def dedup_or_record_decision(
       stricter emission (``human``, or a malformed token) upgrades the record
       durably, and no later routine emission can ever downgrade it;
     * content fields (title/summary/urgency/deadline/reply_route/roles) are
-      immutable on a match -- the original decision text is what relays.
+      immutable on a match -- the original decision text is what relays;
+    * the ``meta["tier3"]`` marker is monotone (wp-06a.94): an emission
+      stating an explicit Tier-3 claim (``tier`` / ``human_only`` /
+      ``requires_human_approval``) durably raises the matched open record,
+      and no later non-Tier-3 emission can downgrade it.
 
     When nothing changes (same-thread re-emission, no new beads, no upgrade)
     no event is written at all, so repeated identical emissions stay silent.
@@ -244,6 +259,17 @@ def dedup_or_record_decision(
     clean_commitment_id = _clean_text(commitment_id)
     clean_scope = task_ledger._normalize_scope_token(scope)
     _, clean_bead_list = task_ledger._normalize_bead_ids("", bead_ids)
+    # wp-06a.94: explicit Tier-3 claims from the emission are escalation-only
+    # (same rule as the scope merge): they raise the record's durable
+    # meta.tier3 marker and no later non-Tier-3 emission can downgrade it.
+    tier3_claim = task_ledger.is_tier3_card(
+        {
+            "tier": tier,
+            "approval_tier": approval_tier,
+            "human_only": human_only,
+            "requires_human_approval": requires_human_approval,
+        }
+    )
 
     target = task_ledger.resolve_ledger_path(path)
     with task_ledger._LEDGER_LOCK:
@@ -287,6 +313,8 @@ def dedup_or_record_decision(
             create_meta.update(_normalize_recommendation_field(recommendation))
             create_meta[_ORIGIN_THREAD_KEY] = clean_thread_id
             create_meta[_LAST_SEEN_THREAD_KEY] = clean_thread_id
+            if tier3_claim:
+                create_meta["tier3"] = True
             created = task_ledger.record_commitment(
                 title=clean_title,
                 kind=norm_kind,
@@ -326,6 +354,10 @@ def dedup_or_record_decision(
             meta_out[_ORIGIN_THREAD_KEY] = _clean_text(matched.get("thread_id"))
         if clean_thread_id:
             meta_out[_LAST_SEEN_THREAD_KEY] = clean_thread_id
+        if tier3_claim and meta_out.get("tier3") is not True:
+            # Monotone Tier-3 marker upgrade (wp-06a.94), same rule as the
+            # scope authority below: the emission durably raises the match.
+            meta_out["tier3"] = True
         if meta_out != existing_meta:
             changes["meta"] = meta_out
         if clean_thread_id and _clean_text(matched.get("thread_id")) != clean_thread_id:
@@ -366,17 +398,22 @@ def dedup_or_record_decision(
 def is_auto_decide_eligible(rec: Any) -> bool:
     """True only for an OPEN ``routine`` action/decision card (strict cascade guard).
 
-    Excluded (fail closed): ``human`` scope; unset (legacy) or malformed
-    scope -- legacy unset-scope cards keep auto-deciding through the M1
-    :func:`task_ledger.claim_auto_decide` path, but a cascade consumer may
-    never treat them as cascade-eligible; non-auto-decide kinds (dispatch
-    cards, commitments, bridge memos); and resolved records.
+    Excluded (fail closed): Tier-3 cards -- any explicit Tier-3 claim
+    (wp-06a.94), whatever their scope; ``human`` scope; unset (legacy) or
+    malformed scope -- legacy unset-scope cards keep auto-deciding through
+    the M1 :func:`task_ledger.claim_auto_decide` path, but a cascade
+    consumer may never treat them as cascade-eligible; non-auto-decide kinds
+    (dispatch cards, commitments, bridge memos); and resolved records.
     """
     if not isinstance(rec, dict):
         return False
     if rec.get("kind") not in task_ledger.AUTO_DECIDE_CARD_KINDS:
         return False
     if _clean_text(rec.get("status")).lower() != "open":
+        return False
+    if task_ledger.is_tier3_card(rec):
+        # wp-06a.94: a Tier-3 card is never cascade-auto-decide eligible,
+        # whatever its scope says: it requires explicit human CEO approval.
         return False
     if task_ledger._normalize_scope_token(rec.get("scope")) != "routine":
         return False
@@ -508,6 +545,7 @@ def reconcile_ceo_decision_answer(
     answer_text: str,
     chosen_option: str = "",
     actor: str = "human",
+    auto_selected: bool = False,
     path: Any = None,
     leaf_resolver: Any = None,
     srv: Any = None,
@@ -519,7 +557,12 @@ def reconcile_ceo_decision_answer(
     * ``invalid_id`` -- the commitment id is empty/whitespace;
     * ``not_found`` -- no ledger record carries that exact id;
     * ``empty_answer`` -- neither ``answer_text`` nor ``chosen_option``
-      carries any content to record.
+      carries any content to record;
+    * ``tier3_autopick_forbidden`` -- ``auto_selected`` is ``True`` and the
+      record is a Tier-3 card (wp-06a.94): an automated attempt never
+      resolves one, even while Auto Decision-Card Mode is globally enabled;
+      the card stays open for the human CEO, whose direct answer is the
+      approval path and is unaffected.
 
     On success the resolution is durable and atomic under the ledger lock
     (status ``resolved``, ``resolution`` text, ``meta.answer_text``,
@@ -548,6 +591,14 @@ def reconcile_ceo_decision_answer(
         rec = records.get(cid)
         if not isinstance(rec, dict):
             return {"ok": False, "reason": "not_found"}
+
+        if auto_selected and task_ledger.is_tier3_card(rec):
+            # wp-06a.94 hard block: the >=10m sweep, an auto-selected
+            # delivery or any source=="auto" actor may never resolve a
+            # Tier-3 card. No ledger write happens and the card stays open
+            # for the human CEO -- the structured refusal code is the API
+            # contract the routes and docs mirror.
+            return {"ok": False, "reason": "tier3_autopick_forbidden"}
 
         base = {
             "ok": True,
@@ -667,4 +718,6 @@ __all__ = [
     "build_den_escalation_payload",
     "reconcile_ceo_decision_answer",
     "list_decisions_audit",
+    "is_tier3_card",
+    "normalize_card_tier",
 ]

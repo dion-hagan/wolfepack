@@ -1,0 +1,49 @@
+/* Tier-3 Action Card lock (wp-06a.94).
+ *
+ * The "Tier-3 · Human Only" badge pill plus the amber left accent that marks
+ * a card whose decision requires explicit human CEO approval. Tier-3 cards
+ * are never auto-picked: the >=10m auto-decide sweep skips them and the
+ * server refuses every automated attempt with 403 tier3_autopick_forbidden,
+ * even when Auto Decision-Card Mode is globally enabled.
+ *
+ * Delivery note: this file is the canonical stylesheet — the single source of
+ * truth. routes_static.py serves it read-only (serve_css, fenced to CSS_DIR)
+ * and index.html loads it with
+ * <link rel="stylesheet" href="/css/action-card-tier3.css">. The JS module
+ * (js/action-card-tier3.js) injects nothing itself; tests guard the wiring.
+ *
+ * All colors come from the app CSS variables (--danger crimson, --warn amber),
+ * so the dark and light themes are covered with no per-theme rules (same
+ * convention as impact-confirm.css). Badge text is --danger on the card
+ * surface: WCAG AA >= 4.5:1 on both themes (dark #e27a78 and light #b53b3b
+ * from themes.css).
+ */
+
+/* Left accent on the whole card: amber lock stripe, overrides the plain
+ * .action-card left border via higher specificity (two classes). */
+.action-card.is-tier3 {
+  border-left: 3px solid var(--warn);
+}
+
+/* The human-only lock badge pill: crimson border + text, transparent fill so
+ * both themes stay legible; sits in .action-card-head-right beside the state
+ * pills. Never uppercased — the label "Tier-3 · Human Only" is contract text
+ * mirrored by the docs and the badge-rendering JS module. */
+.action-card-tier3-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* The badge must never crowd the head: keep it on its own line-box when the
+ * head-right cluster wraps on narrow screens. */
+.action-card-head-right .action-card-tier3-badge {
+  flex-shrink: 0;
+}

@@ -421,13 +421,80 @@ def _normalize_roles_list(roles: Any) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Tier-3 card classification (wp-06a.94)
+# ---------------------------------------------------------------------------
+
+# Canonical spellings of an explicit Tier-3 authority claim. Any of these as
+# a card's ``tier`` / ``approval_tier`` (or ``human_only`` /
+# ``requires_human_approval`` set to ``True``, or a captured ``meta.tier3``
+# marker) marks the card human-only forever: the >=10m auto-pick sweep and
+# every automated resolve attempt must refuse it with the structured error
+# code ``tier3_autopick_forbidden`` (wp-06a.94).
+_TIER3_CARD_TOKENS = frozenset({"tier3", "tier_3", "tier-3", "3"})
+
+
+def normalize_card_tier(card: Any) -> str:
+    """Canonical Tier-3 token for one card payload or ledger record, else ``""``.
+
+    Reads the explicit Tier-3 claims of a raw card JSON dict or a loaded
+    ledger record and returns ``"tier3"`` when any of them is present:
+
+    * ``tier`` / ``approval_tier`` normalising to a member of
+      :data:`_TIER3_CARD_TOKENS` (``"tier3"``, ``"tier_3"``, ``"tier-3"``,
+      the numeric ``3`` / ``"3"``);
+    * ``human_only`` or ``requires_human_approval`` set to ``True``;
+    * a captured record whose ``meta["tier3"]`` marker is ``True``.
+
+    Like the wp-36c.8 scope helpers this is escalation-only and monotone: an
+    untrusted card may raise a record to Tier-3 but never lower one, and the
+    check never raises on garbage input.
+    """
+    if not isinstance(card, dict):
+        return ""
+    for field in ("tier", "approval_tier"):
+        raw = card.get(field)
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, (int, float)) and raw == 3:
+            return "tier3"
+        if _normalize_scope_token(raw) in _TIER3_CARD_TOKENS:
+            return "tier3"
+    for field in ("human_only", "requires_human_approval"):
+        if card.get(field) is True:
+            return "tier3"
+    meta = card.get("meta")
+    if isinstance(meta, dict) and meta.get("tier3") is True:
+        return "tier3"
+    return ""
+
+
+def is_tier3_card(card: Any) -> bool:
+    """True when the card/record carries an explicit Tier-3 claim (wp-06a.94).
+
+    Tier-3 cards need explicit human CEO approval: they are never auto-picked
+    or auto-resolved by the >=10m sweep, and every automated attempt to
+    resolve one is refused with ``tier3_autopick_forbidden`` -- even while
+    Auto Decision-Card Mode is globally enabled. A human CEO answering the
+    card directly is the approval path and stays unaffected.
+    """
+    return normalize_card_tier(card) == "tier3"
+
+
 def _scope_allows_auto_decide(rec: dict[str, Any]) -> bool:
-    """Fail-closed auto-decide guard (wp-36c.8): unset (legacy) or routine only.
+    """Fail-closed auto-decide guard (wp-36c.8 + wp-06a.94): routine only.
 
     A record whose authority scope is ``human`` -- or any malformed token
     that cannot be proven routine -- is never auto-decided; it waits for a
     human (the #den escalation route arrives with a later milestone).
+
+    wp-06a.94: a Tier-3 card (any explicit Tier-3 claim, see
+    :func:`is_tier3_card`) is never auto-decided whatever its scope says and
+    even when Auto Decision-Card Mode is enabled -- the automated paths must
+    refuse it with ``tier3_autopick_forbidden`` instead.
     """
+    if is_tier3_card(rec):
+        return False
     return _normalize_scope_token(rec.get("scope")) in ("", "routine")
 
 
@@ -626,7 +693,10 @@ def record_commitment(
     ``human`` or malformed ``scope`` and matches an **open** record on the
     same-thread ``card_key`` path, the matched record is upgraded to that
     stricter authority under this call's lock (a durable update event), and
-    no later lower-rank emission can downgrade it. Resolved records and the
+    no later lower-rank emission can downgrade it. The same monotone rule
+    covers the captured ``meta['tier3']`` marker (wp-06a.94): a re-emission
+    stating an explicit Tier-3 claim durably upgrades the matching open
+    record, and no later emission can downgrade it. Resolved records and the
     bridge/source (cross-rotation) matches keep their legacy shape. Scoped
     same-thread matches never cross projects: when either side states
     decision fields, both project ids must be stated and exactly equal.
@@ -713,6 +783,23 @@ def record_commitment(
                     "updated_at": _now_iso_utc(),
                 })
                 matched = dict(matched, scope=clean_scope)
+            if bool(clean_meta.get("tier3")) and not is_tier3_card(matched):
+                # Monotone Tier-3 marker upgrade (wp-06a.94), same rule as
+                # the scope upgrade above: a re-emission whose card states an
+                # explicit Tier-3 claim durably raises the matching open
+                # record, and no later emission can downgrade it. The
+                # auto-decide guards then refuse the record.
+                existing_meta = (
+                    matched.get("meta") if isinstance(matched.get("meta"), dict) else {}
+                )
+                upgraded_meta = dict(copy.deepcopy(existing_meta), tier3=True)
+                _append_event_unlocked(target, {
+                    "op": "update",
+                    "id": matched["id"],
+                    "meta": upgraded_meta,
+                    "updated_at": _now_iso_utc(),
+                })
+                matched = dict(matched, meta=upgraded_meta)
             return copy.deepcopy(matched)
 
         cmt_id = "cmt_" + uuid.uuid4().hex[:10]
@@ -1062,6 +1149,10 @@ def extract_cards_from_text(text: str) -> list[dict[str, Any]]:
             "deadline": _normalize_deadline(data.get("deadline")),
             "reply_route": _bounded_text(data.get("reply_route"), _DECISION_REPLY_ROUTE_MAX),
             "roles": _normalize_roles_list(data.get("roles")),
+            # wp-06a.94: explicit Tier-3 claim read from the untrusted card
+            # JSON (escalation-only, like scope): capture stores it as the
+            # durable meta.tier3 marker and every auto-decide guard refuses.
+            "tier3": is_tier3_card(data),
             "raw": data,
         })
     return cards
@@ -1106,6 +1197,11 @@ def capture_emitted_cards(
       generated hash key is never a stable decision identity, so a scoped
       capture with an implicit key does not match-merge (see
       :func:`record_commitment`).
+    * Tier-3 marker (wp-06a.94): an explicit Tier-3 claim on the untrusted
+      card JSON (``tier`` / ``approval_tier`` / ``human_only`` /
+      ``requires_human_approval``) is stored as ``meta["tier3"]`` and makes
+      the record permanently auto-decide-ineligible; like scope it is
+      escalation-only -- a card can never remove or downgrade the marker.
     """
     recorded: list[dict[str, Any]] = []
     for card in extract_cards_from_text(text):
@@ -1132,6 +1228,10 @@ def capture_emitted_cards(
                 "has_api_action": bool(card["has_api_action"]),
                 "recommended_api_action_path": card["recommended_api_action_path"],
                 "card_key_explicit": card_key_explicit,
+                # wp-06a.94: the Tier-3 marker is written only when the
+                # emitted card states an explicit Tier-3 claim; absence
+                # means non-Tier-3.
+                **({"tier3": True} if card.get("tier3") else {}),
             },
             path=path,
         )
@@ -2847,6 +2947,8 @@ __all__ = [
     "collect_pending_decisions",
     "format_auto_decision_reply",
     "is_tier3_or_destructive_api_action",
+    "normalize_card_tier",
+    "is_tier3_card",
     "resolve_live_leaf_thread_id",
     "find_due_auto_decide_cards",
     "claim_auto_decide",

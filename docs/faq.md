@@ -123,6 +123,11 @@
 - **Why this happens:** The action touched a **Tier-3 Hard Wall**: secrets (`.env`, `.ssh`, API keys), a file write outside the project's `root_cwd` / `extra_dirs` fence, a destructive/external command (`git push --force`, production/billing mutations), or a Model Stack change.
 - **How to avoid it next time:** If a project legitimately needs write access to a sibling folder (like a worktree parent directory), add it once under **Projects → Extra Dirs (`rw`)**. For routine test/build commands inside the repo, approve them with **Allow for Project (Tier 2)** so Betas and Alphas handle future runs automatically.
 
+### "Why won't my Tier-3 action card auto-pick after 10 minutes like the other cards?"
+- **Quick fix:** Nothing is broken — that is the design. **Tier-3 cards** (claiming `tier: "tier3"`, `human_only: true`, or `requires_human_approval: true`) carry the crimson **"Tier-3 · Human Only"** badge and wait for **you** to answer them directly, even with Auto Decision-Card Mode ON.
+- **Why this happens:** Tier-3 decisions need explicit human CEO approval. The ≥10m auto-decide sweep skips Tier-3 cards, no `Auto in …` countdown is ever shown for them, and any automated resolve attempt is refused server-side with `403 tier3_autopick_forbidden` — the card is never silently answered for you.
+- **How to avoid it next time:** If a card *should* be routine-auto-pickable, do not mark it Tier-3 (drop `tier` / `human_only` / `requires_human_approval` and keep its scope `routine`). If you see `tier3_autopick_forbidden` in a log, an agent or timer tried to auto-pick a human-only card — that refusal is the guardrail working.
+
 ### "Why did the Den Lead get `403 live_lead_seat_exists` when trying to talk to a project's Beta?"
 - **Quick fix:** Let the Den Lead route the request through that Pack's **default Alpha seat** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
 - **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a Pack has **any live registered Alpha seat** — its Lead Alpha or a domain-Alpha seat — the Den Lead steers through that seat rather than reaching around them; the `403` response names the live seat's `alpha_handle`.
