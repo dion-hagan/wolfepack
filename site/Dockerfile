@@ -17,6 +17,7 @@ COPY docs/wiki /src/docs/wiki
 COPY site/build.py /src/site/build.py
 COPY site/ticker-baseline.json /src/site/ticker-baseline.json
 COPY site/concepts /src/site/concepts
+COPY site/content /src/site/content
 COPY site/static /src/site/static
 COPY site/server.py /src/site/server.py
 
@@ -24,6 +25,7 @@ RUN python /src/site/build.py \
       --wiki-dir /src/docs/wiki \
       --static-dir /src/site/static \
       --concepts-dir /src/site/concepts \
+      --content-dir /src/site/content \
       --out-dir /src/site/dist \
       --base-url "${SITE_BASE_URL}"
 

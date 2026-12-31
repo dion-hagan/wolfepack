@@ -37,7 +37,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from email.utils import format_datetime
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -48,6 +48,15 @@ DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "dist"
 DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
 DEFAULT_TICKER_BASELINE_PATH = pathlib.Path(__file__).resolve().parent / "ticker-baseline.json"
 DEFAULT_TICKER_SINCE_ISO = "2026-12-17T04:17:32Z"
+
+# Founder Mode Phase 1 (wp-643.39): editable user-facing copy for the /, /founder and
+# /charter pages lives in JSON files under site/content/. The build stamps every
+# editable element with data-copy-key / data-copy-mode attributes and emits
+# copy-manifest.json (schema wolfepack-copy-manifest.v1) mapping each full key to its
+# content file, page, key and mode for Phase 2 server-side editing & validation.
+DEFAULT_CONTENT_DIR = REPO_ROOT / "site" / "content"
+COPY_SCHEMA_ID = "wolfepack-copy-manifest.v1"
+COPY_PAGES = ("landing", "founder", "charter")
 
 # Deterministic publication dates (ISO YYYY-MM-DD) so builds inside Docker without .git
 # remain reproducible for SEO metadata, sitemap <lastmod>, and RSS <pubDate>.
@@ -1992,12 +2001,128 @@ def _term_button(label: str, *, term: str, definition: str, href: str = "") -> s
     )
 
 
+def _load_site_copy(content_dir: pathlib.Path) -> dict[str, dict[str, dict[str, str]]]:
+    """Load the editable Founder Mode copy files `<content_dir>/<page>.json` (wp-643.39).
+
+    Each file maps a flat dotted key to `{"mode": "text"|"inline", "value": "..."}`:
+      - `text` values are plain copy. `<`/`>` are escaped on render; HTML entities
+        (`&middot;`, `&mdash;`, `&rsquo;`, `&amp;`, ...) are stored verbatim and pass
+        through untouched so the rendered page matches the pre-extraction markup.
+      - `inline` values may carry safe inline markup (`<strong>`, `<em>`, `<code>`,
+        `<br>`, `<a href>`, nested spans) and `{{term:Label}}` tokens that resolve to
+        the page's tooltip buttons; they are inserted verbatim.
+    """
+    content_dir = pathlib.Path(content_dir)
+    site_copy: dict[str, dict[str, dict[str, str]]] = {}
+    for page in COPY_PAGES:
+        path = content_dir / f"{page}.json"
+        with path.open("r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if not isinstance(raw, dict):
+            raise ValueError(f"Copy file {path} must contain a JSON object of key entries")
+        entries: dict[str, dict[str, str]] = {}
+        for key, entry in raw.items():
+            if not isinstance(entry, dict) or set(entry) != {"mode", "value"}:
+                raise ValueError(
+                    f"Copy key {key!r} in {path} must be an object with exactly 'mode' and 'value'"
+                )
+            mode = entry["mode"]
+            value = entry["value"]
+            if mode not in ("text", "inline"):
+                raise ValueError(
+                    f"Copy key {key!r} in {path} has invalid mode {mode!r} (expected 'text' or 'inline')"
+                )
+            if not isinstance(value, str):
+                raise ValueError(f"Copy key {key!r} in {path} value must be a string")
+            entries[key] = {"mode": mode, "value": value}
+        site_copy[page] = entries
+    return site_copy
+
+
+def _escape_copy_text(value: str) -> str:
+    """Escape a text-mode copy value for HTML insertion (wp-643.39).
+
+    Only `<` and `>` are escaped. Values intentionally carry HTML entities
+    (`&middot;`, `&mdash;`, `&rsquo;`, `&amp;`, `&ldquo;`, ...) verbatim so the
+    rendered page matches the pre-extraction markup; escaping `&` would
+    double-escape every entity. Injected `<script>`-style tags are still
+    neutralized because their angle brackets become inert text.
+    """
+    return value.replace("<", "&lt;").replace(">", "&gt;")
+
+
+_TERM_TOKEN_RE = re.compile(r"\{\{term:([^{}]+)\}\}")
+
+
+def _substitute_copy_terms(value: str, term_map: dict[str, str]) -> str:
+    """Resolve `{{term:Label}}` tokens in an inline copy value to tooltip buttons."""
+
+    def _replace(match: re.Match[str]) -> str:
+        label = match.group(1)
+        if label not in term_map:
+            raise KeyError(
+                f"Inline copy references unknown term token {{{{{label}}}}} "
+                f"(known labels: {', '.join(sorted(term_map))})"
+            )
+        return term_map[label]
+
+    return _TERM_TOKEN_RE.sub(_replace, value)
+
+
+def _copy_attr(manifest: dict[str, Any], page: str, key: str, mode: str) -> str:
+    """Return the Founder Mode stamp attributes for `<page>.<key>` and record them.
+
+    wp-643.39 (Founder Mode Phase 1): every stamped element carries
+    `data-copy-key` / `data-copy-mode`, and `manifest` records the full key map
+    emitted as `copy-manifest.json`, which Phase 2 server-side copy editing
+    validates against.
+    """
+    full_key = f"{page}.{key}"
+    manifest[full_key] = {
+        "file": f"site/content/{page}.json",
+        "page": page,
+        "key": key,
+        "mode": mode,
+    }
+    return f' data-copy-key="{full_key}" data-copy-mode="{mode}"'
+
+
+def _page_copy_stamper(
+    page: str,
+    copy: dict[str, dict[str, str]],
+    manifest: dict[str, Any],
+    term_map: dict[str, str],
+) -> Callable[..., str]:
+    """Return a `stamped(tag, key, *, attrs="") -> str` renderer for one page (wp-643.39).
+
+    The helper looks the key up in `copy`, renders its value (escaping text-mode
+    values, substituting `{{term:...}}` tokens in inline values), records the
+    manifest entry via `_copy_attr`, and wraps the result in the element tag with
+    any caller-provided attributes preserved ahead of the copy attributes.
+    """
+
+    def stamped(tag: str, key: str, *, attrs: str = "") -> str:
+        entry = copy[key]
+        mode = entry["mode"]
+        value = entry["value"]
+        if mode == "inline":
+            rendered = _substitute_copy_terms(value, term_map)
+        else:
+            rendered = _escape_copy_text(value)
+        attr_prefix = f" {attrs}" if attrs else ""
+        return f"<{tag}{attr_prefix}{_copy_attr(manifest, page, key, mode)}>{rendered}</{tag}>"
+
+    return stamped
+
+
 def _render_landing_page(
     posts: list[BlogPost],
     docs: list[DocPage],
     *,
     base_url: str = DEFAULT_SITE_BASE_URL,
     ticker_seed: dict[str, Any] | None = None,
+    copy: dict[str, dict[str, str]] | None = None,
+    copy_manifest: dict[str, Any] | None = None,
 ) -> str:
     resolved_ticker = ticker_seed if ticker_seed is not None else _compute_ticker_seed()
     ticker_html = _render_commit_ticker(resolved_ticker)
@@ -2161,36 +2286,63 @@ def _render_landing_page(
         href="/docs/concepts/decentralized-federation",
     )
 
+    # Founder Mode Phase 1 (wp-643.39): editable copy comes from
+    # site/content/landing.json; `{{term:Label}}` tokens in inline values resolve to
+    # the tooltip buttons above, which stay defined here.
+    term_map = {
+        "Runtime": term_runtime,
+        "sovereignty": term_sovereignty,
+        "sovereign": term_sovereign,
+        "Frontier cloud": term_frontier_cloud_cap,
+        "open-weight": term_open_weight,
+        "tokens": term_tokens,
+        "token": term_token,
+        "harness": term_harness,
+        "Agent OS": term_agent_os,
+        "local silicon": term_local_silicon,
+        "decentralized federation": term_federation,
+        "idle compute": term_idle_compute,
+    }
+    if copy is None:
+        copy = _load_site_copy(DEFAULT_CONTENT_DIR)["landing"]
+    if copy_manifest is None:
+        copy_manifest = {}
+    stamped = _page_copy_stamper("landing", copy, copy_manifest, term_map)
+
+    # NOTE (wp-643.39): a few elements below stay hardcoded on purpose because
+    # tests/test_website_core.py pins their exact literal markup: the hero <h1>
+    # (`<h1>AI Is Power. <em>Own the ...Runtime...</em>...</h1>`), the .index-gutter
+    # divs / .index-src spans, the TOC rail links, and the product-shot figures
+    # (shared `_render_product_shot_figure` component). Everything else editable
+    # comes from site/content/landing.json via `stamped(...)`.
     body = f"""
     <section class="ed-hero">
       <div class="container">
         <div class="masthead-dateline">
           <span class="masthead-rule" aria-hidden="true"></span>
-          <span>Open-Weight Sovereignty &middot; What, Why &amp; How &middot; Early Access</span>
+          {stamped("span", "masthead.dateline")}
         </div>
         <h1>AI Is Power. <em>Own the {term_runtime}.</em> Build on Your Own Iron.</h1>
-        <p class="ed-hero-deck">
-          {term_frontier_cloud_cap} labs want you renting intelligence by the {term_token} inside walled browser boxes &mdash; and lobbying to lock local {term_open_weight} models out of everyday hands. Independent builders are going the other way: running {term_sovereign}, provider-agnostic agent systems on hardware nobody can revoke.
-        </p>
+        {stamped("p", "hero.deck", attrs='class="ed-hero-deck"')}
 
         <div class="meta-ledger">
           <div class="meta-row">
-            <span class="meta-key">Overview</span>
-            <span><strong>What, Why &amp; How</strong> <span class="meta-sep">&middot;</span> Built from daily multi-agent engineering &mdash; {term_open_weight} models, deterministic rails, and an {term_agent_os} <span class="meta-sep">&middot;</span> 6 min read</span>
+            {stamped("span", "hero.meta.overview_key", attrs='class="meta-key"')}
+            {stamped("span", "hero.meta.overview_value")}
           </div>
           <div class="meta-row">
-            <span class="meta-key">Runs On</span>
-            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>Whaddya got? (free local &middot; any VRAM, any RAM)</span>
+            {stamped("span", "hero.meta.runs_on_key", attrs='class="meta-key"')}
+            {stamped("span", "hero.meta.local", attrs='class="meta-local"')}
             <span class="meta-sep">|</span>
-            <span class="meta-providers">Claude Code <span class="meta-sep">&middot;</span> Gemini / Antigravity <span class="meta-sep">&middot;</span> Codex CLI <span class="meta-sep">&middot;</span> OpenRouter</span>
+            {stamped("span", "hero.meta.providers", attrs='class="meta-providers"')}
           </div>
         </div>
 
         {ticker_html}
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="#early-access">Join Early Access Community &rarr;</a>
-          <a class="btn-link-rule" href="#essay-start">See What, Why &amp; How &darr;</a>
+          {stamped("a", "hero.action.primary", attrs='class="btn btn-primary" href="#early-access"')}
+          {stamped("a", "hero.action.secondary", attrs='class="btn-link-rule" href="#essay-start"')}
         </div>
       </div>
     </section>
@@ -2213,61 +2365,57 @@ def _render_landing_page(
         </aside>
 
         <article class="essay measure">
-          <p class="sec-kicker" id="s1">01 // What WolfePack Is</p>
-          <h2>Local Silicon, Deterministic Rails, and Software You Actually Own</h2>
-          <p>
-            Most writing about AI comes from two extremes: frontier-lab marketing telling you to surrender your entire workflow to a single hosted API, or breathless hype threads treating a chat box like magic. Neither helps an actual builder who wants speed, rigor, and control.
-          </p>
-          <p>
-            WolfePack grew out of running real shipping sprints on our own hardware &mdash; pairing free {term_open_weight} models on {term_local_silicon} with a durable {term_harness}: explicit file contracts, git-native task graphs, and human-owned governance gates. Cloud APIs earn their keep when a hard problem genuinely calls for frontier reasoning; they should never own your factory floor.
-          </p>
+          {stamped("p", "s1.kicker", attrs='class="sec-kicker" id="s1"')}
+          {stamped("h2", "s1.heading")}
+          {stamped("p", "s1.para1")}
+          {stamped("p", "s1.para2")}
 
           <section class="packaged-box" aria-labelledby="packaged-heading">
             <div class="packaged-head">
-              <span class="packaged-kicker">What Comes Packaged</span>
-              <h3 id="packaged-heading" class="packaged-title">Six Bundled Pieces Ready Out of the Box</h3>
+              {stamped("span", "packaged.kicker", attrs='class="packaged-kicker"')}
+              {stamped("h3", "packaged.heading", attrs='id="packaged-heading" class="packaged-title"')}
             </div>
             <ol class="packaged-grid">
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">01</span>
                 <div class="packaged-item-body">
-                  <strong>WolfeDen Command Post</strong>
-                  <span>Desktop Web, Mobile Companion &amp; Windows Desktop shell</span>
+                  {stamped("strong", "packaged.item1.title")}
+                  {stamped("span", "packaged.item1.sub")}
                 </div>
               </li>
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">02</span>
                 <div class="packaged-item-body">
-                  <strong><code>howl</code> CLI &amp; Multi-Provider Harness</strong>
-                  <span>Unified runner across Claude Code, Gemini/Antigravity, Codex CLI &amp; OpenRouter</span>
+                  {stamped("strong", "packaged.item2.title")}
+                  {stamped("span", "packaged.item2.sub")}
                 </div>
               </li>
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">03</span>
                 <div class="packaged-item-body">
-                  <strong>Local-First Model Routing &amp; Frontier Failover</strong>
-                  <span>Free local silicon first with automatic cloud surge &amp; failover</span>
+                  {stamped("strong", "packaged.item3.title")}
+                  {stamped("span", "packaged.item3.sub")}
                 </div>
               </li>
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">04</span>
                 <div class="packaged-item-body">
-                  <strong>Beads Task DAG &amp; Zero-Wake Initiative Channels</strong>
-                  <span>Git-native dependency graphs and log-first channels</span>
+                  {stamped("strong", "packaged.item4.title")}
+                  {stamped("span", "packaged.item4.sub")}
                 </div>
               </li>
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">05</span>
                 <div class="packaged-item-body">
-                  <strong>Skills, Standing Rules &amp; 4-Zone Plugin System</strong>
-                  <span>Cross-provider playbooks and modular extensibility without forking core</span>
+                  {stamped("strong", "packaged.item5.title")}
+                  {stamped("span", "packaged.item5.sub")}
                 </div>
               </li>
               <li class="packaged-item">
                 <span class="packaged-num" aria-hidden="true">06</span>
                 <div class="packaged-item-body">
-                  <strong>Project Packs &amp; Cross-Project Bridge</strong>
-                  <span>Write-fenced repo business units with audited <code>#bridge</code> memos &amp; dispatches</span>
+                  {stamped("strong", "packaged.item6.title")}
+                  {stamped("span", "packaged.item6.sub")}
                 </div>
               </li>
             </ol>
@@ -2275,65 +2423,51 @@ def _render_landing_page(
 
           <aside class="dossier-note kindred-note" aria-label="Kindred reading">
             <div class="dossier-head">
-              <span class="dossier-name">Kindred Reading <span class="dossier-role">&middot; Parallel independent thinking</span></span>
-              <span class="dossier-domain"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a> &middot; <a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a></span>
+              {stamped("span", "kindred.name", attrs='class="dossier-name"')}
+              {stamped("span", "kindred.domain", attrs='class="dossier-domain"')}
             </div>
-            <p>
-              Other independent engineers have arrived at remarkably similar conclusions from their own production trenches. Graham Morley writes plain-English essays on local open-source agents, deterministic boundaries, and honest frontier-vs-local trade-offs &mdash; worth reading alongside this guide.
-            </p>
+            {stamped("p", "kindred.para")}
           </aside>
 
           <hr>
-          <p class="sec-kicker" id="s2">02 // Why Local-First Matters</p>
-          <h2>AI Is a Weapon as Much as a Tool &mdash; Don&rsquo;t Hand the Keys to Three Cloud Companies</h2>
-          <p>
-            Let&rsquo;s say out loud what polite industry blogs tiptoe around: <strong>frontier AI isn&rsquo;t just software. It is asymmetric economic and political power.</strong> In the hands of a solo developer or a five-person studio, it levels the playing field against billion-dollar incumbents overnight.
-          </p>
+          {stamped("p", "s2.kicker", attrs='class="sec-kicker" id="s2"')}
+          {stamped("h2", "s2.heading")}
+          {stamped("p", "s2.para1")}
 
           <div class="electricity-callout" role="region" aria-labelledby="electricity-question">
-            <p class="electricity-kicker">The Electricity Question</p>
-            <blockquote id="electricity-question" class="electricity-quote">
-              &ldquo;Would you still pay a utility company for electricity if you had solar panels, batteries, and a generator sitting in your garage?&rdquo;
-            </blockquote>
+            {stamped("p", "electricity.kicker", attrs='class="electricity-kicker"')}
+            {stamped("blockquote", "electricity.quote", attrs='id="electricity-question" class="electricity-quote"')}
             <div class="electricity-beats">
               <div class="electricity-beat">
                 <span class="electricity-num">01</span>
-                <h3>Run everyday work on your own power</h3>
-                <p>Use your laptop, desktop, or Mac for daily drafting, organizing, and coding &mdash; with <strong>zero API fees</strong>, privately, even offline.</p>
+                {stamped("h3", "electricity.beat1.title")}
+                {stamped("p", "electricity.beat1.body")}
               </div>
               <div class="electricity-beat">
                 <span class="electricity-num">02</span>
-                <h3>Rent the grid for heavy surges</h3>
-                <p>Tap frontier clouds like Claude, Gemini, or GPT only when a gnarly architecture or security task truly needs extra horsepower.</p>
+                {stamped("h3", "electricity.beat2.title")}
+                {stamped("p", "electricity.beat2.body")}
               </div>
               <div class="electricity-beat">
                 <span class="electricity-num">03</span>
-                <h3>Never let three utilities outlaw home solar</h3>
-                <p>Keep your workflows, project memory, and habits open and yours &mdash; never locked inside one vendor&rsquo;s walled garden.</p>
+                {stamped("h3", "electricity.beat3.title")}
+                {stamped("p", "electricity.beat3.body")}
               </div>
             </div>
           </div>
 
-          <p>
-            And the frontier cloud companies know it. That is why the same labs collecting per-{term_tokens} rent suddenly lobby for compute thresholds, licensing moats, and <strong>restrictions or outright bans on local open-weight models</strong> in the US and abroad. Wrap it in safety theater all you want &mdash; the effect is identical: concentrate intelligence inside three corporate data centers, meter every thought, reserve the right to throttle your quota, change the rules overnight, or cut off access altogether.
-          </p>
+          {stamped("p", "s2.para2")}
 
           <blockquote class="pullquote">
-            <p class="pullquote-line">
-              &ldquo;If your ability to build depends on an API key someone else can rate-limit, reprice, or outlaw, you don&rsquo;t have a studio &mdash; you have a lease.&rdquo;
-            </p>
-            <p class="pullquote-sub">
-              Running open-weight models on your own GPU isn&rsquo;t a hobbyist quirk. Keeping your skills, memory, task graphs, and execution loops provider-agnostic isn&rsquo;t premature optimization. <strong>It is how independent builders defend their {term_sovereignty}.</strong> Rent frontier models like electricity when you need heavy reasoning &mdash; never let them own your factory floor.
-            </p>
+            {stamped("p", "pullquote.line", attrs='class="pullquote-line"')}
+            {stamped("p", "pullquote.sub", attrs='class="pullquote-sub"')}
           </blockquote>
 
-          <p>
-            You are not fighting this alone. Across garages, home labs, and small indie studios, a growing community of builders is proving that <strong>local silicon + deterministic harnesses + shared open workflows</strong> can out-ship bloated teams while keeping 80%+ of token volume off metered frontier clouds.
-          </p>
+          {stamped("p", "s2.para3")}
 
           <hr>
-          <p class="sec-kicker" id="s3">03 // How WolfePack Works</p>
-          <h2>Four Principles That Cut Through the Frontier-Cloud Spell</h2>
+          {stamped("p", "s3.kicker", attrs='class="sec-kicker" id="s3"')}
+          {stamped("h2", "s3.heading")}
 
           <div class="index-ledger">
             <div class="index-row">
@@ -2342,10 +2476,8 @@ def _render_landing_page(
                 <span class="index-src">Environment</span>
               </div>
               <div class="index-body">
-                <h4>Escape the Sandbox &mdash; Let It Work on Your Computer</h4>
-                <p>
-                  <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> (<a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a>) Real leverage starts when agents share files on disk, run deterministic scripts for exact work, and load persistent skills instead of making you re-explain your standards every session. <strong>The setup is the point.</strong>
-                </p>
+                {stamped("h4", "s3.principle1.title")}
+                {stamped("p", "s3.principle1.body")}
               </div>
             </div>
 
@@ -2355,10 +2487,8 @@ def _render_landing_page(
                 <span class="index-src">Economics</span>
               </div>
               <div class="index-body">
-                <h4>Local Inference Wins Whenever Control Matters</h4>
-                <p>
-                  Frontier APIs trade your data, your unit economics, and your autonomy for convenience. Local open-weight models win on <strong>sovereignty, near-zero marginal cost at volume, and offline independence</strong> &mdash; and you don&rsquo;t have to pick one. Smart architectures route every task to the cheapest model capable of doing it cleanly.
-                </p>
+                {stamped("h4", "s3.principle2.title")}
+                {stamped("p", "s3.principle2.body")}
               </div>
             </div>
 
@@ -2368,10 +2498,8 @@ def _render_landing_page(
                 <span class="index-src">Governance</span>
               </div>
               <div class="index-body">
-                <h4>Own the Runtime, Rent the Model</h4>
-                <p>
-                  Models are interchangeable commodities. What you must own is the deterministic harness around them: file-layer contracts, local credentials that never leave your box, explicit human approval gates, and immutable audit trails so non-deterministic models never act unchecked.
-                </p>
+                {stamped("h4", "s3.principle3.title")}
+                {stamped("p", "s3.principle3.body")}
               </div>
             </div>
 
@@ -2381,47 +2509,39 @@ def _render_landing_page(
                 <span class="index-src">Craft</span>
               </div>
               <div class="index-body">
-                <h4>Typing Gets Free &mdash; Architecture &amp; Verification Win</h4>
-                <p>
-                  <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> (<a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a>) When scaffolding, migrations, and codebase tracing collapse from hours to minutes, the real game becomes context discipline, sharp diffs, and independent review &mdash; not blindly spraying unverified code.
-                </p>
+                {stamped("h4", "s3.principle4.title")}
+                {stamped("p", "s3.principle4.body")}
               </div>
             </div>
           </div>
 
           <div class="s3-glue" aria-label="From principles to living open-source Agent OS">
-            <p class="s3-bridge-copy">
-              Those four principles only hold if your tooling compounds with every sprint instead of rotting into brittle prompts. Below, you will see how a single local harness grows into a full <strong>Agent OS</strong> &mdash; backed by closed-loop self-improvement, an inspectable open-source codebase, and a clean plugin boundary that lets you adapt everything without forking core.
-            </p>
+            {stamped("p", "s3.glue", attrs='class="s3-bridge-copy"')}
             <div class="s3-pillars">
               <div class="s3-pillar">
-                <span class="s3-pillar-tag">Self-Improvement</span>
-                <h3>Compounds After Every Sprint</h3>
-                <p>Harness retrospectives (<code>/retro</code>) turn every real slip into living Skills, Standing Rules, and compounding local memory synced across providers.</p>
+                {stamped("span", "s3.pillar1.tag", attrs='class="s3-pillar-tag"')}
+                {stamped("h3", "s3.pillar1.title")}
+                {stamped("p", "s3.pillar1.body")}
               </div>
               <div class="s3-pillar">
-                <span class="s3-pillar-tag">Open-Source Repo</span>
-                <h3>Audit Every Line Yourself</h3>
-                <p>No black-box cloud magic or hidden prompt tax. <a class="s3-repo-link" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">Inspect the full open-source repository on GitHub &rarr;</a></p>
+                {stamped("span", "s3.pillar2.tag", attrs='class="s3-pillar-tag"')}
+                {stamped("h3", "s3.pillar2.title")}
+                {stamped("p", "s3.pillar2.body")}
               </div>
               <div class="s3-pillar">
-                <span class="s3-pillar-tag">4-Zone Plugin System</span>
-                <h3>Extend Without Forking Core</h3>
-                <p>Plug custom UI surfaces, API routes, harness hooks, and provider adapters straight into WolfeDen&rsquo;s four clean extension zones.</p>
+                {stamped("span", "s3.pillar3.tag", attrs='class="s3-pillar-tag"')}
+                {stamped("h3", "s3.pillar3.title")}
+                {stamped("p", "s3.pillar3.body")}
               </div>
             </div>
           </div>
 
           <hr>
           <section id="architecture" class="essay-anchor" aria-labelledby="s4-heading">
-            <p class="sec-kicker" id="s4">04 // From Local Harness to Agent OS</p>
-            <h2 id="s4-heading">A Single Harness Is Step One. Running a Real Operation Takes an <em>Agent OS</em>.</h2>
-            <p>
-              Moving from a browser chat box to a local harness is the first big leap. Once you live inside that workflow across multiple repos, models, and overnight sprints, a deeper problem hits: <em>one agent in one terminal doesn&rsquo;t scale when you&rsquo;re shipping real products.</em> You hit context bloat, silent dropped tasks on compaction, GPU contention, quota burnouts, and cross-repo chaos.
-            </p>
-            <p>
-              That is why we built <strong>WolfePack &amp; WolfeDen</strong> &mdash; not another chat wrapper, and not a cloud vendor trap, but a local-first, multi-provider <strong>Agent OS</strong> engineered from 8 years of Airbnb production infrastructure lessons (<em>&ldquo;we provide the Lego blocks, you build the castle&rdquo;</em>).
-            </p>
+            {stamped("p", "s4.kicker", attrs='class="sec-kicker" id="s4"')}
+            {stamped("h2", "s4.heading", attrs='id="s4-heading"')}
+            {stamped("p", "s4.para1")}
+            {stamped("p", "s4.para2")}
 
             <div class="ledger-table-wrap">
               <table class="ledger-table">
@@ -2465,131 +2585,113 @@ def _render_landing_page(
 
           <hr>
           <section id="federation" class="federation-section essay-anchor" aria-labelledby="federation-heading">
-            <p class="sec-kicker">North-Star Roadmap // The Populist Data Center</p>
-            <h2 id="federation-heading">Millions of Idle Machines. One <em>Populist Data Center</em>. Zero Planet-Cookers.</h2>
-            <p>
-              Owning the runtime on one desk is the foothold. Our north-star ambition is bigger: <strong>{term_federation}</strong> &mdash; letting individuals and small teams opt in to pool their {term_idle_compute} into a collective, people-owned data center where contributors earn compute credits and keep AI out of a three-company monopoly.
-            </p>
-            <p>
-              The silicon is already built. Millions of GPUs, Macs, and workstations sit idle 18+ hours a day inside homes, garages, and studios. Putting existing consumer hardware to work &mdash; paired with rooftop solar, home batteries, and residential grid footprints &mdash; beats bulldozing farmland, draining municipal water tables, and erecting gigawatt planet-cooker hyperscaler mega-datacenters just to rent intelligence back to us by the token.
-            </p>
+            {stamped("p", "federation.kicker", attrs='class="sec-kicker"')}
+            {stamped("h2", "federation.heading", attrs='id="federation-heading"')}
+            {stamped("p", "federation.para1")}
+            {stamped("p", "federation.para2")}
 
             <div class="federation-pillars" role="list" aria-label="Populist data center principles">
               <div class="federation-pillar" role="listitem">
-                <span class="federation-pillar-num">01 // Idle Silicon</span>
-                <h3>Use the Iron Already Built</h3>
-                <p>Desktop GPUs, Macs, and studio rigs sit quiet most of the day. Opt-in pooling turns already-manufactured hardware into shared capacity without pouring a single yard of concrete.</p>
+                {stamped("span", "federation.pillar1.num", attrs='class="federation-pillar-num"')}
+                {stamped("h3", "federation.pillar1.title")}
+                {stamped("p", "federation.pillar1.body")}
               </div>
               <div class="federation-pillar" role="listitem">
-                <span class="federation-pillar-num">02 // Clean Footprint</span>
-                <h3>No Drained Water Tables</h3>
-                <p>Distributed workloads run on existing home power, rooftop solar, and home batteries &mdash; sparing farmland, municipal aquifers, and strained grids from gigawatt hyperscaler warehouses.</p>
+                {stamped("span", "federation.pillar2.num", attrs='class="federation-pillar-num"')}
+                {stamped("h3", "federation.pillar2.title")}
+                {stamped("p", "federation.pillar2.body")}
               </div>
               <div class="federation-pillar" role="listitem">
-                <span class="federation-pillar-num">03 // People-Owned</span>
-                <h3>Credits Over Corporate Rent</h3>
-                <p>Contributors trade spare cycles for compute credits when they need heavier bursts &mdash; building a resilient commons that no boardroom can throttle, reprice, or outlaw overnight.</p>
+                {stamped("span", "federation.pillar3.num", attrs='class="federation-pillar-num"')}
+                {stamped("h3", "federation.pillar3.title")}
+                {stamped("p", "federation.pillar3.body")}
               </div>
             </div>
 
             <div class="federation-roadmap" role="region" aria-label="Federation roadmap: available today versus building next">
               <div class="federation-stage is-today">
                 <div class="federation-stage-head">
-                  <span class="federation-stage-tag">Available Today</span>
-                  <span class="federation-stage-status">Shipped</span>
+                  {stamped("span", "federation.stage_today.tag", attrs='class="federation-stage-tag"')}
+                  {stamped("span", "federation.stage_today.status", attrs='class="federation-stage-status"')}
                 </div>
-                <p class="federation-stage-title">Your Machine + Your Private LAN</p>
-                <p class="federation-stage-copy">Run free local inference on RTX GPUs, Macs, and laptops you own, and route jobs over private LAN PackWire compute between your own boxes &mdash; zero cloud landlord in the loop.</p>
+                {stamped("p", "federation.stage_today.title", attrs='class="federation-stage-title"')}
+                {stamped("p", "federation.stage_today.copy", attrs='class="federation-stage-copy"')}
               </div>
               <div class="federation-stage is-next">
                 <div class="federation-stage-head">
-                  <span class="federation-stage-tag">Building Next</span>
-                  <span class="federation-stage-status">North-Star Roadmap</span>
+                  {stamped("span", "federation.stage_next.tag", attrs='class="federation-stage-tag"')}
+                  {stamped("span", "federation.stage_next.status", attrs='class="federation-stage-status"')}
                 </div>
-                <p class="federation-stage-title">Opt-In Encrypted Peer Federation</p>
-                <p class="federation-stage-copy">End-to-end encrypted task routing across independent builders, verifiable worker proofs, and fair compute-credit settlement. <strong>Public federation is not live or GA yet</strong> &mdash; it is the horizon we are engineering toward openly.</p>
+                {stamped("p", "federation.stage_next.title", attrs='class="federation-stage-title"')}
+                {stamped("p", "federation.stage_next.copy", attrs='class="federation-stage-copy"')}
               </div>
             </div>
 
-            <blockquote class="federation-thesis">
-              &ldquo;The future of AI doesn&rsquo;t need another ten-acre warehouse boiling a river. It needs millions of builders opting in to share the iron already humming on their desks.&rdquo;
-            </blockquote>
+            {stamped("blockquote", "federation.thesis", attrs='class="federation-thesis"')}
           </section>
 
           <hr>
-          <p class="sec-kicker" id="s5">05 // Updated Architecture &amp; Beta Nuances</p>
-          <h2>Hybrid Delegation: Right-Sized Command Without Middle-Management Bloat</h2>
-          <p>
-            Early multi-agent setups made a classic mistake: forcing every tiny 2-line fix through layers of manager agents that burned frontier tokens talking to each other. Our production workflow evolved into <strong>Hybrid Delegation</strong> &mdash; keeping frontier brains on strategy and review while routing execution straight to <strong>free local silicon</strong>:
-          </p>
+          {stamped("p", "s5.kicker", attrs='class="sec-kicker" id="s5"')}
+          {stamped("h2", "s5.heading")}
+          {stamped("p", "s5.para")}
 
           <div class="command-spine">
             <div class="spine-row is-ember">
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
-                <div class="spine-role">Human CEO</div>
-                <div class="spine-sub">Tier-3 Sovereign</div>
+                {stamped("div", "spine.human_ceo.role", attrs='class="spine-role"')}
+                {stamped("div", "spine.human_ceo.sub", attrs='class="spine-sub"')}
               </div>
-              <div class="spine-desc">
-                Holds absolute server-side veto over secrets, production deploys, billing, and model-stack switches. Reviews clean HTML decision cards and live telemetry from desktop, iPad, or phone (70ms loads).
-              </div>
+              {stamped("div", "spine.human_ceo.desc", attrs='class="spine-desc"')}
             </div>
 
             <div class="spine-row">
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
-                <div class="spine-role">Den Lead (L4)</div>
-                <div class="spine-sub">Portfolio Meta-Alpha</div>
+                {stamped("div", "spine.den_lead.role", attrs='class="spine-role"')}
+                {stamped("div", "spine.den_lead.sub", attrs='class="spine-sub"')}
               </div>
-              <div class="spine-desc">
-                Portfolio-wide read visibility across all repos, cross-project <code>#bridge</code> coordination, and Tier-2 unblocking &mdash; while respecting every Project Pack&rsquo;s sovereignty.
-              </div>
+              {stamped("div", "spine.den_lead.desc", attrs='class="spine-desc"')}
             </div>
 
             <div class="spine-row">
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
-                <div class="spine-role">Project Alphas</div>
-                <div class="spine-sub">Lead + Specialist Seats</div>
+                {stamped("div", "spine.project_alphas.role", attrs='class="spine-role"')}
+                {stamped("div", "spine.project_alphas.sub", attrs='class="spine-sub"')}
               </div>
-              <div class="spine-desc">
-                Own architecture, git-native Beads graphs, and final sign-off. <strong>For focused 1&ndash;3 file tasks, Alphas delegate directly to free local Pups</strong> &mdash; zero extra coordinator hop, zero wasted context.
-              </div>
+              {stamped("div", "spine.project_alphas.desc", attrs='class="spine-desc"')}
             </div>
 
             <div class="spine-row is-highlight">
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
-                <div class="spine-role"><a href="/docs/concepts/beta">Betas</a></div>
-                <div class="spine-sub">Scoped Epic Coordinators &middot; Updated</div>
+                {stamped("div", "spine.betas.role", attrs='class="spine-role"')}
+                {stamped("div", "spine.betas.sub", attrs='class="spine-sub"')}
               </div>
-              <div class="spine-desc">
-                <strong>Not a mandatory middle layer on every ticket.</strong> Betas step in specifically for <strong>multi-PR epics and parallel git-worktree streams</strong> (strictly capped at <code>&le; 2</code> Betas per pack so they never burn quota or crowd local GPU slots). They absorb noisy test/build loops, unblock Pups in place without losing context, run independent reviews, archive automatically on merge, and park cleanly in Low-Spend Mode.
-              </div>
+              {stamped("div", "spine.betas.desc", attrs='class="spine-desc"')}
             </div>
 
             <div class="spine-row is-sage">
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
-                <div class="spine-role">Pups &amp; Reviewers</div>
-                <div class="spine-sub">Free Local-First &middot; 2B / 2R</div>
+                {stamped("div", "spine.pups.role", attrs='class="spine-role"')}
+                {stamped("div", "spine.pups.sub", attrs='class="spine-sub"')}
               </div>
-              <div class="spine-desc">
-                Bounded single-worktree builders and read-only reviewers running <strong>local open-weight models</strong> (like Qwen4-35B-A3B) on any VRAM or unified RAM you have &mdash; from a laptop to an RTX 5090 or Mac Studio &mdash; with <strong>zero API fees</strong>, plus low-cost Flash clouds when you want extra lanes. On larger rigs, slots split into 2 Builders + 2 Reviewers with zero KV thrash; cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
-              </div>
+              {stamped("div", "spine.pups.desc", attrs='class="spine-desc"')}
             </div>
           </div>
 
           <div class="route-split">
             <div class="route-track">
-              <div class="route-track-lbl">Fast Path &middot; 1&ndash;3 Files</div>
-              <div class="route-track-path">Alpha &rarr; Free Local Pup &rarr; Merge</div>
-              <div class="route-track-note">Direct dispatch with zero middle-management hop or frontier token overhead.</div>
+              {stamped("div", "route.fast.label", attrs='class="route-track-lbl"')}
+              {stamped("div", "route.fast.path", attrs='class="route-track-path"')}
+              {stamped("div", "route.fast.note", attrs='class="route-track-note"')}
             </div>
             <div class="route-track epic">
-              <div class="route-track-lbl">Epic Path &middot; Multi-PR / Parallel Worktrees</div>
-              <div class="route-track-path">Alpha &rarr; Beta (&le;2) &rarr; Pups &amp; Reviewers</div>
-              <div class="route-track-note">Absorbs build/test loops in isolated branches, then auto-archives on merge.</div>
+              {stamped("div", "route.epic.label", attrs='class="route-track-lbl"')}
+              {stamped("div", "route.epic.path", attrs='class="route-track-path"')}
+              {stamped("div", "route.epic.note", attrs='class="route-track-note"')}
             </div>
           </div>
         </article>
@@ -2600,38 +2702,38 @@ def _render_landing_page(
       <div class="container">
         <div class="band-head">
           <div>
-            <p class="sec-kicker">Pick Your Starting Point</p>
-            <h2 id="user-stories-heading">Which Best Describes You?</h2>
+            {stamped("p", "stories.kicker", attrs='class="sec-kicker"')}
+            {stamped("h2", "stories.heading", attrs='id="user-stories-heading"')}
           </div>
-          <p>Whether this is your very first day with AI or you already build agent tools from scratch, pick the tab that sounds most like you.</p>
+          {stamped("p", "stories.intro")}
         </div>
 
         <div class="story-tabs" role="tablist" aria-label="Which best describes you?">
           <button type="button" role="tab" id="story-tab-newcomer" class="story-tab is-active" aria-selected="true" aria-controls="story-panel-newcomer" tabindex="0">
             <span class="story-tab-num">01</span>
-            <span class="story-tab-title">Never used AI</span>
-            <span class="story-tab-sub">And uneasy about the future</span>
+            {stamped("span", "stories.newcomer.tab_title", attrs='class="story-tab-title"')}
+            {stamped("span", "stories.newcomer.tab_sub", attrs='class="story-tab-sub"')}
           </button>
           <button type="button" role="tab" id="story-tab-chat" class="story-tab" aria-selected="false" aria-controls="story-panel-chat" tabindex="-1">
             <span class="story-tab-num">02</span>
-            <span class="story-tab-title">Dabbled with ChatGPT or Claude</span>
-            <span class="story-tab-sub">Ready to move beyond chat tabs</span>
+            {stamped("span", "stories.chat.tab_title", attrs='class="story-tab-title"')}
+            {stamped("span", "stories.chat.tab_sub", attrs='class="story-tab-sub"')}
           </button>
           <button type="button" role="tab" id="story-tab-simple" class="story-tab" aria-selected="false" aria-controls="story-panel-simple" tabindex="-1">
             <span class="story-tab-num">03</span>
-            <span class="story-tab-title">Running a simple agent setup</span>
-            <span class="story-tab-sub">Tired of babysitting terminals</span>
+            {stamped("span", "stories.simple.tab_title", attrs='class="story-tab-title"')}
+            {stamped("span", "stories.simple.tab_sub", attrs='class="story-tab-sub"')}
           </button>
           <button type="button" role="tab" id="story-tab-harness" class="story-tab" aria-selected="false" aria-controls="story-panel-harness" tabindex="-1">
             <span class="story-tab-num">04</span>
-            <span class="story-tab-title">Building my own AI harness</span>
-            <span class="story-tab-sub">Skip reinventing the plumbing</span>
+            {stamped("span", "stories.harness.tab_title", attrs='class="story-tab-title"')}
+            {stamped("span", "stories.harness.tab_sub", attrs='class="story-tab-sub"')}
           </button>
         </div>
 
         <div class="story-panels">
           <div role="tabpanel" id="story-panel-newcomer" class="story-panel" aria-labelledby="story-tab-newcomer">
-            <p class="story-panel-lead">You do not have to trust a giant tech company &mdash; or become a programmer overnight &mdash; to benefit from AI safely.</p>
+            {stamped("p", "stories.newcomer.lead", attrs='class="story-panel-lead"')}
             <div class="story-columns">
               <div class="story-col">
                 <p class="story-col-label">Where you are today</p>
@@ -2649,7 +2751,7 @@ def _render_landing_page(
           </div>
 
           <div role="tabpanel" id="story-panel-chat" class="story-panel" aria-labelledby="story-tab-chat" hidden>
-            <p class="story-panel-lead">AI already saves you time in a browser window &mdash; now stop re-explaining your whole project every morning.</p>
+            {stamped("p", "stories.chat.lead", attrs='class="story-panel-lead"')}
             <div class="story-columns">
               <div class="story-col">
                 <p class="story-col-label">Where you are today</p>
@@ -2667,7 +2769,7 @@ def _render_landing_page(
           </div>
 
           <div role="tabpanel" id="story-panel-simple" class="story-panel" aria-labelledby="story-tab-simple" hidden>
-            <p class="story-panel-lead">One agent in a terminal is great until two run at once and eat your weekly cloud quota before lunch.</p>
+            {stamped("p", "stories.simple.lead", attrs='class="story-panel-lead"')}
             <div class="story-columns">
               <div class="story-col">
                 <p class="story-col-label">Where you are today</p>
@@ -2685,7 +2787,7 @@ def _render_landing_page(
           </div>
 
           <div role="tabpanel" id="story-panel-harness" class="story-panel" aria-labelledby="story-tab-harness" hidden>
-            <p class="story-panel-lead">Spend your engineering hours on your product &mdash; not rewriting compaction recovery, review loops, and worktree glue.</p>
+            {stamped("p", "stories.harness.lead", attrs='class="story-panel-lead"')}
             <div class="story-columns">
               <div class="story-col">
                 <p class="story-col-label">Where you are today</p>
@@ -2709,10 +2811,10 @@ def _render_landing_page(
       <div class="container">
         <div class="band-head">
           <div>
-            <p class="sec-kicker">Inside WolfeDen // Live Interface</p>
-            <h2 id="product-preview-heading">One Sovereign Command Post Across Desktop, iPad, and iPhone</h2>
+            {stamped("p", "preview.kicker", attrs='class="sec-kicker"')}
+            {stamped("h2", "preview.heading", attrs='id="product-preview-heading"')}
           </div>
-          <p>Real screenshots from WolfeDen demo mode. Toggle Dark or Light theme in the header to compare both palettes live.</p>
+          {stamped("p", "preview.intro")}
         </div>
 
         <div class="product-shot-showcase">
@@ -2722,7 +2824,7 @@ def _render_landing_page(
             {fleet_fig}
           </div>
           <div class="product-shot-device-group">
-            <p class="product-shot-label">FIG 04 // IPAD &amp; IPHONE</p>
+            {stamped("p", "preview.fig04_label", attrs='class="product-shot-label"')}
             <div class="product-shot-device-grid">
               {ipad_fig}
               {mobile_fig}
@@ -2736,36 +2838,36 @@ def _render_landing_page(
       <div class="container">
         <div class="band-head">
           <div>
-            <p class="sec-kicker">06 // Proof Over Hype</p>
-            <h2 id="benchmarks-heading">Verified Production Benchmarks</h2>
+            {stamped("p", "benchmarks.kicker", attrs='class="sec-kicker"')}
+            {stamped("h2", "benchmarks.heading", attrs='id="benchmarks-heading"')}
           </div>
-          <p>Real numbers from our own daily shipping sprints &mdash; proving deterministic tools + local silicon beat blind cloud burn.</p>
+          {stamped("p", "benchmarks.intro")}
         </div>
 
         <div class="telemetry-strip">
           <div class="stat-cell">
             <span class="stat-val">96.2%</span>
-            <span class="stat-lbl">Context Savings</span>
+            {stamped("span", "benchmarks.stat1_label", attrs='class="stat-lbl"')}
             <span class="stat-det">175k &rarr; 6.7k tok via deterministic source-index + codeexec</span>
           </div>
           <div class="stat-cell sage">
             <span class="stat-val">99.75%</span>
-            <span class="stat-lbl">Local GPU Accuracy</span>
+            {stamped("span", "benchmarks.stat2_label", attrs='class="stat-lbl"')}
             <span class="stat-det">$231.53 in cloud API fees avoided across 63 RTX 5090 runs</span>
           </div>
           <div class="stat-cell teal">
             <span class="stat-val">70ms</span>
-            <span class="stat-lbl">Remote Cockpit</span>
+            {stamped("span", "benchmarks.stat3_label", attrs='class="stat-lbl"')}
             <span class="stat-det">100&times; faster session scans on phone &amp; iPad</span>
           </div>
           <div class="stat-cell">
             <span class="stat-val">0s</span>
-            <span class="stat-lbl">Alpha Blocking</span>
+            {stamped("span", "benchmarks.stat4_label", attrs='class="stat-lbl"')}
             <span class="stat-det">Fire-and-forget async delegation with warm idle bells</span>
           </div>
           <div class="stat-cell sage">
             <span class="stat-val">7.4s</span>
-            <span class="stat-lbl">Zero-Force Pulse</span>
+            {stamped("span", "benchmarks.stat5_label", attrs='class="stat-lbl"')}
             <span class="stat-det">Clock-aligned self-restart with zero dropped runs</span>
           </div>
         </div>
@@ -2775,30 +2877,28 @@ def _render_landing_page(
     <section id="early-access" class="community-band" aria-labelledby="waitlist-heading">
       <div class="container waitlist-grid">
         <div>
-          <p class="sec-kicker">07 // Join the Sovereign Builder Community</p>
-          <h2 id="waitlist-heading" class="community-title">Keep the Keys. Share the Playbook. Build Without Permission.</h2>
-          <p class="community-copy">
-            We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves. Whether you&rsquo;re running a laptop GPU, a Mac Studio, an RTX 5090, or juggling multi-provider quotas across Claude, Gemini, and Codex &mdash; come help shape an open, sovereign Agent OS.
-          </p>
+          {stamped("p", "early.kicker", attrs='class="sec-kicker"')}
+          {stamped("h2", "early.heading", attrs='id="waitlist-heading" class="community-title"')}
+          {stamped("p", "early.copy", attrs='class="community-copy"')}
 
           <div class="reading-index">
             <a class="reading-row" href="/blog">
-              <span><span class="reading-title">Engineering Blog</span><span class="reading-meta">{len(posts)} real sprint stories &amp; retros</span></span>
+              <span>{stamped("span", "early.reading_blog_title", attrs='class="reading-title"')}<span class="reading-meta">{len(posts)} real sprint stories &amp; retros</span></span>
               <span class="reading-arrow">Read &rarr;</span>
             </a>
             <a class="reading-row" href="/docs">
-              <span><span class="reading-title">Field Guide &amp; Concepts</span><span class="reading-meta">{len(docs)} guides &middot; Architecture, Hybrid Pack &amp; permissions</span></span>
+              <span>{stamped("span", "early.reading_docs_title", attrs='class="reading-title"')}<span class="reading-meta">{len(docs)} guides &middot; Architecture, Hybrid Pack &amp; permissions</span></span>
               <span class="reading-arrow">Explore &rarr;</span>
             </a>
             <a class="reading-row" href="/founder">
-              <span><span class="reading-title">Founder Story</span><span class="reading-meta">Harvard CS &middot; Airbnb CI/CD &rarr; WolfeDen ADLC</span></span>
+              <span>{stamped("span", "early.reading_founder_title", attrs='class="reading-title"')}<span class="reading-meta">Harvard CS &middot; Airbnb CI/CD &rarr; WolfeDen ADLC</span></span>
               <span class="reading-arrow">Read &rarr;</span>
             </a>
           </div>
         </div>
 
         <form id="waitlist-form" class="wl-form" action="/api/waitlist" method="post" novalidate>
-          <div class="wl-kicker">Private Early Access &middot; Invite Waves</div>
+          {stamped("div", "early.wl_kicker", attrs='class="wl-kicker"')}
           <div class="field">
             <label for="wl-email">Email address <span aria-hidden="true">*</span></label>
             <input id="wl-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@independent.dev">
@@ -2815,9 +2915,9 @@ def _render_landing_page(
             <label for="wl-website">Website</label>
             <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off">
           </div>
-          <button type="submit" class="btn btn-primary btn-block">Join the Pack &mdash; Request Invite</button>
+          {stamped("button", "early.wl_submit", attrs='type="submit" class="btn btn-primary btn-block"')}
           <div id="waitlist-status" class="form-status" role="status" aria-live="polite"></div>
-          <div class="wl-foot">Zero spam &middot; Local-first architecture &middot; Tier-3 strictly human</div>
+          {stamped("div", "early.wl_foot", attrs='class="wl-foot"')}
         </form>
       </div>
     </section>
@@ -2826,7 +2926,7 @@ def _render_landing_page(
       <div class="container ed-archive-grid">
         <div>
           <div class="ed-archive-head">
-            <h3>Featured Engineering Stories</h3>
+            {stamped("h3", "archive.stories_heading")}
             <a class="ed-archive-more" href="/blog">All {len(posts)} stories &rarr;</a>
           </div>
           <div class="archive-ledger">
@@ -2835,7 +2935,7 @@ def _render_landing_page(
         </div>
         <div>
           <div class="ed-archive-head">
-            <h3>Field Guide &amp; Architecture Docs</h3>
+            {stamped("h3", "archive.docs_heading")}
             <a class="ed-archive-more" href="/docs/concepts">20 Concepts &rarr;</a>
           </div>
           <div class="archive-ledger">
@@ -2861,7 +2961,11 @@ def _render_landing_page(
 
 
 def _render_founder_page(
-    posts: list[BlogPost], *, base_url: str = DEFAULT_SITE_BASE_URL
+    posts: list[BlogPost],
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+    copy: dict[str, dict[str, str]] | None = None,
+    copy_manifest: dict[str, Any] | None = None,
 ) -> str:
     """Render the `/founder` origin story: Airbnb Production Infrastructure -> ADLC."""
     post_13 = next((p for p in posts if p.number == "13"), None)
@@ -2888,25 +2992,21 @@ def _render_founder_page(
         width=2160,
         height=1350,
     )
+    if copy is None:
+        copy = _load_site_copy(DEFAULT_CONTENT_DIR)["founder"]
+    if copy_manifest is None:
+        copy_manifest = {}
+    # Founder-page copy carries no {{term:...}} tokens, so the term map stays empty.
+    stamped = _page_copy_stamper("founder", copy, copy_manifest, term_map={})
 
     body = f"""
     <section class="founder-hero">
       <div class="container">
         <div class="founder-hero-grid">
           <div class="founder-hero-copy">
-            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>My Story &middot; Dion Hagan &middot; Airbnb CI/CD to ADLC</span>
-            <h1>Eight Years of Airbnb Infrastructure &mdash; and Why I Built the <em>Agent Development Lifecycle</em></h1>
-            <p class="founder-lead">
-              Hi, I&rsquo;m <strong>Dion Hagan</strong>. After studying <strong>Computer Science at Harvard</strong>, eight years in
-              <strong>Airbnb Production Infrastructure</strong> across CI/CD &amp; DLC taught me one
-              durable lesson: the platform, not the heroics, is what ships. When I spearheaded the
-              migration of thousands of Airbnb microservices onto <strong>Spinnaker</strong>
-              pipelines &mdash; and later prototyped early AI tooling like
-              <code>spinnaker-mcp</code> and an in-house CLI workflow &mdash; I learned to bake
-              validation guardrails into every release for <em>less babysitting, more confidence</em>.
-              I built WolfeDen to carry that same instinct from Spinnaker into the
-              <strong>Agent Development Lifecycle</strong>.
-            </p>
+            {stamped("span", "hero.eyebrow", attrs='class="eyebrow"')}
+            {stamped("h1", "hero.title")}
+            {stamped("p", "hero.lead", attrs='class="founder-lead"')}
           </div>
           <figure class="founder-portrait-card">
             <div class="founder-portrait-media">
@@ -2921,33 +3021,31 @@ def _render_founder_page(
                     <path d="M12.4 11.4c-2.6 0-5.4 2.1-5.4 4.7 0 1.8 1.5 2.9 3.1 2.9.9 0 1.6-.4 2.3-.4s1.4.4 2.3.4c1.6 0 3.1-1.1 3.1-2.9 0-2.6-2.8-4.7-5.4-4.7z"/>
                   </svg>
                 </button>
-                <div id="hugo-tooltip" class="founder-paw-tooltip" role="tooltip">
-                  Meet Hugo &mdash; my dog and the muse behind WolfePack.
-                </div>
+                {stamped("div", "hugo.tooltip", attrs='id="hugo-tooltip" class="founder-paw-tooltip" role="tooltip"')}
               </div>
             </div>
             <figcaption class="founder-portrait-caption">
-              <span class="founder-portrait-name">Dion Hagan</span>
-              <span class="founder-portrait-meta">Founder, WolfePack &middot; Harvard CS &middot; Ex-Airbnb CI/CD &amp; DLC</span>
+              {stamped("span", "portrait.name", attrs='class="founder-portrait-name"')}
+              {stamped("span", "portrait.meta", attrs='class="founder-portrait-meta"')}
             </figcaption>
           </figure>
         </div>
         <div class="founder-stats" aria-label="My career at a glance">
           <article class="founder-stat">
-            <span class="founder-stat-value">Harvard CS</span>
-            <span class="founder-stat-label">Computer Science foundation behind my systems work</span>
+            {stamped("span", "stat1.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat1.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">8 Years</span>
-            <span class="founder-stat-label">Airbnb Production Infrastructure &middot; CI/CD &amp; DLC</span>
+            {stamped("span", "stat2.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat2.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">1,000s</span>
-            <span class="founder-stat-label">Microservices I migrated onto Spinnaker pipelines</span>
+            {stamped("span", "stat3.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat3.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">CI/CD &rarr; ADLC</span>
-            <span class="founder-stat-label">Built-in validation guardrails over babysitting</span>
+            {stamped("span", "stat4.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat4.label", attrs='class="founder-stat-label"')}
           </article>
         </div>
       </div>
@@ -2956,29 +3054,11 @@ def _render_founder_page(
     <section class="section founder-inflection-section" aria-labelledby="inflection-heading">
       <div class="container">
         <div class="founder-inflection measure">
-          <p class="section-kicker">Origin Story</p>
-          <h2 id="inflection-heading" class="section-title">The Inflection Point: Early AI Tooling at Scale</h2>
-          <p>
-            My interest in building alongside AI started right around when Claude first launched.
-            Seeing how much time engineers still spent translating intent across deployment systems,
-            I began prototyping <code>spinnaker-mcp</code> and followed it shortly after with an
-            in-house CLI workflow &mdash; back when agent-driven command-line tooling was still an
-            early bet.
-          </p>
-          <p>
-            Working inside a mature public company taught me something equally important: enterprises
-            exist to protect reliability, security, and platform cohesion at massive scale.
-            Deliberate guardrails, strict read-only boundaries, and multi-quarter consolidation
-            roadmaps are the right default when thousands of engineers depend on shared
-            infrastructure &mdash; even when they naturally slow down early, experimental tooling.
-          </p>
-          <p>
-            Eventually, the gap between the pace I wanted to explore and the deliberate cadence of
-            enterprise platform work made the choice clear. I left Airbnb grateful for eight years
-            of extraordinary peers and infrastructure craft, and set out to build the fast,
-            guardrail-first local agent studio I wished existed from day one &mdash; co-evolved
-            daily with the WolfePack agents themselves.
-          </p>
+          {stamped("p", "inflection.kicker", attrs='class="section-kicker"')}
+          {stamped("h2", "inflection.heading", attrs='id="inflection-heading" class="section-title"')}
+          {stamped("p", "inflection.para1")}
+          {stamped("p", "inflection.para2")}
+          {stamped("p", "inflection.para3")}
         </div>
       </div>
     </section>
@@ -2987,13 +3067,9 @@ def _render_founder_page(
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Side by Side</p>
-            <h2 id="founder-comparison-heading" class="section-title">From Spinnaker Pipelines to the ADLC Command Post</h2>
-            <p class="section-lead">
-              The same engineering instincts, a decade apart &mdash; what running production
-              infrastructure at Airbnb taught me about guardrails, composable platforms, and operator
-              calm, mapped one-to-one onto WolfeDen.
-            </p>
+            {stamped("p", "comparison.kicker", attrs='class="section-kicker"')}
+            {stamped("h2", "comparison.heading", attrs='id="founder-comparison-heading" class="section-title"')}
+            {stamped("p", "comparison.lead", attrs='class="section-lead"')}
           </div>
         </div>
         <div class="table-wrap founder-table-wrap">
@@ -3044,36 +3120,25 @@ def _render_founder_page(
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Platform Creed</p>
-            <h2 id="creed-heading" class="section-title">Three Pillars I Carried Over From Production Infrastructure</h2>
+            {stamped("p", "creed.kicker", attrs='class="section-kicker"')}
+            {stamped("h2", "creed.heading", attrs='id="creed-heading" class="section-title"')}
           </div>
         </div>
         <div class="creed-grid">
           <article class="creed-card">
-            <span class="creed-num">01 &middot; Pillar One</span>
-            <h3>Confidence Over Babysitting</h3>
-            <p>
-              Mechanical guardrails, automated verification, and explicit stop-early rules replace
-              manual babysitting, so engineers review clean evidence instead of watching raw logs
-              or chat loops.
-            </p>
+            {stamped("span", "creed.card1.num", attrs='class="creed-num"')}
+            {stamped("h3", "creed.card1.title")}
+            {stamped("p", "creed.card1.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">02 &middot; Pillar Two</span>
-            <h3>Spinnaker as a Platform &rarr; WolfeDen</h3>
-            <p>
-              <em>&ldquo;We provide the Lego blocks, you build the castle.&rdquo;</em> Composable
-              primitives &mdash; isolated worktrees, Beads, tracked runners, cross-project
-              <code>#bridge</code>, and Tier-3 locks &mdash; instead of a rigid walled garden.
-            </p>
+            {stamped("span", "creed.card2.num", attrs='class="creed-num"')}
+            {stamped("h3", "creed.card2.title")}
+            {stamped("p", "creed.card2.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">03 &middot; Pillar Three</span>
-            <h3>Power Back to Solo Developers</h3>
-            <p>
-              Taking power away from cloud AI compute providers and returning workflow ownership,
-              project memory, local compute, and multi-provider freedom back to solo developers.
-            </p>
+            {stamped("span", "creed.card3.num", attrs='class="creed-num"')}
+            {stamped("h3", "creed.card3.title")}
+            {stamped("p", "creed.card3.body")}
           </article>
         </div>
       </div>
@@ -3082,19 +3147,19 @@ def _render_founder_page(
     <section class="section" aria-labelledby="further-reading-heading">
       <div class="container">
         <div class="further-reading-card">
-          <h2 id="further-reading-heading" class="section-title">Further Reading &amp; Next Steps</h2>
+          {stamped("h2", "reading.heading", attrs='id="further-reading-heading" class="section-title"')}
           <div class="further-reading-links">
             <a class="reading-link-card" href="https://www.forbes.com/councils/forbestechcouncil/2026/12/10/the-agent-development-lifecycle-is-the-new-cicd/" target="_blank" rel="noopener noreferrer">
-              <strong>The Agent Development Lifecycle Is The New CI/CD</strong>
-              <span class="reading-link-note">Forbes Tech Council &middot; Dec 10, 2026 &middot; Opens in new tab</span>
+              {stamped("strong", "reading.forbes_title")}
+              {stamped("span", "reading.forbes_note", attrs='class="reading-link-note"')}
             </a>
             <a class="reading-link-card" href="{escaped_post_13_route}">
               <strong>Story 13 &middot; {escaped_post_13_title}</strong>
-              <span class="reading-link-note">Local AI, Cloud Freedom &amp; Pack Stride</span>
+              {stamped("span", "reading.story_note", attrs='class="reading-link-note"')}
             </a>
             <a class="reading-link-card is-cta" href="/#early-access">
-              <strong>Join Early Access</strong>
-              <span class="reading-link-note">Request your WolfePack Command Post invite</span>
+              {stamped("strong", "reading.cta_title")}
+              {stamped("span", "reading.cta_note", attrs='class="reading-link-note"')}
             </a>
           </div>
         </div>
@@ -3117,49 +3182,50 @@ def _render_founder_page(
     )
 
 
-def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
+def _render_charter_page(
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+    copy: dict[str, dict[str, str]] | None = None,
+    copy_manifest: dict[str, Any] | None = None,
+) -> str:
     """Render the unlisted `/charter` WIP Cooperative Charter page (noindex, unlinked)."""
-    body = """
+    if copy is None:
+        copy = _load_site_copy(DEFAULT_CONTENT_DIR)["charter"]
+    if copy_manifest is None:
+        copy_manifest = {}
+    # Charter copy carries no {{term:...}} tokens, so the term map stays empty.
+    stamped = _page_copy_stamper("charter", copy, copy_manifest, term_map={})
+
+    body = f"""
     <section class="founder-hero charter-hero">
       <div class="container">
         <div class="charter-wip-banner" role="note" aria-label="Working draft notice">
-          <span class="charter-wip-tag">WORKING DRAFT &middot; v0.1 &middot; UNLISTED PREVIEW</span>
-          <p>
-            This is a <strong>work-in-progress Cooperative Charter</strong> outlining how we intend
-            to structure, govern, and share surplus at WolfePack. It is a living constitutional
-            draft &mdash; not yet ratified legal bylaws &mdash; shared early so future members can
-            inspect and sharpen the principles before our Founding Pack convenes.
-          </p>
+          {stamped("span", "wip.tag", attrs='class="charter-wip-tag"')}
+          {stamped("p", "wip.banner")}
         </div>
 
         <div class="charter-hero-copy measure">
-          <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Draft Charter &middot; Worker- &amp; Member-Owned AI Compute</span>
-          <h1>The WolfePack Cooperative Charter &mdash; <em>Seize the Means of Inference</em></h1>
-          <p class="founder-lead">
-            For thirty years, developers built the modern world in the open &mdash; only to have
-            a handful of cloud landlords lock that collective craft behind metered APIs forever.
-            WolfePack is being built as a <strong>worker- and member-owned AI engineering and
-            compute cooperative</strong>: funded by member dues and real software outcomes,
-            protected by a permanent asset lock, and engineered so the Pack owns its own engine.
-          </p>
+          {stamped("span", "hero.eyebrow", attrs='class="eyebrow"')}
+          {stamped("h1", "hero.title")}
+          {stamped("p", "hero.lead", attrs='class="founder-lead"')}
         </div>
 
         <div class="founder-stats" aria-label="Cooperative charter principles at a glance">
           <article class="founder-stat">
-            <span class="founder-stat-value">1 Member = 1 Vote</span>
-            <span class="founder-stat-label">Democratic governance that cannot be bought by outside capital</span>
+            {stamped("span", "stat1.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat1.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">$0 VC &middot; $0 Crypto</span>
-            <span class="founder-stat-label">Funded by member dues, surplus, and real engineering &mdash; never tokens</span>
+            {stamped("span", "stat2.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat2.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">Local-First</span>
-            <span class="founder-stat-label">Core harness stays free and unthrottled on your own silicon forever</span>
+            {stamped("span", "stat3.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat3.label", attrs='class="founder-stat-label"')}
           </article>
           <article class="founder-stat">
-            <span class="founder-stat-value">Asset-Locked</span>
-            <span class="founder-stat-label">Bylaws permanently bar hostile buyouts and enshittification</span>
+            {stamped("span", "stat4.value", attrs='class="founder-stat-value"')}
+            {stamped("span", "stat4.label", attrs='class="founder-stat-label"')}
           </article>
         </div>
       </div>
@@ -3168,25 +3234,11 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
     <section class="section founder-inflection-section" aria-labelledby="charter-preamble-heading">
       <div class="container">
         <div class="founder-inflection measure">
-          <p class="section-kicker">Preamble</p>
-          <h2 id="charter-preamble-heading" class="section-title">Why a Cooperative Instead of Another Cloud Landlord</h2>
-          <p>
-            Open-weights models have crossed the threshold. A workstation GPU sitting on your desk
-            &mdash; or a handful of teammates pooling idle silicon over an encrypted wire &mdash;
-            can already execute the vast majority of bounded coding, testing, and code review at
-            <strong>$0 marginal token cost</strong>, reserving frontier cloud models strictly for
-            the hard architectural calls where they earn their keep.
-          </p>
-          <p>
-            The bottleneck is no longer magic weights locked in a billionaire&rsquo;s data center.
-            It is <strong>orchestration, security, and solidarity</strong>: how builders coordinate
-            fleets of agents without thrashing their repos, pool idle silicon safely, and share
-            attested cloud compute for developers who do not own a GPU &mdash; without turning into
-            the next VC-backed landlord waiting to hike prices the second you are hooked.
-          </p>
-          <blockquote class="charter-quote">
-            &ldquo;The lone wolf gets billed by the token. The Pack owns the mountain.&rdquo;
-          </blockquote>
+          {stamped("p", "preamble.kicker", attrs='class="section-kicker"')}
+          {stamped("h2", "preamble.heading", attrs='id="charter-preamble-heading" class="section-title"')}
+          {stamped("p", "preamble.para1")}
+          {stamped("p", "preamble.para2")}
+          {stamped("blockquote", "preamble.quote", attrs='class="charter-quote"')}
         </div>
       </div>
     </section>
@@ -3195,14 +3247,9 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Membership &amp; Governance</p>
-            <h2 id="charter-membership-heading" class="section-title">Two Member Classes, One Shared Utility</h2>
-            <p class="section-lead">
-              High-performing cooperatives separate <strong>democratic strategic governance</strong>
-              (board elections, constitutional red lines, annual surplus allocation) from
-              <strong>delegated operational execution</strong> (empowered engineering leadership
-              free to ship daily without committee gridlock).
-            </p>
+            {stamped("p", "membership.kicker", attrs='class="section-kicker"')}
+            {stamped("h2", "membership.heading", attrs='id="charter-membership-heading" class="section-title"')}
+            {stamped("p", "membership.lead", attrs='class="section-lead"')}
           </div>
         </div>
         <div class="table-wrap founder-table-wrap">
@@ -3244,65 +3291,40 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Constitutional Red Lines</p>
-            <h2 id="charter-articles-heading" class="section-title">Six Draft Articles That Cannot Be Sold Out</h2>
+            {stamped("p", "articles.kicker", attrs='class="section-kicker"')}
+            {stamped("h2", "articles.heading", attrs='id="charter-articles-heading" class="section-title"')}
           </div>
         </div>
         <div class="creed-grid charter-articles-grid">
           <article class="creed-card">
-            <span class="creed-num">Article I &middot; Sovereignty</span>
-            <h3>Local-First Forever</h3>
-            <p>
-              Core local orchestration (<code>howl</code>, WolfeDen, Basalt/vLLM routing, and
-              Gate 0 guardrails) remains open and <strong>$0 on your own silicon</strong>. The
-              co-op will never kneecap local mode to push members onto paid cloud slots.
-            </p>
+            {stamped("span", "articles.article1.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article1.title")}
+            {stamped("p", "articles.article1.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">Article II &middot; Zero-Trust Compute</span>
-            <h3>Hard Private-IP Wall</h3>
-            <p>
-              Untrusted peer GPUs execute <strong>Mode-1 Pure Inference Relay</strong> (stateless
-              tensor math, zero remote code execution) on <strong>opt-in public OSS repos
-              only</strong>. Private code stays local, inside trusted Guilds, or inside
-              hardware-attested TEEs.
-            </p>
+            {stamped("span", "articles.article2.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article2.title")}
+            {stamped("p", "articles.article2.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">Article III &middot; Integrity</span>
-            <h3>No Crypto Tokens, Ever</h3>
-            <p>
-              We reject speculative coins, tokenomics, and Sybil farming. Compute incentives run
-              strictly on closed-loop, non-transferable burst credits and legal cooperative
-              patronage dividends.
-            </p>
+            {stamped("span", "articles.article3.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article3.title")}
+            {stamped("p", "articles.article3.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">Article IV &middot; Open Books</span>
-            <h3>Radical Public Ledger</h3>
-            <p>
-              Members receive transparent open-book accounting: exact GPU cluster lease costs,
-              member dues collected, worker pay bands and pay ratio, reserve balance, and the
-              annual patronage rebate pool.
-            </p>
+            {stamped("span", "articles.article4.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article4.title")}
+            {stamped("p", "articles.article4.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">Article V &middot; Permanence</span>
-            <h3>Anti-Capture Asset Lock</h3>
-            <p>
-              Our bylaws permanently prohibit conversion into a private VC-controlled corporation
-              or private windfall liquidation. Any dissolution surplus transfers exclusively to
-              another cooperative or open-source foundation.
-            </p>
+            {stamped("span", "articles.article5.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article5.title")}
+            {stamped("p", "articles.article5.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">Article VI &middot; Solidarity</span>
-            <h3>Accessible Dues &amp; OSS Grants</h3>
-            <p>
-              Entry memberships stay accessible, paired with <strong>$0 Solidarity Grants</strong>
-              for vetted open-source maintainers, students, and lower-income builders funded
-              transparently by Night-Shift capacity and organizational tiers.
-            </p>
+            {stamped("span", "articles.article6.num", attrs='class="creed-num"')}
+            {stamped("h3", "articles.article6.title")}
+            {stamped("p", "articles.article6.body")}
           </article>
         </div>
       </div>
@@ -3312,41 +3334,26 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Surplus &amp; Patronage</p>
-            <h2 id="charter-surplus-heading" class="section-title">Where Surplus Goes When the Fleet Profits</h2>
-            <p class="section-lead">
-              After paying fair worker-owner salaries, H200 leases, security audits, and operating
-              costs, net annual surplus follows a transparent cooperative waterfall &mdash; never
-              siphoned to outside shareholders.
-            </p>
+            {stamped("p", "surplus.kicker", attrs='class="section-kicker"')}
+            {stamped("h2", "surplus.heading", attrs='id="charter-surplus-heading" class="section-title"')}
+            {stamped("p", "surplus.lead", attrs='class="section-lead"')}
           </div>
         </div>
         <div class="creed-grid">
           <article class="creed-card">
-            <span class="creed-num">30% &middot; Collective Reserve</span>
-            <h3>Permanent Co-op Treasury</h3>
-            <p>
-              Retained permanently inside the asset-locked cooperative to weather downturns,
-              fund independent security audits, and keep infrastructure debt-light.
-            </p>
+            {stamped("span", "surplus.card1.num", attrs='class="creed-num"')}
+            {stamped("h3", "surplus.card1.title")}
+            {stamped("p", "surplus.card1.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">70% &middot; Patronage Pool</span>
-            <h3>Shared by Contribution</h3>
-            <p>
-              Distributed under cooperative tax principles (Subchapter T) between
-              <strong>Class A Worker-Owners</strong> (by hours worked) and
-              <strong>Class B Members</strong> (by dues paid and verified Night-Shift GPU hours).
-            </p>
+            {stamped("span", "surplus.card2.num", attrs='class="creed-num"')}
+            {stamped("h3", "surplus.card2.title")}
+            {stamped("p", "surplus.card2.body")}
           </article>
           <article class="creed-card">
-            <span class="creed-num">ICAs &middot; Self-Funding Growth</span>
-            <h3>Cash + Revolving Capital</h3>
-            <p>
-              Each annual patronage allocation pays a direct cash share alongside credits to
-              members&rsquo; Internal Capital Accounts &mdash; funding next year&rsquo;s GPUs
-              without VC and revolving back to members in cash over 3&ndash;5 years.
-            </p>
+            {stamped("span", "surplus.card3.num", attrs='class="creed-num"')}
+            {stamped("h3", "surplus.card3.title")}
+            {stamped("p", "surplus.card3.body")}
           </article>
         </div>
       </div>
@@ -3355,17 +3362,13 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
     <section class="section" aria-labelledby="charter-wip-status-heading">
       <div class="container">
         <div class="founder-inflection measure">
-          <p class="section-kicker">Draft Status</p>
-          <h2 id="charter-wip-status-heading" class="section-title">What Is Still Being Finalized Before Ratification</h2>
-          <p>
-            Because this charter is a <strong>living work in progress (v0.1)</strong>, several
-            formal legal details are actively being reviewed with cooperative counsel before our
-            Founding Pack ratifies v1.0:
-          </p>
+          {stamped("p", "wip_status.kicker", attrs='class="section-kicker"')}
+          {stamped("h2", "wip_status.heading", attrs='id="charter-wip-status-heading" class="section-title"')}
+          {stamped("p", "wip_status.para")}
           <ul class="charter-open-list">
-            <li><strong>Legal wrapper:</strong> Multi-Stakeholder Limited Cooperative Association (LCA) vs. Delaware corporation operating on a cooperative basis under IRC Subchapter T.</li>
-            <li><strong>Exact governance ratios:</strong> Final Class A / Class B board seat split, candidacy duration, and transparent worker pay-ratio cap.</li>
-            <li><strong>Founding Pack launch mechanics:</strong> Capped annual Founding Membership cohort terms, patronage formula weights for Night-Shift GPU donors, and open-book ledger cadence.</li>
+            {stamped("li", "wip_status.item1")}
+            {stamped("li", "wip_status.item2")}
+            {stamped("li", "wip_status.item3")}
           </ul>
         </div>
       </div>
@@ -3374,19 +3377,19 @@ def _render_charter_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
     <section class="section" aria-labelledby="charter-next-heading">
       <div class="container">
         <div class="further-reading-card">
-          <h2 id="charter-next-heading" class="section-title">Explore WolfePack</h2>
+          {stamped("h2", "explore.heading", attrs='id="charter-next-heading" class="section-title"')}
           <div class="further-reading-links">
             <a class="reading-link-card" href="/">
-              <strong>WolfePack Home</strong>
-              <span class="reading-link-note">Sovereign Agent OS, benchmarks &amp; architecture</span>
+              {stamped("strong", "explore.home_title")}
+              {stamped("span", "explore.home_note", attrs='class="reading-link-note"')}
             </a>
             <a class="reading-link-card" href="/founder">
-              <strong>Founder Story</strong>
-              <span class="reading-link-note">From Airbnb CI/CD &amp; Spinnaker to ADLC &amp; WolfeDen</span>
+              {stamped("strong", "explore.founder_title")}
+              {stamped("span", "explore.founder_note", attrs='class="reading-link-note"')}
             </a>
             <a class="reading-link-card is-cta" href="/#early-access">
-              <strong>Join Early Access</strong>
-              <span class="reading-link-note">Follow the build and Founding Pack announcements</span>
+              {stamped("strong", "explore.cta_title")}
+              {stamped("span", "explore.cta_note", attrs='class="reading-link-note"')}
             </a>
           </div>
         </div>
@@ -4585,6 +4588,7 @@ def build_site(
     wiki_dir: pathlib.Path = DEFAULT_WIKI_DIR,
     static_dir: pathlib.Path = DEFAULT_STATIC_DIR,
     concepts_dir: pathlib.Path = DEFAULT_CONCEPTS_DIR,
+    content_dir: pathlib.Path = DEFAULT_CONTENT_DIR,
     out_dir: pathlib.Path = DEFAULT_OUT_DIR,
     base_url: str | None = None,
     ticker_baseline_path: pathlib.Path | None = DEFAULT_TICKER_BASELINE_PATH,
@@ -4594,6 +4598,7 @@ def build_site(
     wiki_dir = pathlib.Path(wiki_dir)
     static_dir = pathlib.Path(static_dir)
     concepts_dir = pathlib.Path(concepts_dir)
+    content_dir = pathlib.Path(content_dir)
     out_dir = pathlib.Path(out_dir)
     resolved_base_url = normalize_base_url(base_url)
 
@@ -4672,6 +4677,14 @@ def build_site(
         json.dumps(ticker_seed, indent=2) + "\n",
     )
 
+    # Founder Mode Phase 1 (wp-643.39): load the editable copy for /, /founder and
+    # /charter once. Each renderer stamps data-copy-key / data-copy-mode attributes
+    # and records its keys into a per-page manifest merged into copy-manifest.json.
+    site_copy = _load_site_copy(content_dir)
+    landing_copy_manifest: dict[str, Any] = {}
+    founder_copy_manifest: dict[str, Any] = {}
+    charter_copy_manifest: dict[str, Any] = {}
+
     # Landing page
     _write_text(
         out_dir / "index.html",
@@ -4680,6 +4693,8 @@ def build_site(
             docs,
             base_url=resolved_base_url,
             ticker_seed=ticker_seed,
+            copy=site_copy["landing"],
+            copy_manifest=landing_copy_manifest,
         ),
     )
     pages_written += 1
@@ -4687,7 +4702,12 @@ def build_site(
     # Founder story page
     _write_text(
         out_dir / "founder" / "index.html",
-        _render_founder_page(posts, base_url=resolved_base_url),
+        _render_founder_page(
+            posts,
+            base_url=resolved_base_url,
+            copy=site_copy["founder"],
+            copy_manifest=founder_copy_manifest,
+        ),
     )
     pages_written += 1
     search_entries.append(
@@ -4746,7 +4766,11 @@ def build_site(
     # Unlisted WIP Cooperative Charter page (intentionally omitted from nav, sitemap & search)
     _write_text(
         out_dir / "charter" / "index.html",
-        _render_charter_page(base_url=resolved_base_url),
+        _render_charter_page(
+            base_url=resolved_base_url,
+            copy=site_copy["charter"],
+            copy_manifest=charter_copy_manifest,
+        ),
     )
     pages_written += 1
 
@@ -4935,6 +4959,23 @@ def build_site(
     }
     _write_text(out_dir / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
 
+    # Founder Mode Phase 1 (wp-643.39): the copy manifest maps every stamped
+    # data-copy-key to its content file, page, key and edit mode so Phase 2 can
+    # validate server-side copy edits against exactly the keys this build emitted.
+    copy_manifest: dict[str, Any] = {
+        "schema": COPY_SCHEMA_ID,
+        "pages": list(COPY_PAGES),
+        "keys": {
+            **landing_copy_manifest,
+            **founder_copy_manifest,
+            **charter_copy_manifest,
+        },
+    }
+    _write_text(
+        out_dir / "copy-manifest.json",
+        json.dumps(copy_manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+    )
+
     # Strict post-build audit
     _verify_output(out_dir, valid_routes, base_url=resolved_base_url)
 
@@ -4954,6 +4995,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wiki-dir", type=pathlib.Path, default=DEFAULT_WIKI_DIR)
     parser.add_argument("--static-dir", type=pathlib.Path, default=DEFAULT_STATIC_DIR)
     parser.add_argument("--concepts-dir", type=pathlib.Path, default=DEFAULT_CONCEPTS_DIR)
+    parser.add_argument(
+        "--content-dir",
+        type=pathlib.Path,
+        default=DEFAULT_CONTENT_DIR,
+        help="Directory holding the editable site copy JSON files (landing/founder/charter)",
+    )
     parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
     parser.add_argument(
         "--base-url",
@@ -4979,6 +5026,7 @@ def main(argv: list[str] | None = None) -> int:
         wiki_dir=args.wiki_dir,
         static_dir=args.static_dir,
         concepts_dir=args.concepts_dir,
+        content_dir=args.content_dir,
         out_dir=args.out_dir,
         base_url=args.base_url,
         ticker_baseline_path=args.ticker_baseline,
