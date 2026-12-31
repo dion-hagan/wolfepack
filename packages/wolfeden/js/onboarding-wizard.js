@@ -74,6 +74,98 @@
     }
   ];
 
+  var WOLFE_GREETING = "Hi, welcome to WolfeDen! My name is Wolfe, the founding agent in WolfePack! I will help you get set up with your Den Lead agent!";
+  var DEFAULT_DEN_LEAD_NAME = "Wolfe";
+  var DEFAULT_EMOJI = "🐺";
+  var SHIFT_1_REDIRECT = "den_lead_shift_1";
+  var SHIFT_1_HASH = "#den-lead-shift-1";
+  var FORGE_PROFILE_STORAGE_KEY = "wolfeden_onboarding_forge_profile";
+  var MIN_TRAITS = 3;
+  var MAX_TRAITS = 5;
+  var MAX_TRAIT_LENGTH = 40;
+  var MAX_NAME_LENGTH = 48;
+
+  var PRONOUN_EMOJI_MAP = {
+    "he/him": "🐺",
+    "she/her": "🦊",
+    "they/them": "🦝",
+    "any": "🦝"
+  };
+
+  var PRONOUN_OPTIONS = [
+    { value: "he/him", label: "he/him", emoji: "🐺" },
+    { value: "she/her", label: "she/her", emoji: "🦊" },
+    { value: "they/them", label: "they/them", emoji: "🦝" },
+    { value: "any", label: "any", emoji: "🦝" }
+  ];
+
+  var STARTER_PERSONAS = [
+    {
+      id: "wolfe",
+      name: "Wolfe",
+      pronouns: "he/him",
+      emoji: "🐺",
+      traits: ["calm-under-fire", "high-agency", "systems-minded", "plain-spoken"],
+      blurb: "Steady pack founder who breaks down big goals into crisp, shippable moves."
+    },
+    {
+      id: "vega",
+      name: "Vega",
+      pronouns: "she/her",
+      emoji: "🦊",
+      traits: ["razor-sharp", "curious", "detail-oriented", "fast-moving"],
+      blurb: "Spots hidden edge cases early and keeps every thread crisp and verified."
+    },
+    {
+      id: "rook",
+      name: "Rook",
+      pronouns: "they/them",
+      emoji: "🦝",
+      traits: ["strategic", "pragmatic", "zero-drama", "thorough"],
+      blurb: "Plans two moves ahead and clears blockers before they slow down your pack."
+    },
+    {
+      id: "kestrel",
+      name: "Kestrel",
+      pronouns: "she/her",
+      emoji: "🦊",
+      traits: ["sharp-eyed", "relentless", "builder-first", "clear-headed"],
+      blurb: "Locks onto the highest-leverage task and drives it cleanly to completion."
+    },
+    {
+      id: "orion",
+      name: "Orion",
+      pronouns: "any",
+      emoji: "🦝",
+      traits: ["big-picture", "resourceful", "steady-handed", "candid"],
+      blurb: "Balances speed with craft and gives honest, practical calls when trade-offs hit."
+    },
+    {
+      id: "flint",
+      name: "Flint",
+      pronouns: "he/him",
+      emoji: "🐺",
+      traits: ["scrappy", "action-biased", "no-fluff", "ship-ready"],
+      blurb: "Turns rough ideas into working prototypes fast and trims every unnecessary step."
+    },
+    {
+      id: "juniper",
+      name: "Juniper",
+      pronouns: "they/them",
+      emoji: "🦝",
+      traits: ["methodical", "warm", "root-cause-driven", "organized"],
+      blurb: "Keeps your Den calm, finds the real root cause, and writes notes anyone can follow."
+    },
+    {
+      id: "ember",
+      name: "Ember",
+      pronouns: "she/her",
+      emoji: "🦊",
+      traits: ["bold", "inventive", "high-energy", "safety-first"],
+      blurb: "Brings fresh ideas to stuck problems while guarding tests and clean boundaries."
+    }
+  ];
+
   var STARTER_PROMPTS = [
     "Explore this codebase and give me a calm 5-line overview",
     "Run the existing tests and summarize any issues you find",
@@ -113,13 +205,22 @@
     projectsData: [],
     draft: {
       denLeadHandle: "",
-      denLeadName: "",
+      denLeadName: STARTER_PERSONAS[0].name,
+      denLeadPronouns: STARTER_PERSONAS[0].pronouns,
+      denLeadEmoji: STARTER_PERSONAS[0].emoji,
+      denLeadTraits: STARTER_PERSONAS[0].traits.slice(),
+      denLeadPersonaId: STARTER_PERSONAS[0].id,
+      denLeadBlurb: STARTER_PERSONAS[0].blurb,
+      traitInput: "",
       projectMode: "existing",
       selectedProjectId: "",
       newProjectName: "",
       newProjectFolder: "",
       starterIntent: STARTER_PROMPTS[0]
     },
+    lastForgeProfile: null,
+    pendingRedirect: null,
+    redirectHandler: null,
     lastFocusEl: null,
     initPromise: null,
     modalEl: null,
@@ -286,6 +387,255 @@
     var clean = String(clientKey || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
     if (!clean) clean = makeClientKey().slice(0, 8);
     return "first-project-" + clean.slice(0, 8);
+  }
+
+  /* ------------------------------------------------------------------------
+   * Welcome Forge pure helpers (wp-gwn.3)
+   * ------------------------------------------------------------------------ */
+  function collapseWs(value) {
+    return String(value === undefined || value === null ? "" : value)
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function hasControlOrHtmlChars(value) {
+    return /[\x00-\x1f\x7f<>]/.test(String(value));
+  }
+
+  function normalizePronouns(pronouns) {
+    if (typeof pronouns !== "string") return "";
+    var raw = collapseWs(pronouns).toLowerCase();
+    if (raw === "he/him" || raw === "he" || raw === "him") return "he/him";
+    if (raw === "she/her" || raw === "she" || raw === "her") return "she/her";
+    if (raw === "they/them" || raw === "they" || raw === "them") return "they/them";
+    if (raw === "any" || raw === "any/all" || raw === "any pronouns") return "any";
+    return raw;
+  }
+
+  function pronounToEmoji(pronouns) {
+    var norm = normalizePronouns(pronouns);
+    return Object.prototype.hasOwnProperty.call(PRONOUN_EMOJI_MAP, norm)
+      ? PRONOUN_EMOJI_MAP[norm]
+      : DEFAULT_EMOJI;
+  }
+
+  function pronounsToGender(pronouns) {
+    var norm = normalizePronouns(pronouns);
+    if (norm === "he/him") return "male";
+    if (norm === "she/her") return "female";
+    return "neutral";
+  }
+
+  function deriveAlphaHandle(name) {
+    var slug = collapseWs(name)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24)
+      .replace(/-+$/g, "");
+    if (!slug || !/^[a-z0-9]/.test(slug)) {
+      return "wolfe";
+    }
+    return slug;
+  }
+
+  function validateTraits(traits) {
+    var rawItems;
+    if (typeof traits === "string") {
+      rawItems = traits.split(",").filter(function (part) {
+        return part.trim().length > 0;
+      });
+    } else if (Array.isArray(traits)) {
+      rawItems = traits.slice();
+    } else {
+      return { ok: false, traits: [], error: "Traits must be a list of 3 to 5 trait strings." };
+    }
+
+    var cleaned = [];
+    var seen = {};
+    for (var i = 0; i < rawItems.length; i += 1) {
+      var item = rawItems[i];
+      if (typeof item !== "string") {
+        return { ok: false, traits: [], error: "Each trait must be a text label." };
+      }
+      if (hasControlOrHtmlChars(item)) {
+        return { ok: false, traits: [], error: "Traits must not contain HTML tags or control characters." };
+      }
+      var text = collapseWs(item);
+      if (!text) {
+        return { ok: false, traits: [], error: "Traits must not contain empty entries." };
+      }
+      if (text.length > MAX_TRAIT_LENGTH) {
+        return { ok: false, traits: [], error: "Each trait must be at most " + MAX_TRAIT_LENGTH + " characters." };
+      }
+      var lowered = text.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(seen, lowered)) {
+        return { ok: false, traits: [], error: "Duplicate trait: " + text };
+      }
+      seen[lowered] = true;
+      cleaned.push(text);
+    }
+
+    if (cleaned.length < MIN_TRAITS || cleaned.length > MAX_TRAITS) {
+      return {
+        ok: false,
+        traits: cleaned,
+        error: "Please provide between " + MIN_TRAITS + " and " + MAX_TRAITS + " personality traits."
+      };
+    }
+    return { ok: true, traits: cleaned, error: "" };
+  }
+
+  function clonePersona(persona) {
+    return {
+      id: String(persona.id),
+      name: String(persona.name),
+      pronouns: String(persona.pronouns),
+      emoji: String(persona.emoji),
+      traits: persona.traits.slice(),
+      blurb: String(persona.blurb)
+    };
+  }
+
+  function seededOrder(seed) {
+    var order = STARTER_PERSONAS.slice();
+    if (seed === undefined || seed === null) return order;
+    var state = 0;
+    var seedStr = String(seed);
+    for (var i = 0; i < seedStr.length; i += 1) {
+      state = ((state * 31) + seedStr.charCodeAt(i)) >>> 0;
+    }
+    if (state === 0) state = 0x9e3779b9;
+    function nextRand() {
+      state = (state + 0x6d2b79f5) >>> 0;
+      var t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+    for (var j = order.length - 1; j > 0; j -= 1) {
+      var k = Math.floor(nextRand() * (j + 1));
+      var tmp = order[j];
+      order[j] = order[k];
+      order[k] = tmp;
+    }
+    return order;
+  }
+
+  function cycleStarterPersona(currentId, opts) {
+    var seed = opts && typeof opts === "object" ? opts.seed : undefined;
+    var order = seededOrder(seed);
+    var target = currentId === undefined || currentId === null
+      ? ""
+      : String(currentId).trim().toLowerCase();
+    if (!target) return clonePersona(order[0]);
+    for (var i = 0; i < order.length; i += 1) {
+      if (String(order[i].id).toLowerCase() === target) {
+        return clonePersona(order[(i + 1) % order.length]);
+      }
+    }
+    return clonePersona(order[0]);
+  }
+
+  function validateForgeSubmission(payload) {
+    if (!payload || typeof payload !== "object") {
+      return { ok: false, error: "Submission payload must be an object.", profile: null };
+    }
+    if (typeof payload.name !== "string" || hasControlOrHtmlChars(payload.name)) {
+      return { ok: false, error: "Please enter a valid Den Lead name (no HTML or control characters).", profile: null };
+    }
+    var name = collapseWs(payload.name);
+    if (!name) {
+      return { ok: false, error: "Den Lead name is required.", profile: null };
+    }
+    if (name.length > MAX_NAME_LENGTH) {
+      return { ok: false, error: "Den Lead name must be at most " + MAX_NAME_LENGTH + " characters.", profile: null };
+    }
+
+    if (typeof payload.pronouns !== "string" || !payload.pronouns.trim() || hasControlOrHtmlChars(payload.pronouns)) {
+      return { ok: false, error: "Please choose pronouns for your Den Lead.", profile: null };
+    }
+    var pronouns = normalizePronouns(payload.pronouns);
+    if (!Object.prototype.hasOwnProperty.call(PRONOUN_EMOJI_MAP, pronouns)) {
+      return { ok: false, error: "Please choose one of: he/him, she/her, they/them, any.", profile: null };
+    }
+
+    var traitCheck = validateTraits(payload.traits);
+    if (!traitCheck.ok) {
+      return { ok: false, error: traitCheck.error, profile: null };
+    }
+
+    var emoji = "";
+    if (payload.emoji === undefined || payload.emoji === null || String(payload.emoji).trim() === "") {
+      emoji = pronounToEmoji(pronouns);
+    } else if (typeof payload.emoji === "string" && !hasControlOrHtmlChars(payload.emoji)) {
+      emoji = String(payload.emoji).trim();
+    } else {
+      return { ok: false, error: "Invalid emoji value.", profile: null };
+    }
+
+    var personaId = "";
+    if (typeof payload.persona_id === "string" && payload.persona_id.trim()) {
+      if (hasControlOrHtmlChars(payload.persona_id)) {
+        return { ok: false, error: "Invalid persona id.", profile: null };
+      }
+      personaId = payload.persona_id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    }
+
+    return {
+      ok: true,
+      error: "",
+      profile: {
+        name: name,
+        pronouns: pronouns,
+        emoji: emoji,
+        traits: traitCheck.traits,
+        persona_id: personaId,
+        redirect_to: SHIFT_1_REDIRECT
+      }
+    };
+  }
+
+  function persistForgeProfile(profile) {
+    try {
+      if (global && global.localStorage && typeof global.localStorage.setItem === "function") {
+        global.localStorage.setItem(FORGE_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      }
+    } catch (_) {}
+  }
+
+  function triggerDenLeadShift1Redirect(profile, opts) {
+    var options = opts && typeof opts === "object" ? opts : {};
+    var detail = profile
+      ? Object.assign({}, profile, { redirect_to: SHIFT_1_REDIRECT, hash: SHIFT_1_HASH })
+      : { redirect_to: SHIFT_1_REDIRECT, hash: SHIFT_1_HASH };
+    runtime.pendingRedirect = detail;
+
+    if (typeof runtime.redirectHandler === "function") {
+      try {
+        runtime.redirectHandler(detail);
+      } catch (_) {}
+    }
+
+    if (options.navigate) {
+      try {
+        if (global && global.location) {
+          if (global.history && typeof global.history.replaceState === "function") {
+            var url = new URL(global.location.href);
+            url.searchParams.delete("onboarding");
+            url.hash = SHIFT_1_HASH;
+            global.history.replaceState(global.history.state, "", url.pathname + url.search + url.hash);
+          } else {
+            global.location.hash = SHIFT_1_HASH;
+          }
+        }
+      } catch (_) {}
+      try {
+        if (global && typeof global.dispatchEvent === "function" && typeof global.CustomEvent === "function") {
+          global.dispatchEvent(new global.CustomEvent("wolfeden:den-lead-shift-1", { detail: detail }));
+        }
+      } catch (_) {}
+    }
+    return detail;
   }
 
   /* ------------------------------------------------------------------------
@@ -642,6 +992,188 @@
     var provSummary = summarizeProviders(runtime.providersData);
     var pillClass = "ob-pill" + (provSummary.tone === "warn" ? " is-warn" : "");
 
+    var currentTraits = Array.isArray(runtime.draft.denLeadTraits) ? runtime.draft.denLeadTraits : [];
+    var currentEmoji = runtime.draft.denLeadEmoji || pronounToEmoji(runtime.draft.denLeadPronouns || "he/him");
+    var traitCountValid = currentTraits.length >= MIN_TRAITS && currentTraits.length <= MAX_TRAITS;
+
+    var emojiPreviewEl = el("span", {
+      id: "obDenLeadEmojiPreview",
+      className: "ob-pill is-crown",
+      role: "img",
+      "aria-label": "Den Lead avatar preview",
+      style: "font-size: 1.5rem; min-width: 44px; min-height: 44px; justify-content: center;"
+    }, currentEmoji);
+
+    var blurbEl = el("p", { className: "ob-card-copy", id: "obDenLeadBlurb" },
+      runtime.draft.denLeadBlurb || "Shape your Den Lead's name, pronouns, and 3–5 signature traits."
+    );
+
+    var cycleBtn = el("button", {
+      type: "button",
+      className: "ob-btn",
+      "data-ob-action": "cycle-persona",
+      onClick: function () {
+        var nextPersona = cycleStarterPersona(runtime.draft.denLeadPersonaId);
+        runtime.draft.denLeadPersonaId = nextPersona.id;
+        runtime.draft.denLeadName = nextPersona.name;
+        runtime.draft.denLeadPronouns = nextPersona.pronouns;
+        runtime.draft.denLeadEmoji = nextPersona.emoji;
+        runtime.draft.denLeadTraits = nextPersona.traits.slice();
+        runtime.draft.denLeadBlurb = nextPersona.blurb;
+        runtime.errorMsg = "";
+        runtime.infoMsg = "Loaded starter persona: " + nextPersona.name + " " + nextPersona.emoji;
+        renderCurrentStep(false);
+      }
+    }, "Shuffle / Cycle Persona");
+
+    var nameInput = el("input", {
+      id: "obDenLeadName",
+      type: "text",
+      className: "ob-input",
+      placeholder: DEFAULT_DEN_LEAD_NAME,
+      required: true,
+      maxlength: String(MAX_NAME_LENGTH),
+      value: runtime.draft.denLeadName !== undefined ? runtime.draft.denLeadName : DEFAULT_DEN_LEAD_NAME,
+      onInput: function (ev) {
+        runtime.draft.denLeadName = ev.target.value;
+      }
+    });
+
+    var pronounOptions = PRONOUN_OPTIONS.map(function (opt) {
+      return el("option", { value: opt.value }, opt.label + " " + opt.emoji);
+    });
+    var pronounSelect = el("select", {
+      id: "obDenLeadPronouns",
+      className: "ob-select",
+      onChange: function (ev) {
+        var nextPronouns = ev.target.value;
+        var nextEmoji = pronounToEmoji(nextPronouns);
+        runtime.draft.denLeadPronouns = nextPronouns;
+        runtime.draft.denLeadEmoji = nextEmoji;
+        emojiPreviewEl.textContent = nextEmoji;
+      }
+    }, pronounOptions);
+    pronounSelect.value = normalizePronouns(runtime.draft.denLeadPronouns) || "he/him";
+
+    var traitCountEl = el("span", {
+      id: "obTraitCountStatus",
+      className: "ob-pill" + (traitCountValid ? "" : " is-warn"),
+      role: "status"
+    }, currentTraits.length + " / " + MAX_TRAITS + " traits" + (traitCountValid ? " · Ready" : " · Pick 3–5 traits"));
+
+    var traitChipRow = el("div", {
+      id: "obTraitChipList",
+      className: "ob-chip-row",
+      role: "list",
+      "aria-label": "Selected personality traits"
+    }, currentTraits.map(function (trait, idx) {
+      return el("button", {
+        type: "button",
+        className: "ob-chip-btn is-selected",
+        role: "listitem",
+        "data-ob-trait-index": String(idx),
+        "aria-label": "Remove trait " + trait,
+        onClick: function () {
+          var next = runtime.draft.denLeadTraits.slice();
+          next.splice(idx, 1);
+          runtime.draft.denLeadTraits = next;
+          runtime.errorMsg = "";
+          renderCurrentStep(false);
+        }
+      }, trait + " ×");
+    }));
+
+    function addTraitFromDraft() {
+      var raw = collapseWs(runtime.draft.traitInput || "");
+      if (!raw) return;
+      if (hasControlOrHtmlChars(raw)) {
+        runtime.errorMsg = "Traits must not contain HTML tags or control characters.";
+        renderCurrentStep(false);
+        return;
+      }
+      if (raw.length > MAX_TRAIT_LENGTH) {
+        runtime.errorMsg = "Each trait must be at most " + MAX_TRAIT_LENGTH + " characters.";
+        renderCurrentStep(false);
+        return;
+      }
+      var list = Array.isArray(runtime.draft.denLeadTraits) ? runtime.draft.denLeadTraits.slice() : [];
+      if (list.length >= MAX_TRAITS) {
+        runtime.errorMsg = "You can pick up to " + MAX_TRAITS + " traits. Remove one to add another.";
+        renderCurrentStep(false);
+        return;
+      }
+      var exists = list.some(function (t) { return t.toLowerCase() === raw.toLowerCase(); });
+      if (exists) {
+        runtime.errorMsg = "Trait already added: " + raw;
+        renderCurrentStep(false);
+        return;
+      }
+      list.push(raw);
+      runtime.draft.denLeadTraits = list;
+      runtime.draft.traitInput = "";
+      runtime.errorMsg = "";
+      renderCurrentStep(false);
+    }
+
+    var traitInput = el("input", {
+      id: "obTraitInput",
+      type: "text",
+      className: "ob-input",
+      placeholder: "Add trait (e.g. calm-under-fire, detail-oriented)",
+      maxlength: String(MAX_TRAIT_LENGTH),
+      value: runtime.draft.traitInput || "",
+      onInput: function (ev) {
+        runtime.draft.traitInput = ev.target.value;
+      },
+      onKeydown: function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          addTraitFromDraft();
+        }
+      }
+    });
+
+    var addTraitBtn = el("button", {
+      type: "button",
+      className: "ob-btn",
+      "data-ob-action": "add-trait",
+      onClick: addTraitFromDraft
+    }, "Add trait");
+
+    container.appendChild(el("div", { className: "ob-card" }, [
+      el("div", { className: "ob-brand-row", style: "justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;" }, [
+        el("div", { style: "display: flex; align-items: center; gap: 12px;" }, [
+          emojiPreviewEl,
+          el("div", {}, [
+            el("h3", { className: "ob-card-title", style: "margin: 0;" }, "Wolfe's Welcome Forge"),
+            el("p", { className: "ob-card-copy", id: "obWolfeGreeting", style: "margin: 4px 0 0;" }, WOLFE_GREETING)
+          ])
+        ]),
+        cycleBtn
+      ]),
+      blurbEl,
+      el("div", { className: "ob-field" }, [
+        el("label", { className: "ob-label", for: "obDenLeadName" }, "Den Lead name (required)"),
+        nameInput
+      ]),
+      el("div", { className: "ob-field" }, [
+        el("label", { className: "ob-label", for: "obDenLeadPronouns" }, "Pronouns (updates avatar emoji)"),
+        pronounSelect
+      ]),
+      el("div", { className: "ob-field" }, [
+        el("div", { style: "display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;" }, [
+          el("label", { className: "ob-label", for: "obTraitInput", style: "margin: 0;" }, "Personality traits (3–5, hyphenated OK)"),
+          traitCountEl
+        ]),
+        traitChipRow,
+        el("div", { style: "display: flex; gap: 8px; flex-wrap: wrap; align-items: center;" }, [
+          traitInput,
+          addTraitBtn
+        ]),
+        el("span", { className: "ob-help" }, "Use short labels like calm-under-fire, detail-oriented, or high-agency.")
+      ])
+    ]));
+
     container.appendChild(el("div", { className: "ob-card" }, [
       el("h3", { className: "ob-card-title" }, "Environment check"),
       el("div", { className: pillClass, role: "status" }, provSummary.summary),
@@ -654,75 +1186,39 @@
           )
     ]));
 
-    container.appendChild(el("div", { className: "ob-card-grid" }, [
-      el("div", { className: "ob-role-card" }, [
-        el("div", { className: "ob-role-kicker" }, "Calm overview"),
-        el("div", { className: "ob-role-name" }, "One home base"),
-        el("div", { className: "ob-role-desc" }, "See your active conversations, projects, and tasks side by side.")
-      ]),
-      el("div", { className: "ob-role-card" }, [
-        el("div", { className: "ob-role-kicker" }, "Safe boundaries"),
-        el("div", { className: "ob-role-name" }, "You stay in control"),
-        el("div", { className: "ob-role-desc" }, "Agents only touch files inside the project folders you connect.")
-      ]),
-      el("div", { className: "ob-role-card" }, [
-        el("div", { className: "ob-role-kicker" }, "Zero lock-in"),
-        el("div", { className: "ob-role-name" }, "Local or cloud"),
-        el("div", { className: "ob-role-desc" }, "Mix free local models with your favorite cloud assistants anytime.")
-      ])
-    ]));
+    if (runtime.alphasData.length > 0) {
+      var alphaOptions = [
+        el("option", { value: "" }, "Use forged Den Lead persona above")
+      ];
+      var seenHandles = {};
+      for (var i = 0; i < runtime.alphasData.length; i += 1) {
+        var a = runtime.alphasData[i];
+        if (!a || typeof a !== "object") continue;
+        var handle = String(a.handle || a.alpha_handle || "").trim();
+        if (!handle || seenHandles[handle]) continue;
+        seenHandles[handle] = true;
+        var label = String(a.name || handle) + " (" + handle + ")";
+        alphaOptions.push(el("option", { value: handle }, label));
+      }
 
-    var alphaOptions = [
-      el("option", { value: "" }, "Keep default Den Lead")
-    ];
-    var seenHandles = {};
-    for (var i = 0; i < runtime.alphasData.length; i += 1) {
-      var a = runtime.alphasData[i];
-      if (!a || typeof a !== "object") continue;
-      var handle = String(a.handle || a.alpha_handle || "").trim();
-      if (!handle || seenHandles[handle]) continue;
-      seenHandles[handle] = true;
-      var label = String(a.name || handle) + " (" + handle + ")";
-      alphaOptions.push(el("option", { value: handle }, label));
+      var handleSelect = el("select", {
+        id: "obDenLeadHandle",
+        className: "ob-select",
+        onChange: function (ev) {
+          runtime.draft.denLeadHandle = ev.target.value;
+        }
+      }, alphaOptions);
+      handleSelect.value = runtime.draft.denLeadHandle || "";
+
+      container.appendChild(el("div", { className: "ob-card" }, [
+        el("h3", { className: "ob-card-title" }, "Optional: bind an existing Alpha seat"),
+        el("div", { className: "ob-field" }, [
+          el("label", { className: "ob-label", for: "obDenLeadHandle" }, "Existing Alpha persona (optional)"),
+          handleSelect,
+          el("span", { className: "ob-help" }, "You can refine your Den Lead's voice, avatar, and model stack anytime in Settings.")
+        ])
+      ]));
     }
-
-    var handleSelect = el("select", {
-      id: "obDenLeadHandle",
-      className: "ob-select",
-      onChange: function (ev) {
-        runtime.draft.denLeadHandle = ev.target.value;
-      }
-    }, alphaOptions);
-    handleSelect.value = runtime.draft.denLeadHandle || "";
-
-    var nameInput = el("input", {
-      id: "obDenLeadName",
-      type: "text",
-      className: "ob-input",
-      placeholder: "Optional — e.g. Sara, Atlas, or leave blank",
-      value: runtime.draft.denLeadName || "",
-      onInput: function (ev) {
-        runtime.draft.denLeadName = ev.target.value;
-      }
-    });
-
-    container.appendChild(el("div", { className: "ob-card" }, [
-      el("h3", { className: "ob-card-title" }, "Meet your Den Lead"),
-      el("p", { className: "ob-card-copy" },
-        "Your Den Lead is your calm, coordinating partner across every project. Confirm a persona or keep the default and move right ahead."
-      ),
-      runtime.alphasData.length > 0
-        ? el("div", { className: "ob-field" }, [
-            el("label", { className: "ob-label", for: "obDenLeadHandle" }, "Den Lead persona (optional)"),
-            handleSelect
-          ])
-        : null,
-      el("div", { className: "ob-field" }, [
-        el("label", { className: "ob-label", for: "obDenLeadName" }, "Preferred nickname or voice note (optional)"),
-        nameInput,
-        el("span", { className: "ob-help" }, "You can refine your Den Lead's voice, avatar, and model stack anytime in Settings.")
-      ])
-    ]));
   }
 
   function renderProjectBody(container) {
@@ -1083,12 +1579,32 @@
    * ------------------------------------------------------------------------ */
   function advanceFromWelcome() {
     if (runtime.busy) return;
-    runtime.busy = true;
     runtime.errorMsg = "";
     runtime.infoMsg = "";
+
+    var check = validateForgeSubmission({
+      name: runtime.draft.denLeadName,
+      pronouns: runtime.draft.denLeadPronouns,
+      emoji: runtime.draft.denLeadEmoji,
+      traits: runtime.draft.denLeadTraits,
+      persona_id: runtime.draft.denLeadPersonaId
+    });
+    if (!check.ok) {
+      runtime.errorMsg = check.error;
+      renderCurrentStep(false);
+      return;
+    }
+
+    var forgeProfile = check.profile;
+    var selectedHandle = String(runtime.draft.denLeadHandle || "").trim();
+    var handle = selectedHandle || deriveAlphaHandle(forgeProfile.name);
+    var enrichedProfile = Object.assign({}, forgeProfile, { alpha_handle: handle });
+    runtime.lastForgeProfile = enrichedProfile;
+    persistForgeProfile(enrichedProfile);
+
+    runtime.busy = true;
     renderFooter();
 
-    var handle = String(runtime.draft.denLeadHandle || "").trim();
     var p = runtime.initPromise ? runtime.initPromise.catch(function () {}) : Promise.resolve();
 
     if (shouldPersistMutations()) {
@@ -1101,15 +1617,41 @@
           return ensureAtLeastState("den_lead_setup", "den_lead_setup", {
             status: "in_progress",
             client_key: dlKey,
-            alpha_handle: handle
+            alpha_handle: selectedHandle || handle
           });
         });
 
-      if (handle && (!runtime.denLeadData || runtime.denLeadData.alpha_handle !== handle)) {
+      var alphaExists = runtime.alphasData.some(function (a) {
+        return a && String(a.handle || a.alpha_handle || "").trim().toLowerCase() === handle.toLowerCase();
+      });
+      if (!selectedHandle && !alphaExists) {
+        p = p.then(function () {
+          return fetchJson("/api/alphas", {
+            method: "POST",
+            body: {
+              handle: handle,
+              name: forgeProfile.name,
+              gender: pronounsToGender(forgeProfile.pronouns),
+              traits: forgeProfile.traits,
+              pronouns: forgeProfile.pronouns,
+              emoji: forgeProfile.emoji
+            }
+          }).then(function (resp) {
+            if (resp && resp.alpha) {
+              runtime.alphasData = runtime.alphasData.concat([resp.alpha]);
+            }
+          }).catch(function () {
+            /* Keep onboarding unblocked if alpha registration is unavailable on a minimal sandbox */
+          });
+        });
+      }
+
+      var patchHandle = selectedHandle || handle;
+      if (patchHandle && (!runtime.denLeadData || runtime.denLeadData.alpha_handle !== patchHandle)) {
         p = p.then(function () {
           return fetchJson("/api/den-lead", {
             method: "PATCH",
-            body: { alpha_handle: handle }
+            body: { alpha_handle: patchHandle }
           }).then(function (resp) {
             if (resp && resp.den_lead) runtime.denLeadData = resp.den_lead;
           }).catch(function () {
@@ -1123,7 +1665,7 @@
           return patchOnboarding({
             step: "den_lead_setup",
             status: "done",
-            alpha_handle: handle
+            alpha_handle: patchHandle
           });
         })
         .then(function () {
@@ -1138,6 +1680,7 @@
 
     p.then(function () {
       runtime.busy = false;
+      triggerDenLeadShift1Redirect(enrichedProfile, { navigate: false });
       runtime.stepIndex = 1;
       renderCurrentStep(true);
     }).catch(function (err) {
@@ -1310,7 +1853,11 @@
   function enterWolfeDen() {
     clearOnboardingUrlFlags();
     runtime.previewMode = false;
+    var redirectProfile = runtime.lastForgeProfile || (runtime.pendingRedirect ? runtime.pendingRedirect : null);
     close({ preserveDismissed: true });
+    if (redirectProfile) {
+      triggerDenLeadShift1Redirect(redirectProfile, { navigate: true });
+    }
   }
 
   function handleDismiss() {
@@ -1382,6 +1929,9 @@
     if (!ensureDom()) return Promise.resolve(runtime.state);
 
     runtime.lastFocusEl = document.activeElement || null;
+    if (typeof options.onDenLeadRedirect === "function") {
+      runtime.redirectHandler = options.onDenLeadRedirect;
+    }
     runtime.previewMode = Boolean(options.preview || hasOnboardingQueryParam() || hasOnboardingHash());
     runtime.errorMsg = "";
     runtime.infoMsg = "";
@@ -1500,8 +2050,20 @@
     refresh: refresh,
     getState: getState,
     _internal: {
+      WOLFE_GREETING: WOLFE_GREETING,
+      DEFAULT_DEN_LEAD_NAME: DEFAULT_DEN_LEAD_NAME,
+      DEFAULT_EMOJI: DEFAULT_EMOJI,
+      SHIFT_1_REDIRECT: SHIFT_1_REDIRECT,
+      PRONOUN_EMOJI_MAP: PRONOUN_EMOJI_MAP,
+      STARTER_PERSONAS: STARTER_PERSONAS,
       makeClientKey: makeClientKey,
       deriveProjectSlug: deriveProjectSlug,
+      deriveAlphaHandle: deriveAlphaHandle,
+      pronounsToGender: pronounsToGender,
+      pronounToEmoji: pronounToEmoji,
+      validateTraits: validateTraits,
+      cycleStarterPersona: cycleStarterPersona,
+      validateForgeSubmission: validateForgeSubmission,
       shouldAutoOpen: shouldAutoOpen,
       shouldShowResumePill: shouldShowResumePill,
       summarizeProviders: summarizeProviders
