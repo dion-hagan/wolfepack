@@ -63,8 +63,11 @@ body.light {
    Line 1: status dot + semibold title + right-aligned timestamp (the JS
    moves .session-time into .session-row-1). Line 2: the muted preview.
    Row metadata chips (model, billing, PR, cost, role...) lose every border
-   and pill background and are revealed only on hover / focus-within. */
-#sessionList .session-item:not(.den-lead-session-item) {
+   and pill background and are revealed only on hover / focus-within.
+   Applies identically to #sessionList Alpha/child rows AND #denLeadCard rows
+   (including .den-lead-session-item and its subtree, wp-06a.93). */
+#sessionList .session-item,
+#denLeadCard .session-item {
   background: transparent;
   border-color: transparent;
   border-radius: 8px;
@@ -72,21 +75,25 @@ body.light {
   gap: 3px;
 }
 
-#sessionList .session-item:not(.den-lead-session-item):hover {
+#sessionList .session-item:hover,
+#denLeadCard .session-item:hover {
   background: var(--w3-hover);
 }
 
-#sessionList .session-item:not(.den-lead-session-item).active {
+#sessionList .session-item.active,
+#denLeadCard .session-item.active {
   background: var(--w3-hover);
   border-color: transparent;
   box-shadow: inset 2px 0 0 var(--w3-ember);
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .session-label {
+#sessionList .session-item .session-label,
+#denLeadCard .session-item .session-label {
   font-weight: 600;
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .session-time {
+#sessionList .session-item .session-time,
+#denLeadCard .session-item .session-time {
   margin-left: auto;
   color: var(--w3-dim);
   font-size: 10.5px;
@@ -95,31 +102,38 @@ body.light {
 }
 
 /* Row-1 signals: de-pilled, quiet text (still mounted, still readable). */
-#sessionList .session-item:not(.den-lead-session-item) .kid-count,
-#sessionList .session-item:not(.den-lead-session-item) .queue-badge {
+#sessionList .session-item .kid-count,
+#sessionList .session-item .queue-badge,
+#denLeadCard .session-item .kid-count,
+#denLeadCard .session-item .queue-badge {
   border: 0;
   background: transparent;
   padding: 0;
   box-shadow: none;
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .kid-count {
+#sessionList .session-item .kid-count,
+#denLeadCard .session-item .kid-count {
   color: var(--w3-dim);
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .queue-badge {
+#sessionList .session-item .queue-badge,
+#denLeadCard .session-item .queue-badge {
   color: var(--w3-ember);
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .status-badge-blocked,
-#sessionList .session-item:not(.den-lead-session-item) .status-badge-partial {
+#sessionList .session-item .status-badge-blocked,
+#sessionList .session-item .status-badge-partial,
+#denLeadCard .session-item .status-badge-blocked,
+#denLeadCard .session-item .status-badge-partial {
   border: 0;
   background: transparent;
   padding: 0;
   font-weight: 650;
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .approval-badge {
+#sessionList .session-item .approval-badge,
+#denLeadCard .session-item .approval-badge {
   border: 0;
   background: transparent;
   padding: 0;
@@ -128,23 +142,27 @@ body.light {
 }
 
 /* Row-2 metadata: hidden by default, quiet text on hover — zero pills. */
-#sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+#sessionList .session-item .session-row-2,
+#denLeadCard .session-item .session-row-2 {
   display: none;
   gap: 6px;
   padding-left: 15px;
   flex-wrap: wrap;
 }
 
-#sessionList .session-item:not(.den-lead-session-item):hover .session-row-2,
-#sessionList .session-item:not(.den-lead-session-item):focus-within .session-row-2 {
+#sessionList .session-item:hover .session-row-2,
+#sessionList .session-item:focus-within .session-row-2,
+#denLeadCard .session-item:hover .session-row-2,
+#denLeadCard .session-item:focus-within .session-row-2 {
   display: flex;
 }
 
 /* One id-scoped rule de-pills every metadata chip at once: the (1,1,0)
    selector beats every single-class base rule (.role-tag, .badge, .pr-pill,
    .billing-pill, .mismatch-pill, .session-cost-mini, .badge-archived-parent,
-   .ctx-pill-badge) including the light-theme variants. */
-#sessionList .session-item:not(.den-lead-session-item) .session-row-2 > * {
+   .ctx-pill-badge, .den-lead-role-badge) including the light-theme variants. */
+#sessionList .session-item .session-row-2 > *,
+#denLeadCard .session-item .session-row-2 > * {
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -152,13 +170,104 @@ body.light {
   padding-right: 0;
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .session-row-2 a.pr-pill {
+#sessionList .session-item .session-row-2 a.pr-pill,
+#denLeadCard .session-item .session-row-2 a.pr-pill {
   text-decoration: none;
   font-weight: 600;
 }
 
-#sessionList .session-item:not(.den-lead-session-item) .session-row-2 a.pr-pill:hover {
+#sessionList .session-item .session-row-2 a.pr-pill:hover,
+#denLeadCard .session-item .session-row-2 a.pr-pill:hover {
   text-decoration: underline;
+}
+
+/* Den Lead live-thread shell harmonization (wp-06a.93):
+   Match Alpha card rhythm, borders, spacing and Dark/Light surfaces without
+   removing the mounted settings gear or Approvals (N) badge. */
+#denLeadCard.has-live-thread,
+:root[data-theme="light"] #denLeadCard.has-live-thread,
+body.theme-light #denLeadCard.has-live-thread,
+body.light #denLeadCard.has-live-thread {
+  margin: 4px 8px 2px;
+  padding: 2px 0 6px;
+  border: 0;
+  border-bottom: 1px solid var(--w3-rule-soft);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  gap: 3px;
+}
+
+#denLeadCard .den-lead-live-head {
+  align-items: flex-start;
+  gap: 2px;
+}
+
+#denLeadCard .session-item.den-lead-session-item {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 6px 9px;
+}
+
+#denLeadCard .session-item.den-lead-session-item:hover,
+:root[data-theme="light"] #denLeadCard .session-item.den-lead-session-item:hover,
+body.theme-light #denLeadCard .session-item.den-lead-session-item:hover,
+body.light #denLeadCard .session-item.den-lead-session-item:hover {
+  background: var(--w3-hover);
+  border-color: transparent;
+}
+
+#denLeadCard .session-item.den-lead-session-item.active,
+:root[data-theme="light"] #denLeadCard .session-item.den-lead-session-item.active,
+body.theme-light #denLeadCard .session-item.den-lead-session-item.active,
+body.light #denLeadCard .session-item.den-lead-session-item.active {
+  background: var(--w3-hover);
+  border-color: transparent;
+  box-shadow: inset 2px 0 0 var(--den-lead-gold, var(--w3-ember));
+}
+
+#denLeadCard .den-lead-gear-btn {
+  margin-top: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w3-dim);
+  opacity: 0.45;
+  transition: opacity 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+#denLeadCard:hover .den-lead-gear-btn,
+#denLeadCard:focus-within .den-lead-gear-btn,
+#denLeadCard .den-lead-gear-btn:hover,
+#denLeadCard .den-lead-gear-btn:focus-visible {
+  opacity: 1;
+}
+
+#denLeadCard .den-lead-gear-btn:hover,
+#denLeadCard .den-lead-gear-btn:focus-visible {
+  background: var(--w3-hover);
+  border-color: var(--w3-rule);
+  color: var(--w3-ink);
+}
+
+#denLeadCard .den-lead-actions {
+  padding-left: 15px;
+  gap: 6px;
+}
+
+#denLeadCard .den-approvals-pill {
+  padding: 2px 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+#denLeadCard .tree-children.tier-guide-den-lead {
+  margin-left: 11px;
+  padding-left: 9px;
+  border-left-color: var(--den-lead-gold-guide);
 }
 
 /* --- 4. Project rail: max 2 signals per 40x40 tile ------------------------
@@ -471,8 +580,13 @@ body.light {
 @media (max-width: 768px) {
   /* Touch devices: metadata rows stay visible (hover never fires), and the
      hearth utility bar keeps its full-width tap targets. */
-  #sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+  #sessionList .session-item .session-row-2,
+  #denLeadCard .session-item .session-row-2 {
     display: flex;
+  }
+
+  #denLeadCard .den-lead-gear-btn {
+    opacity: 0.85;
   }
 
   #hearthCard .hearth-overlay-actions {
@@ -481,13 +595,20 @@ body.light {
 }
 
 @media (hover: none) {
-  #sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+  #sessionList .session-item .session-row-2,
+  #denLeadCard .session-item .session-row-2 {
     display: flex;
+  }
+
+  #denLeadCard .den-lead-gear-btn {
+    opacity: 0.85;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #sessionList .session-item:not(.den-lead-session-item),
+  #sessionList .session-item,
+  #denLeadCard .session-item,
+  #denLeadCard .den-lead-gear-btn,
   #hearthCard .hearth-pill-btn {
     transition: none;
   }

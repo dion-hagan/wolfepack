@@ -175,18 +175,24 @@
 
   function syncSessionRows() {
     if (typeof document === "undefined") return;
-    var list = document.getElementById("sessionList");
-    if (!list || !list.querySelectorAll) return;
-    var items = list.querySelectorAll(".session-item:not(.den-lead-session-item)");
-    for (var i = 0; i < items.length; i++) {
-      var item = items[i];
-      var row1 = item.querySelector(".session-row-1");
-      if (!row1) continue;
-      var time = item.querySelector(".session-time");
-      if (!time || time.parentElement === row1) continue; // already moved
-      var anchor = row1.querySelector(".row-actions");
-      if (anchor) row1.insertBefore(time, anchor);
-      else row1.appendChild(time);
+    var roots = [
+      document.getElementById("sessionList"),
+      document.getElementById("denLeadCard")
+    ];
+    for (var r = 0; r < roots.length; r++) {
+      var root = roots[r];
+      if (!root || !root.querySelectorAll) continue;
+      var items = root.querySelectorAll(".session-item");
+      for (var i = 0; i < items.length; i++) {
+        var item = items[i];
+        var row1 = item.querySelector(".session-row-1");
+        if (!row1) continue;
+        var time = item.querySelector(".session-time");
+        if (!time || time.parentElement === row1) continue; // already moved
+        var anchor = row1.querySelector(".row-actions");
+        if (anchor) row1.insertBefore(time, anchor);
+        else row1.appendChild(time);
+      }
     }
   }
 
@@ -430,6 +436,7 @@
     var obs = new MutationObserver(function () { scheduleSync(); });
     var targets = [
       [document.getElementById("sessionList"), { childList: true }],
+      [document.getElementById("denLeadCard"), { childList: true }],
       [document.getElementById("projectRailList"), { childList: true }],
       [document.getElementById("hearthCard"), { childList: true }],
       [document.getElementById("inboxStageBody"), { childList: true, subtree: true }],
