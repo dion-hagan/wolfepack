@@ -44,6 +44,7 @@ import plugin_contracts as pc  # noqa: E402
 import plugin_cockpit_widgets  # noqa: E402
 import plugin_export  # noqa: E402
 import plugin_guide_extensions  # noqa: E402
+import plugin_jobs  # noqa: E402
 import plugin_notifiers  # noqa: E402
 import plugin_personas  # noqa: E402
 import plugin_saved_views  # noqa: E402
@@ -56,6 +57,7 @@ TEXT_SUFFIXES = {".json", ".md", ".py", ".html"}
 EXPECTED_EXAMPLE_DIRS = {
     "community.wolfepack.chat-cards",
     "community.wolfepack.declarative-schedules",
+    "community.wolfepack.async-jobs",
     "community.wolfepack.alert-notifiers",
     "community.wolfepack.saved-views",
     "community.wolfepack.cockpit-widgets",
@@ -71,6 +73,7 @@ EXPECTED_EXAMPLE_DIRS = {
 DISCOVERY_CASES = [
     (plugin_chat_cards.discover_chat_cards, "cards", "community.wolfepack.chat-cards"),
     (plugin_schedules.discover_plugin_schedules, "schedules", "community.wolfepack.declarative-schedules"),
+    (plugin_jobs.discover_plugin_jobs, "jobs", "community.wolfepack.async-jobs"),
     (plugin_notifiers.discover_plugin_notifiers, "notifiers", "community.wolfepack.alert-notifiers"),
     (plugin_saved_views.discover_plugin_saved_views, "views", "community.wolfepack.saved-views"),
     (plugin_cockpit_widgets.discover_cockpit_widgets, "widgets", "community.wolfepack.cockpit-widgets"),
@@ -107,7 +110,7 @@ def _example_pids() -> set[str]:
 
 
 class TestExampleInventory(unittest.TestCase):
-    def test_eleven_examples_present_with_matching_ids(self) -> None:
+    def test_twelve_examples_present_with_matching_ids(self) -> None:
         dirs = _example_dirs()
         self.assertEqual({d.name for d in dirs}, EXPECTED_EXAMPLE_DIRS)
         for d, manifest in _example_manifests():
@@ -262,7 +265,7 @@ class TestZeroLiveClutter(unittest.TestCase):
 
     def test_no_discovery_module_returns_example_entries(self) -> None:
         pids = _example_pids()
-        self.assertEqual(len(pids), 11)
+        self.assertEqual(len(pids), 12)
         for discover_fn, _payload_key, _pid in DISCOVERY_CASES:
             with tempfile.TemporaryDirectory() as user:
                 payload = discover_fn(bundled_dir=BUNDLED_DIR, user_dir=user)

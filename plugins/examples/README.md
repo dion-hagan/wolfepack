@@ -16,6 +16,7 @@ errors when this folder is used as the bundled dir.
 | --- | --- | --- | --- | --- |
 | `community.wolfepack.chat-cards` | `community.wolfepack.chat-cards` | `ui.chat_cards`, `ui.bridge` | subprocess_rpc | Sandboxed-iframe chat card in the `thread.card` slot for a custom fence |
 | `community.wolfepack.declarative-schedules` | `community.wolfepack.declarative-schedules` | `schedules.declarative` | subprocess_rpc | Declarative cron schedule invoking a worker RPC method |
+| `community.wolfepack.async-jobs` | `community.wolfepack.async-jobs` | `jobs.async` | subprocess_rpc | Manifest-declared background jobs the Core job runner enqueues and executes as scoped worker RPC calls |
 | `community.wolfepack.alert-notifiers` | `community.wolfepack.alert-notifiers` | `notifier.v1` | subprocess_rpc | Alert sink with quiet hours, an incident bypass signal and a cooldown |
 | `community.wolfepack.saved-views` | `community.wolfepack.saved-views` | `ui.saved_views` | declarative | Saved view preset — data only, no worker process |
 | `community.wolfepack.cockpit-widgets` | `community.wolfepack.cockpit-widgets` | `ui.cockpit_widgets`, `ui.bridge` | subprocess_rpc | Cockpit widget polling a worker RPC on a refresh interval |

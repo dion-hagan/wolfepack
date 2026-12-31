@@ -1,0 +1,38 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.async-jobs",
+  "name": "Async Jobs Reference",
+  "version": "1.0.0",
+  "description": "Reference example: background jobs declared in the manifest. The Core job runner enqueues each as a plugin-scoped kind and executes the scoped worker RPC method in the declared lane, with retries, cancellation and SSE progress owned by Core.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "jobs.async": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "jobs": [
+      {
+        "id": "export-digest",
+        "action": "rpc:build_export_digest",
+        "lane": "io",
+        "timeoutSec": 60,
+        "maxRetries": 3,
+        "concurrency": 1,
+        "description": "Build the export digest. Runs in the io lane and tolerates transient worker failures up to 3 retries."
+      },
+      {
+        "id": "cache-prune",
+        "action": "rpc:prune_cache",
+        "description": "Prune stale cache entries. Declares no lane, timeout, retries or concurrency, so the defaults apply: default lane, 120s timeout, 2 retries, concurrency 1."
+      }
+    ]
+  }
+}

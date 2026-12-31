@@ -234,6 +234,16 @@ NOTIFIER_OFFLINE_POLICIES: frozenset[str] = frozenset({
     "queue",
 })
 
+# wp-3qi.18: jobs.async — background jobs executed by the Core job runner
+# through scoped ``rpc:<method>`` worker calls (plugin_jobs.py).
+MAX_JOBS_PER_PLUGIN = 16
+JOB_LANES: frozenset[str] = frozenset({
+    "default",
+    "io",
+    "media",
+    "gpu",
+})
+
 MAX_SAVED_VIEWS_PER_PLUGIN = 32
 RESERVED_SAVED_VIEW_IDS: frozenset[str] = frozenset({
     "all",
@@ -288,6 +298,10 @@ SAVED_VIEW_FILTER_KEYS: frozenset[str] = frozenset({
 
 _WAVE1_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 _RPC_ACTION_RE = re.compile(r"^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$")
+# wp-3qi.18: async job ids allow ``_`` (job_runner kind charset) and the rpc
+# action cap is 80 chars total (``rpc:`` + a 1..76-char method name).
+_JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_JOB_RPC_ACTION_RE = re.compile(r"^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,75}$")
 _CRON_FIELD_RE = re.compile(r"^[0-9*/,-]+$")
 _SAVED_VIEW_LABEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1463,6 +1477,91 @@ def _validate_schedules(schedules: Any, field: str, err) -> None:
                     f"{sfield}.minGapSec",
                     f"minGapSec must be an integer between 0 and 86400, got {gap!r}",
                 )
+
+
+def _validate_jobs(jobs: Any, field: str, err) -> None:
+    """Validate ``contributes.jobs`` (wp-3qi.18 ``jobs.async`` background jobs).
+
+    Every job is a scoped ``rpc:<method>`` call the Core job runner enqueues as
+    ``plugin:<plugin_id>:<job_id>``. Type guards short-circuit on ``isinstance``
+    first so unhashable values (list/dict) can never raise ``TypeError`` in the
+    membership tests, and ``bool`` is rejected wherever an ``int`` is required
+    (``True`` is not a timeout budget).
+    """
+    if not isinstance(jobs, list):
+        err("INVALID_JOBS", field, "contributes.jobs must be a list")
+        return
+    if len(jobs) > MAX_JOBS_PER_PLUGIN:
+        err(
+            "TOO_MANY_JOBS",
+            field,
+            f"a plugin may contribute at most {MAX_JOBS_PER_PLUGIN} jobs, got {len(jobs)}",
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for idx, job in enumerate(jobs):
+        jfield = f"{field}[{idx}]"
+        if not isinstance(job, dict):
+            err("INVALID_JOB", jfield, "job entry must be an object")
+            continue
+
+        jid = job.get("id")
+        if not isinstance(jid, str) or not _JOB_ID_RE.fullmatch(jid):
+            err(
+                "INVALID_JOB_ID",
+                f"{jfield}.id",
+                f"job id {jid!r} must match '^[a-z0-9][a-z0-9_-]{{0,47}}$'",
+            )
+        elif jid in seen_ids:
+            err(
+                "DUPLICATE_JOB_ID",
+                f"{jfield}.id",
+                f"job id {jid!r} is declared more than once in this manifest",
+            )
+        else:
+            seen_ids.add(jid)
+
+        action = job.get("action")
+        if not isinstance(action, str) or not _JOB_RPC_ACTION_RE.fullmatch(action):
+            err(
+                "INVALID_JOB_ACTION",
+                f"{jfield}.action",
+                f"job action {action!r} must match '^rpc:[a-zA-Z0-9_][a-zA-Z0-9_.-]{{0,75}}$' (5..80 chars)",
+            )
+
+        # ``isinstance`` first: an unhashable lane must fail the check, not raise.
+        if "lane" in job:
+            lane = job["lane"]
+            if not isinstance(lane, str) or lane not in JOB_LANES:
+                err(
+                    "INVALID_JOB_LANE",
+                    f"{jfield}.lane",
+                    f"lane must be one of {sorted(JOB_LANES)}, got {lane!r}",
+                )
+
+        for key, low, high, code in (
+            ("timeoutSec", 1, 3600, "INVALID_JOB_TIMEOUT"),
+            ("maxRetries", 0, 10, "INVALID_JOB_MAX_RETRIES"),
+            ("concurrency", 1, 4, "INVALID_JOB_CONCURRENCY"),
+        ):
+            if key in job:
+                val = job[key]
+                if isinstance(val, bool) or not isinstance(val, int) or val < low or val > high:
+                    err(
+                        code,
+                        f"{jfield}.{key}",
+                        f"{key} must be an integer between {low} and {high}, got {val!r}",
+                    )
+
+        if "description" in job and not _is_safe_bounded_text(
+            job["description"], max_len=200, allow_empty=False, forbid_angles=False
+        ):
+            err(
+                "INVALID_JOB_DESCRIPTION",
+                f"{jfield}.description",
+                "description must be a non-empty string <= 200 chars without control characters",
+            )
 
 
 def _validate_signal_list(signals: Any, field: str, code: str, err, *, require_non_empty: bool) -> None:
@@ -2888,6 +2987,32 @@ def validate_manifest(
                 else:
                     _validate_schedules(schedules, "contributes.schedules", err)
 
+            # Async jobs (wp-3qi.18): background jobs the Core job runner
+            # executes as scoped worker RPC methods. Strictly subprocess_rpc;
+            # requires the 'jobs.async' surface.
+            jobs = contributes.get("jobs")
+            if jobs is not None:
+                if runtime_kind == "declarative":
+                    err(
+                        "DECLARATIVE_CONTRIBUTION_NOT_ALLOWED",
+                        "contributes.jobs",
+                        "declarative runtime plugins execute no code and cannot contribute jobs",
+                    )
+                elif not isinstance(contracts, dict) or "jobs.async" not in contracts:
+                    err(
+                        "MISSING_REQUIRED_CONTRACT",
+                        "contracts.jobs.async",
+                        "contributes.jobs requires the 'jobs.async' contract surface in contracts",
+                    )
+                elif runtime_kind != "subprocess_rpc":
+                    err(
+                        "INVALID_RUNTIME_FOR_JOBS",
+                        "runtime.kind",
+                        f"contributes.jobs requires runtime.kind 'subprocess_rpc', got {runtime_kind!r}",
+                    )
+                else:
+                    _validate_jobs(jobs, "contributes.jobs", err)
+
             # Notifiers (wp-3qi.9): unified notifier.v1 alert sinks invoking RPC methods.
             notifiers = contributes.get("notifiers")
             if notifiers is not None:
@@ -4014,6 +4139,8 @@ __all__ = [
     "MAX_NOTIFIERS_PER_PLUGIN",
     "VALID_NOTIFIER_SIGNALS",
     "NOTIFIER_OFFLINE_POLICIES",
+    "MAX_JOBS_PER_PLUGIN",
+    "JOB_LANES",
     "MAX_SAVED_VIEWS_PER_PLUGIN",
     "RESERVED_SAVED_VIEW_IDS",
     "SAVED_VIEW_LAYOUTS",
