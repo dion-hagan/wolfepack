@@ -878,6 +878,42 @@
       category: "Interface & Responsive Shell",
       short_def: "Installing WolfeDen from the browser's share menu gives an iPhone/iPad a full-screen, notch-aware app (iOS 16.4+). Install prompts, background workers and Web Push only activate on secure (HTTPS) origins and fail closed on plain LAN HTTP — WolfeDen never asks for notification permission on its own.",
       where_seen: "Safari's **Share → Add to Home Screen**; the Guide's Mobile & Maintenance page; the FAQ entry on LAN HTTP."
+    },
+    {
+      slug: "async-job-runner",
+      term: "Async Job Runner",
+      aliases: ["SQLite WAL job runner", "jobs.db"],
+      category: "Harness & Workflow Primitives",
+      short_def: "WolfeDen's embedded Core background job queue (`packages/wolfeden/job_runner.py`, Zone C `~/.wolfepack/local/jobs.db`) powered by stdlib Python `sqlite3` in WAL mode instead of Redis or Postgres — giving local-first desktop/Electron packaging zero external daemon, zero ops overhead, and single-file crash safety.",
+      where_seen: "`GET`/`POST /api/jobs`, `/api/jobs/stream`, `/api/jobs/<job_id>/stream` (`packages/wolfeden/job_routes.py`), and `plugin_jobs.py`.",
+      why_matters: "Per-lane concurrency locks (`gpu: 1`, `media: 1`, `io: 4`, `default: 4`) are read straight from SQLite; transient failures retry with exponential backoff; `recover_crashed_jobs()` reconciles stale `running` rows on startup; SSE errors are redacted and bounded."
+    },
+    {
+      slug: "jobs-async-1-0-0",
+      term: "jobs.async@1.0.0",
+      aliases: ["contributes.jobs", "async job plugin contract"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The plugin contract that lets a Zone B plugin declare background jobs (`contributes.jobs` in `plugin.json`) while Core's SQLite WAL Async Job Runner owns the queue, lanes, retries, cancellation, timeouts, and SSE progress.",
+      where_seen: "`GET /api/plugins/jobs` (`packages/wolfeden/plugin_jobs.py`), `core-contracts.json`, and `plugins/examples/community.wolfepack.async-jobs/`.",
+      why_matters: "Each dispatch runs as one isolated subprocess-RPC call; `standby_degraded` or `quarantined` plugins fail fast with `PermanentJobError` — no retry storm, no circuit-breaker trip, no subprocess spawn."
+    },
+    {
+      slug: "3-gate-core-vs-plugin-decision-tree",
+      term: "3-Gate Core-vs-Plugin Decision Tree",
+      aliases: ["3-Gate model", "core-vs-plugin"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Standing workflow before touching tracked Core files: Gate 1 pushes back and steers extensions into Zone B plugins; Gate 2 hard-blocks 4-Zone violations, unsafe CSS/scripts, and Core secret/auth mutations via local preflight; Gate 3 routes new Core contracts or graduations through an OSS PR with `GRADUATION_PENDING`.",
+      where_seen: "Standing Rule #16 (`skills/core-vs-plugin/SKILL.md`), `/guide` → **Plugins**, and `docs/wiki/Plugins-Overview.md`.",
+      rule_of_thumb: "Reach for the lowest-risk plugin layer (L0 declarative → L3 subprocess RPC) first; edit Zone A only for shared Core infrastructure or after Gate 3."
+    },
+    {
+      slug: "graduation-pending",
+      term: "GRADUATION_PENDING",
+      aliases: ["graduation verdict"],
+      category: "Harness & Workflow Primitives",
+      short_def: "A preflight verdict emitted by `packages/wolfeden/plugin_contracts.py` (between `AUTO_MIGRATABLE` and `BLOCKED`) when a plugin capability has been absorbed into upstream Core or awaits a Gate 3 maintainer decision.",
+      where_seen: "Plugin Update Readiness Gate cards, `preflight_plugin()` output, and Gate 3 upstream PR reviews.",
+      why_matters: "Pauses upgrades behind a human-gated choice so maintainers and users graduate state deliberately instead of silently breaking customizations."
     }
   ];
 

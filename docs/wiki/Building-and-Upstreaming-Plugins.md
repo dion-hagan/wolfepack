@@ -8,6 +8,18 @@ This walkthrough takes you from *"I have an idea for a theme / widget / schedule
 
 ---
 
+## Before Step 1 — Core vs. Plugin (The 3-Gate Decision Tree)
+
+Before editing any file, run every new feature or customization through the **3-Gate Model**:
+
+1. **Gate 1 — Agent Pre-Build Pushback & Steer:** Decide whether the work belongs in **Core** (Zone A/C shared infrastructure: queues such as the SQLite WAL async job runner, auth/permissions, 4-Zone fence, lifecycle, contract registry) or a **Plugin** (Zone B: themes, saved views, personas, guide extensions, skills, schedules, notifiers, chat cards, cockpit widgets, composer actions, compute providers, companion cards, and `jobs.async@1.0.0` background workers). Whenever an extension point exists, agents push back on Core edits and steer the work into a plugin.
+2. **Gate 2 — Local Preflight Hard-Block:** Automated static validation (`plugin_contracts.py`), `scripts/check-monolith-freeze.py --strict`, and the 4-Zone fence hard-block any plugin or edit that violates zone boundaries, injects unsafe CSS/scripts, shadows reserved route prefixes, touches banned L4 paths, or mutates Core secrets/auth.
+3. **Gate 3 — Upstream PR Maintainer Call + `GRADUATION_PENDING`:** When a capability genuinely needs a new Core contract or graduates from a local plugin into upstream Core, propose it via an OSS PR. Preflight emits the `GRADUATION_PENDING` verdict for absorbed capabilities so maintainers decide cleanly without breaking user upgrades.
+
+Need background jobs? **Never** add Redis or Postgres as a sidecar. Core owns the embedded **SQLite WAL async job runner** (`packages/wolfeden/job_runner.py`, Zone C `~/.wolfepack/local/jobs.db`, per-lane caps `gpu: 1`, `media: 1`, `io: 4`, `default: 4`, exponential backoff retries, startup crash recovery, SSE progress) — zero external daemon, zero ops overhead, single-file crash safety for local-first desktop/Electron packaging. Plugins declare `contributes.jobs` under **`jobs.async@1.0.0`** (`GET /api/plugins/jobs`), and Core executes each job as an isolated subprocess-RPC call while quarantining `standby_degraded` plugins cleanly.
+
+---
+
 ## Step 1 — Scaffold a Local Plugin (Zone B, Zero Core Edits)
 
 Plugin packages live in exactly one place you control: `~/.wolfepack/plugins/<plugin-id>/` (**Zone B**). On Windows the equivalent is `%USERPROFILE%\.wolfepack\plugins\` (PowerShell `mkdir` / `Copy-Item`). Nothing in the tracked core repo is touched at any point in this guide.
@@ -19,7 +31,7 @@ Plugin packages live in exactly one place you control: `~/.wolfepack/plugins/<pl
    cp -r plugins/examples/<template>/ ~/.wolfepack/plugins/local.my-widget/
    ```
 
-   Reference templates ship under `plugins/examples/` in the repo as each contract surface graduates (the `community.wolfepack.<slug>/` pattern). If your checkout does not carry them yet, scaffold from the bundled first-party plugins instead — they are complete, working examples:
+   All **12 reference examples** live under `plugins/examples/` (the `community.wolfepack.<slug>/` pattern, covering every contract and slot — including `plugins/examples/community.wolfepack.async-jobs/` for `jobs.async@1.0.0` background jobs). The two bundled first-party plugins are also complete working references:
 
    - `plugins/local.wolfepack-dev-theme/` — the minimal **L0 declarative** shape (one `plugin.json`, zero code).
    - `plugins/local.hue-alerts/` — the full-stack **L1–L3** shape (worker runtime, fenced routes, `header.status` slot pill, namespaced skill).
@@ -139,7 +151,7 @@ Your PR body should carry:
 - **Tests:** what you ran and the counts (Step 5).
 - **Known limits:** anything you chose not to do, and why.
 
-Because the diff is one new folder under `plugins/`, review is fast and merge is conflict-free. Once merged, your plugin graduates from `local.<slug>` (yours alone) to `community.<author>.<slug>` (everyone's) — installs are a copy into `~/.wolfepack/plugins/`, and the same 3-state health and firmware-grade update machinery from the [Plugins Overview](Plugins-Overview) governs it like any other pack.
+Because the diff is one new folder under `plugins/`, review is fast and merge is conflict-free. Once merged, your plugin graduates from `local.<slug>` (yours alone) to `community.<author>.<slug>` (everyone's) — installs are a copy into `~/.wolfepack/plugins/`, and the same 3-state health and firmware-grade update machinery from the [Plugins Overview](Plugins-Overview) governs it like any other pack. If the capability later graduates into Core itself, the PR carries a **Gate 3** maintainer decision and preflight marks older local copies `GRADUATION_PENDING` so upgrades pause cleanly rather than silently breaking user state.
 
 ---
 
@@ -153,6 +165,6 @@ Because the diff is one new folder under `plugins/`, review is fast and merge is
 
 ## Where to Go Next
 
-- **Learn the machinery:** [Plugins Overview & Contract Catalog](Plugins-Overview) — zones, layers, all 18 contracts and 14 slots, health states, atomic updates.
+- **Learn the machinery:** [Plugins Overview & Contract Catalog](Plugins-Overview) — zones, layers, all 19 contracts and 14 slots, the Core SQLite WAL async job runner, the 3-Gate Core-vs-Plugin decision tree, health states, and atomic updates.
 - **The design story:** [The WolfeDen Plugin System](The-WolfeDen-Plugin-System-Coming-Soon) — why physical separation beats smarter merge heuristics.
 - **Specs:** `docs/specs/wolfeden-plugin-system-spec.md` (architecture), `docs/specs/mode1-pure-inference-relay-rfc.md` (co-op contract), `docs/workflow.md` (git workflow).
