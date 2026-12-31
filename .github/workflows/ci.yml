@@ -30,9 +30,9 @@ jobs:
       - name: Check core browser JS syntax
         run: |
           for f in packages/wolfeden/js/plugin-slots.js packages/wolfeden/js/themes.js packages/wolfeden/js/guide-app.js; do node --check "$f"; done
-      - name: Install pytest
+      - name: Install pytest and test dependencies
         run: |
-          python -m pip install --upgrade pytest
+          python -m pip install --upgrade pytest cryptography pyyaml
       - name: Run hermetic core and plugin pytest suite
         run: |
           tests=(
