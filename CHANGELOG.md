@@ -5,6 +5,42 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - Ready for v1.6.0 Cut
+
+> **Version-drift note (`wp-4y0.15`):** Git tags `v1.4.0` (`83fa66f`) and `v1.5.0` (`f99b22e`) already exist on `main`, and this draft covers the **89 commits on `main` through `393f87e`** (post-`v1.5.0`). Prior `[1.5.0]` and `[1.4.0]` sections below are preserved verbatim; CEO should confirm the final tag/version (`v1.6.0` recommended, or `v1.5.1`) before cutting a tag.
+
+### Added
+
+- **Guided First-Run Onboarding (`wp-06a.35` Phase 2B):** Zero-dependency 4-step onboarding wizard (`Welcome` -> `Project` -> `First Task` -> `Ready`) rendered strictly with safe DOM APIs (`textContent` / `createElement`), paired with starter prompts and a dismissible **Resume Setup** pill when skipped (`packages/wolfeden/js/onboarding-wizard.js`, `css/onboarding-wizard.css`).
+- **Send Now / Send Later Delivery Queue (`wp-06a.43`):** Composer delivery-mode toggle, inline queue editor, and queue edit API (`PATCH`) allowing messages to be sent immediately or edited and queued cleanly (`packages/wolfeden/js/composer-send-mode.js`, `queue_triage.py`, `queue_triage_routes.py`).
+- **Windows Desktop Thin Shell & Branded Tray (`wp-kzl.2` Slices 3–6):**
+  - Electron desktop wrapper (`packages/desktop/`) with `howl den serve` supervision, Win32 `taskkill` process-tree teardown, NSIS installer config, multi-size branded icons (`icon.ico` / `icon.png`), and **Tray Diagnostics / First-Run Guide** (`supervisor.js`, `main.js`).
+  - CLI lifecycle upgrades in `howl`: `howl repair`, safe dry-run `howl uninstall`, `howl migrate`, and `howl doctor --discovery --json`.
+- **1-Command Day-0 First-Run Sandbox (`wp-kzl.10`):** Cross-platform stdlib launcher (`scripts/first-run-sandbox.py`) supporting Browser (default) and Electron (`--desktop`) modes on an isolated loopback port (default `4199`; live `:4100` forbidden) with isolated desktop `userData` and zero reads/writes to live user state.
+- **Cross-Platform `/alias` Skill (`wp-4y0.72`):** Canonical `skills/alias/SKILL.md` and stdlib helper `scripts/shell-alias.py` for collision-checked, idempotent shell functions and aliases across Windows (PowerShell 5.1, PowerShell 7+, Git Bash), macOS (zsh, bash, fish), and Linux (bash, zsh, fish).
+- **Reusable `/teach-me` Skill (`wp-06a.53`) & Local Basalt Auto-Start (`wp-8ph`):** Cross-provider interactive learning skill and automatic boot-time verification/startup for configured local Basalt instances.
+- **Live Task Checklists & Reply-To Indicators (`wp-06a.54`, `wp-06a.81`):** Frontier-grade live checklists anchored at the bottom dock, human-readable tool summaries, reply-to indicators, batched callbacks, and claimed-queue recovery.
+- **PackWire 1-Command Lifecycle & Node Auto-Detect (`wp-1j5.18/.19/.20`, `wp-11s`):** 1-command PackWire lifecycle in `howl node`, port-collision/server preflight with `--replace-existing`, recursive/split-GGUF auto-detect, and macOS Tailscale CLI discovery.
+
+### Changed
+
+- **Classic Unified Layout (`wp-06a.90`):** Retired the separate Team Den layout mode switcher (net `-7,705` lines across UI and legacy tests), cleared stale `wolfeden_layout_mode` state automatically, and mounted Initiative & System `#channels` directly inside the unified Classic sidebar (`packages/wolfeden/js/classic-channels-mount.js`).
+- **WolfeDen UI Polish Waves 1–3 (`wp-06a.78`, `wp-06a.79`, `wp-06a.80`):** Completed the 3-wave UI/UX sprint covering calm composer layout, 2-bar chrome ceiling, real URL navigation, canonical controls, project scoping, editorial v2 craft, de-pilled rows, three tonal planes, and Dark/Light theme parity.
+- **Hardware-Inclusive Setup Defaults (`wp-4y0.70`) & Mobile Token Sync (`wp-kzl.9`):** Removed hardcoded Claude defaults across WolfeDen and `howl setup`, and unified Mobile Companion theme tokens with canonical `wolfeden-tokens.css` for zero-drift Dark/Light parity.
+- **Note on Prior Initiatives on `main`:** Token-safe Initiative Channels (`wp-m2a` core/CLI/UI/Gate 0) and the isolated 4-Zone Plugin System v1 (`wp-3qi`) shipped prior to `v1.4.0` (`83fa66f`) and remain active on `main` with the new click-starvation SSE fix (`wp-m2a.8`) below.
+
+### Fixed
+
+- **Per-Thread `agy_cli` Turn Serialization (`wp-4y0.71`):** Serialized concurrent `agy_cli` turns per thread and coalesced burst bridge replies to prevent overlapping CLI runs (`packages/wolfeden/agy_turn_queue.py`).
+- **Cooperative Parent-Wake & Session-Scan Quiesce (`wp-4y0.73`):** Made parent-wake callbacks and session scans cooperate cleanly with Pulse quiesce windows (`packages/wolfeden/callback_wiring.py`, `server.py`).
+- **Live Channels Click Starvation (`wp-m2a.8`):** Shared a single `/api/events` `EventSource` bridge in channels so clicking between channels never starves browser connection slots.
+- **Beads Flash-Close Regression (`wp-06a.91`):** Preserved `#bead=<id>` hash routing in `ui-polish-wave2.js` so Bead Show views stay open on the Tasks page.
+- **Consistent Alpha PFPs (`wp-06a.82`), Scheduled `reply_thread` Routing (`wp-4y0.69`), and Desktop Packaging Exit (`wp-kzl.10`):** Fixed Alpha avatars across rotated chats/headers/sidebar, routed scheduled `reply_thread` calls by provider (`agy`/`codex`/`claude`) with Den SLA watchdog fixes, and added `publish` owner/repo + `--publish never` so `pack:win` and `dist:win` exit cleanly.
+
+### Docs & Site
+
+- **`wolfepack.dev` Refresh (`wp-643.28`–`wp-643.38`):** Added live hacker commit ticker with HMAC webhook & SSE in WolfePack Amber, de-pilled v2 editorial redesign, 10 polished Dark/Light UI screenshots, What/Why/How populist pass with `.term` tooltips and user stories, first-person `/founder` voice (Dion Hagan + Hugo, Harvard CS), hardware-inclusive Runs On strip, **Decentralized Federation / Populist Data Center** section, 4 new Foundations concepts (`agent-os-runtime`, `decentralized-federation`, `frontier-cloud-tokens`, `local-silicon-open-weight`), newest-first `/blog` + RSS sorting, and unlisted `/charter` WIP page.
+
 ## [1.5.0] - 2026-12-29
 
 ### Changed
