@@ -325,13 +325,13 @@
     writeStorage(THEME_KEY, next);
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", next === "light" ? "#f4eee3" : "#161311");
+      meta.setAttribute("content", next === "light" ? "#f8f5ef" : "#0b0a09");
     }
     return next;
   }
 
   function toggleTheme() {
-    var current = document.documentElement.getAttribute("data-theme") || "dark";
+    var current = document.documentElement.getAttribute("data-theme") || "light";
     return setTheme(current === "light" ? "dark" : "light");
   }
 

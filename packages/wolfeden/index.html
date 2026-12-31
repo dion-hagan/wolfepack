@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WolfeDen — Warm Home Base for the Pack</title>
 <link rel="manifest" href="/manifest.json">
-<meta name="theme-color" content="#161311">
+<meta name="theme-color" content="#f8f5ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -48,15 +48,21 @@
 (function () {
   try {
     var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
-    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    var theme = (stored === "light" || stored === "dark") ? stored : "light";
+    var wdCt = String(localStorage.getItem("wolfeden_color_theme") || "").trim();
+    if (wdCt === "wolfepack-dev" || wdCt === "wolfepack-dev-light") {
+      if (!stored) { theme = wdCt === "wolfepack-dev" ? "dark" : "light"; localStorage.setItem("wolfeden_theme", theme); }
+      localStorage.setItem("wolfeden_color_theme", "default");
+      wdCt = "default";
+    }
     document.documentElement.setAttribute("data-theme", theme);
     if (theme === "light") document.documentElement.classList.add("theme-light");
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
-  } catch (e) { /* private mode: stay dark */ }
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f8f5ef" : "#0b0a09");
+  } catch (e) { /* private mode: stay light */ }
   try { /* Custom color theme + wallpaper veil before first paint (wp-l4a.2) */
     var WD_CT = {"green-day":["light","#eff5ee"],"green-night":["dark","#1c2621"],"pink-room":["light","#fff0f6"],"hacker":["dark","#070b09"],"christmas":["dark","#140f12"],"kanagawa":["dark","#16161d"]};
-    var wdCt = String(localStorage.getItem("wolfeden_color_theme") || "").trim();
+    wdCt = String(localStorage.getItem("wolfeden_color_theme") || "").trim();
     if (wdCt && Object.prototype.hasOwnProperty.call(WD_CT, wdCt)) {
       theme = WD_CT[wdCt][0];
       document.documentElement.setAttribute("data-color-theme", wdCt);
@@ -159,29 +165,8 @@
 })();
 </script>
 <style>
+/* Core palette tokens live in /css/wolfeden-tokens.css (loaded above). */
 :root {
-  color-scheme: dark;
-  --bg: #161311;
-  --sidebar: #1c1815;
-  --surface: #231e1a;
-  --surface-2: #2c2520;
-  --elevated: #2c2520;
-  --hover: #322a24;
-  --border: #383029;
-  --border-strong: #4a3f35;
-  --text: #f3ece2;
-  --muted: #b5a99b;
-  --dim: #9d9183;
-  --claude: #e89c52;
-  --deepseek: #64bdd6;
-  --glm: #6bc48c;
-  --emerald: #6bc48c;
-  --codex: #74d1be;
-  --antigravity: #95baf7;
-  --qwen: #b494ef;
-  --danger: #e47470;
-  --ok: #6bc48c;
-  --warn: #e8b85c;
   --ctx-ok-fg: var(--ok);
   --ctx-ok-bg: rgba(107, 196, 140, 0.14);
   --ctx-ok-border: rgba(107, 196, 140, 0.40);
@@ -223,32 +208,10 @@
   --mono: var(--font-mono);
 }
 
-/* Warm-parchment light theme root tokens (parity with /about and component overrides). */
+/* Light root tokens live in /css/wolfeden-tokens.css (loaded above). */
 :root[data-theme="light"],
 body.theme-light,
 body.light {
-  color-scheme: light;
-  --bg: #f4eee3;
-  --sidebar: #ece3d4;
-  --surface: #fdfaf3;
-  --surface-2: #efe6d6;
-  --elevated: #fffdf9;
-  --hover: #e7dcc9;
-  --border: #d6c8b4;
-  --border-strong: #bca88e;
-  --text: #241b15;
-  --muted: #57493a;
-  --dim: #665747;
-  --claude: #9a4b0b;
-  --deepseek: #0f647c;
-  --glm: #16653a;
-  --emerald: #16653a;
-  --codex: #116656;
-  --antigravity: #1f4f9e;
-  --qwen: #5e38b0;
-  --danger: #ad2d28;
-  --ok: #16653a;
-  --warn: #855606;
   --ctx-ok-fg: #145c34;
   --ctx-ok-bg: rgba(22, 101, 58, 0.11);
   --ctx-ok-border: rgba(22, 101, 58, 0.38);
@@ -27984,14 +27947,15 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
   }
 
   function getActiveWolfeDenTheme() {
-    if (typeof document === "undefined") return "dark";
+    if (typeof document === "undefined") return "light";
     try {
       const de = document.documentElement;
-      if (de && de.getAttribute && de.getAttribute("data-theme") === "light") return "light";
+      const dt = de && de.getAttribute ? de.getAttribute("data-theme") : "";
+      if (dt === "dark" || dt === "light") return dt;
       const b = document.body;
       if (b && b.classList && (b.classList.contains("theme-light") || b.classList.contains("light"))) return "light";
     } catch (_) {}
-    return "dark";
+    return "light";
   }
 
   function getWolfeDenReportThemeTokens(theme) {
@@ -28002,16 +27966,16 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     }
     const light = theme === "light";
     const tokens = light ? {
-      bg: "#ffffff", surface: "#f8fafc", surface2: "#f1f5f9",
-      border: "#cbd5e1", borderStrong: "#94a3b8",
-      text: "#0f172a", muted: "#475569", dim: "#64748b",
-      accent: "#c26a1b", ok: "#15803d", warn: "#b45309", danger: "#b91c1c",
+      bg: "#f8f5ef", surface: "#fdfbf7", surface2: "#f0ebe2",
+      border: "rgba(24, 20, 16, 0.11)", borderStrong: "rgba(24, 20, 16, 0.24)",
+      text: "#171310", muted: "#675c51", dim: "#988b7d",
+      accent: "#bf4f12", ok: "#177240", warn: "#b45309", danger: "#b42b23",
       colorScheme: "light",
     } : {
-      bg: "#161311", surface: "#231e1a", surface2: "#2c2520",
-      border: "#383029", borderStrong: "#4a3f35",
-      text: "#f3ece2", muted: "#afa395", dim: "#7b7064",
-      accent: "#e89c52", ok: "#6bc48c", warn: "#e8b85c", danger: "#e47470",
+      bg: "#0b0a09", surface: "#191613", surface2: "#1c1814",
+      border: "rgba(245, 239, 230, 0.10)", borderStrong: "rgba(245, 239, 230, 0.20)",
+      text: "#f4eee5", muted: "#8c8276", dim: "#5e564d",
+      accent: "#e8863e", ok: "#58c285", warn: "#f59e0b", danger: "#eb7368",
       colorScheme: "dark",
     };
     // Live :root CSS variables carry the dark palette (the light theme re-themes
@@ -69047,7 +69011,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         document.body.classList.toggle("light", isLight);
       }
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+      if (meta) meta.setAttribute("content", isLight ? "#f8f5ef" : "#0b0a09");
       const btns = document.querySelectorAll("[data-wolfeden-theme-toggle]");
       for (let i = 0; i < btns.length; i++) {
         const btn = btns[i];

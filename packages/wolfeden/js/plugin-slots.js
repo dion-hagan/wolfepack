@@ -70,28 +70,28 @@
 
   const DEFAULT_THEME_TOKENS = Object.freeze({
     dark: Object.freeze({
-      "--bg": "#161311",
-      "--surface": "#231e1a",
-      "--surface-2": "#2c2520",
-      "--border": "#383029",
-      "--text": "#f3ece2",
-      "--muted": "#b5a99b",
-      "--accent": "#e89c52",
-      "--ok": "#6bc48c",
-      "--warn": "#e8b85c",
-      "--danger": "#e47470",
+      "--bg": "#0b0a09",
+      "--surface": "#191613",
+      "--surface-2": "#1c1814",
+      "--border": "rgba(245, 239, 230, 0.10)",
+      "--text": "#f4eee5",
+      "--muted": "#8c8276",
+      "--accent": "#e8863e",
+      "--ok": "#58c285",
+      "--warn": "#f59e0b",
+      "--danger": "#eb7368",
     }),
     light: Object.freeze({
-      "--bg": "#f4eee3",
-      "--surface": "#fdfaf3",
-      "--surface-2": "#efe6d6",
-      "--border": "#d6c8b4",
-      "--text": "#241b15",
-      "--muted": "#57493a",
-      "--accent": "#9a4b0b",
-      "--ok": "#16653a",
-      "--warn": "#855606",
-      "--danger": "#ad2d28",
+      "--bg": "#f8f5ef",
+      "--surface": "#fdfbf7",
+      "--surface-2": "#f0ebe2",
+      "--border": "rgba(24, 20, 16, 0.11)",
+      "--text": "#171310",
+      "--muted": "#675c51",
+      "--accent": "#bf4f12",
+      "--ok": "#177240",
+      "--warn": "#b45309",
+      "--danger": "#b42b23",
     }),
   });
 
@@ -176,7 +176,7 @@
   }
 
   function normalizeThemeName(theme) {
-    return String(theme || "").trim().toLowerCase() === "light" ? "light" : "dark";
+    return String(theme || "").trim().toLowerCase() === "dark" ? "dark" : "light";
   }
 
   // -------------------------------------------------------------------------
@@ -267,7 +267,7 @@
 
   function readActiveThemeTokens(doc) {
     const d = doc || (typeof document !== "undefined" ? document : null);
-    let theme = "dark";
+    let theme = "light";
     const overrides = {};
     if (d && d.documentElement) {
       theme = normalizeThemeName(d.documentElement.getAttribute("data-theme"));
@@ -292,7 +292,7 @@
   }
 
   function validateThemeOverride(overrides, baseTokens) {
-    const base = Object.assign({}, DEFAULT_THEME_TOKENS.dark, baseTokens || {});
+    const base = Object.assign({}, DEFAULT_THEME_TOKENS.light, baseTokens || {});
     const validTokens = {};
     const rejected = [];
     const input = overrides && typeof overrides === "object" ? overrides : {};
@@ -331,7 +331,7 @@
     return {
       ok: rejected.length === 0 && contrastIssues.length === 0,
       validTokens: validTokens,
-      mergedTokens: resolveThemeTokens("dark", base),
+      mergedTokens: resolveThemeTokens("light", base),
       rejected: rejected,
       contrast: contrast,
       contrastIssues: contrastIssues,

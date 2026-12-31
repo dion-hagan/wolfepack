@@ -422,19 +422,31 @@ class TestThemeValidation(unittest.TestCase):
 class TestDiscovery(unittest.TestCase):
     def test_bundled_flagship_discovered(self):
         with tempfile.TemporaryDirectory() as tmp:
-            payload = pt.discover_themes(bundled_dir=REAL_PLUGINS, user_dir=pathlib.Path(tmp))
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["schema"], "wolfeden-plugin-themes.v1")
-        self.assertEqual(payload["errors"], [])
+            live = pt.discover_themes(bundled_dir=REAL_PLUGINS, user_dir=pathlib.Path(tmp))
+            ref = pt.discover_themes(
+                bundled_dir=REAL_PLUGINS,
+                user_dir=pathlib.Path(tmp),
+                include_graduated=True,
+            )
+        self.assertTrue(live["ok"])
+        self.assertEqual(live["schema"], "wolfeden-plugin-themes.v1")
+        self.assertEqual(live["errors"], [])
         self.assertEqual(
-            [t["id"] for t in payload["themes"]], ["wolfepack-dev", "wolfepack-dev-light"]
+            live["themes"],
+            [],
+            "Graduated local.wolfepack-dev-theme must not duplicate Core default in live discovery",
         )
-        for theme in payload["themes"]:
+        self.assertTrue(ref["ok"])
+        self.assertEqual(ref["errors"], [])
+        self.assertEqual(
+            [t["id"] for t in ref["themes"]], ["wolfepack-dev", "wolfepack-dev-light"]
+        )
+        for theme in ref["themes"]:
             self.assertEqual(theme["source"], "bundled")
             self.assertEqual(theme["pluginId"], "local.wolfepack-dev-theme")
             self.assertEqual(theme["pluginName"], "WolfePack.dev Theme")
             self.assertEqual(theme["pluginVersion"], "1.0.0")
-        dark = payload["themes"][0]
+        dark = ref["themes"][0]
         self.assertEqual(dark["tokens"]["accent"], "#e8863e")
         self.assertEqual(dark["cssVars"]["--accent"], "#e8863e")
         self.assertEqual(dark["cssVars"]["--surface-2"], "#1c1814")
@@ -607,26 +619,80 @@ class TestThemesHttpEndpoint(unittest.TestCase):
                 status, headers, body = self._get("/api/plugins/themes")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("cache-control"), "no-store")
+        empty_payload = json.loads(body.decode("utf-8"))
+        self.assertTrue(empty_payload["ok"])
+        self.assertEqual(empty_payload["schema"], "wolfeden-plugin-themes.v1")
+        self.assertEqual(empty_payload["errors"], [])
+        self.assertEqual(
+            empty_payload["themes"],
+            [],
+            "Live /api/plugins/themes must omit graduated local.wolfepack-dev-theme",
+        )
+
+        # Verify the frozen v1 payload contract using an active paired user theme plugin.
+        with tempfile.TemporaryDirectory() as user_dir:
+            plugin_dir = pathlib.Path(user_dir) / "local.studio-ember-theme"
+            plugin_dir.mkdir()
+            dark_tokens = dict(_MIN_TOKENS, accent="#e8863e", surface2="#1c1814", cardRadius="7px")
+            light_tokens = dict(
+                _MIN_TOKENS,
+                bg="#f8f5ef",
+                surface="#fdfbf7",
+                text="#171310",
+                accent="#bf4f12",
+                accentLine="rgba(191, 79, 18, 0.45)",
+            )
+            _write_manifest(
+                plugin_dir / "plugin.json",
+                _mk_manifest(
+                    [
+                        _mk_theme(
+                            id="studio-ember",
+                            label="Studio Ember · Dark",
+                            scheme="dark",
+                            pairId="studio-ember-light",
+                            metaColor="#0b0a09",
+                            tokens=dark_tokens,
+                        ),
+                        _mk_theme(
+                            id="studio-ember-light",
+                            label="Studio Ember · Light",
+                            scheme="light",
+                            pairId="studio-ember",
+                            metaColor="#f8f5ef",
+                            tokens=light_tokens,
+                        ),
+                    ],
+                    id="local.studio-ember-theme",
+                    name="Studio Ember Theme",
+                ),
+            )
+            with mock.patch.dict(os.environ, {"WOLFEPACK_USER_PLUGINS_DIR": user_dir}):
+                status, headers, body = self._get("/api/plugins/themes")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("cache-control"), "no-store")
         payload = json.loads(body.decode("utf-8"))
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["schema"], "wolfeden-plugin-themes.v1")
         self.assertEqual(payload["errors"], [])
         by_id = {t["id"]: t for t in payload["themes"]}
-        self.assertIn("wolfepack-dev", by_id)
-        self.assertIn("wolfepack-dev-light", by_id)
-        dark = by_id["wolfepack-dev"]
-        self.assertEqual(dark["pluginId"], "local.wolfepack-dev-theme")
-        self.assertEqual(dark["source"], "bundled")
+        self.assertIn("studio-ember", by_id)
+        self.assertIn("studio-ember-light", by_id)
+        self.assertNotIn("wolfepack-dev", by_id)
+        self.assertNotIn("wolfepack-dev-light", by_id)
+        dark = by_id["studio-ember"]
+        self.assertEqual(dark["pluginId"], "local.studio-ember-theme")
+        self.assertEqual(dark["source"], "user")
         self.assertEqual(dark["scheme"], "dark")
-        self.assertEqual(dark["pairId"], "wolfepack-dev-light")
+        self.assertEqual(dark["pairId"], "studio-ember-light")
         self.assertEqual(dark["metaColor"], "#0b0a09")
         self.assertEqual(dark["tokens"]["accent"], "#e8863e")
         self.assertEqual(dark["cssVars"]["--accent"], "#e8863e")
         self.assertEqual(dark["cssVars"]["--surface-2"], "#1c1814")
         self.assertEqual(dark["cssVars"]["--theme-card-radius"], "7px")
-        light = by_id["wolfepack-dev-light"]
+        light = by_id["studio-ember-light"]
         self.assertEqual(light["scheme"], "light")
-        self.assertEqual(light["pairId"], "wolfepack-dev")
+        self.assertEqual(light["pairId"], "studio-ember")
         self.assertEqual(light["tokens"]["accent"], "#bf4f12")
         self.assertEqual(light["cssVars"]["--accent-line"], "rgba(191, 79, 18, 0.45)")
 

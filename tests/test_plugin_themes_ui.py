@@ -61,15 +61,15 @@ PLUGIN_THEMES_PAYLOAD = {
     "schema": "wolfeden-plugin-themes.v1",
     "themes": [
         {
-            "id": "wolfepack-dev",
-            "pluginId": "local.wolfepack-dev-theme",
-            "pluginName": "WolfePack.dev Theme",
+            "id": "studio-ember",
+            "pluginId": "local.studio-ember-theme",
+            "pluginName": "Studio Ember Theme",
             "pluginVersion": "1.0.0",
-            "source": "bundled",
-            "label": "WolfePack.dev · Obsidian & Ember",
-            "blurb": "Strong obsidian black & ember orange from wolfepack.dev",
+            "source": "user",
+            "label": "Studio Ember · Obsidian & Ember",
+            "blurb": "Sample paired plugin theme: obsidian dark & warm ivory light",
             "scheme": "dark",
-            "pairId": "wolfepack-dev-light",
+            "pairId": "studio-ember-light",
             "metaColor": "#0b0a09",
             "swatch": "linear-gradient(135deg, #0b0a09 0%, #191613 52%, #e8863e 100%)",
             "tokens": {
@@ -115,15 +115,15 @@ PLUGIN_THEMES_PAYLOAD = {
             },
         },
         {
-            "id": "wolfepack-dev-light",
-            "pluginId": "local.wolfepack-dev-theme",
-            "pluginName": "WolfePack.dev Theme",
+            "id": "studio-ember-light",
+            "pluginId": "local.studio-ember-theme",
+            "pluginName": "Studio Ember Theme",
             "pluginVersion": "1.0.0",
-            "source": "bundled",
-            "label": "WolfePack.dev · Warm Paper & Ember",
+            "source": "user",
+            "label": "Studio Ember · Warm Paper & Ember",
             "blurb": "Warm paper light counterpart with burnt ember accent",
             "scheme": "light",
-            "pairId": "wolfepack-dev",
+            "pairId": "studio-ember",
             "metaColor": "#f8f5ef",
             "swatch": "linear-gradient(135deg, #f8f5ef 0%, #ede6da 52%, #bf4f12 100%)",
             "tokens": {
@@ -253,27 +253,27 @@ globalThis.window = { addEventListener: function () {}, innerWidth: 1280 };
 const api = require(JS_PATH);
 
 /* --- 1. boot() keeps unknown saved plugin theme ID intact in localStorage --- */
-store["wolfeden_color_theme"] = "wolfepack-dev";
+store["wolfeden_color_theme"] = "studio-ember";
 api.boot();
-assert.strictEqual(store["wolfeden_color_theme"], "wolfepack-dev",
+assert.strictEqual(store["wolfeden_color_theme"], "studio-ember",
   "boot() must not overwrite saved plugin theme ID before plugin discovery");
 assert.strictEqual(api.getActiveColorTheme(), "default");
 
 /* --- 2. registerPluginThemes hydrates saved plugin theme & injects CSS ---- */
 const res1 = api.registerPluginThemes(PAYLOAD);
-assert.deepStrictEqual(res1.registered, ["wolfepack-dev", "wolfepack-dev-light"]);
+assert.deepStrictEqual(res1.registered, ["studio-ember", "studio-ember-light"]);
 assert.strictEqual(res1.rejected.length, 0);
-assert.strictEqual(attrs["data-color-theme"], "wolfepack-dev",
-  "registerPluginThemes must hydrate saved wolfepack-dev");
+assert.strictEqual(attrs["data-color-theme"], "studio-ember",
+  "registerPluginThemes must hydrate saved studio-ember");
 assert.strictEqual(attrs["data-theme"], "dark");
 assert.strictEqual(metaContent, "#0b0a09");
-assert.strictEqual(api.THEMES["wolfepack-dev"].isPlugin, true);
-assert.strictEqual(api.THEMES["wolfepack-dev"].pairId, "wolfepack-dev-light");
+assert.strictEqual(api.THEMES["studio-ember"].isPlugin, true);
+assert.strictEqual(api.THEMES["studio-ember"].pairId, "studio-ember-light");
 
 const styleEl = styleNodes["wolfeden-plugin-themes"];
 assert.ok(styleEl, "must inject <style id='wolfeden-plugin-themes'>");
-assert.ok(styleEl.textContent.includes(':root[data-theme][data-color-theme="wolfepack-dev"]'));
-assert.ok(styleEl.textContent.includes(':root[data-theme][data-color-theme="wolfepack-dev-light"]'));
+assert.ok(styleEl.textContent.includes(':root[data-theme][data-color-theme="studio-ember"]'));
+assert.ok(styleEl.textContent.includes(':root[data-theme][data-color-theme="studio-ember-light"]'));
 assert.ok(styleEl.textContent.includes("--bg: #0b0a09;"));
 assert.ok(styleEl.textContent.includes("--accent: #e8863e;"));
 assert.ok(styleEl.textContent.includes("--bg: #f8f5ef;"));
@@ -290,13 +290,13 @@ const popBefore = api.POPOVER_ORDER.slice();
 api.registerPluginThemes(PAYLOAD);
 assert.deepStrictEqual(api.THEME_ORDER, orderBefore);
 assert.deepStrictEqual(api.POPOVER_ORDER, popBefore);
-assert.strictEqual(api.POPOVER_ORDER.filter(id => id === "wolfepack-dev").length, 1);
-assert.strictEqual(api.POPOVER_ORDER.filter(id => id === "wolfepack-dev-light").length, 0,
+assert.strictEqual(api.POPOVER_ORDER.filter(id => id === "studio-ember").length, 1);
+assert.strictEqual(api.POPOVER_ORDER.filter(id => id === "studio-ember-light").length, 0,
   "paired plugin secondary belongs in inline sub-toggle, not duplicate row");
 
 /* --- 4. smart dark/light toggle pairing & unpaired fallback ---------------- */
-assert.strictEqual(api.resolveSmartToggleTarget("wolfepack-dev"), "wolfepack-dev-light");
-assert.strictEqual(api.resolveSmartToggleTarget("wolfepack-dev-light"), "wolfepack-dev");
+assert.strictEqual(api.resolveSmartToggleTarget("studio-ember"), "studio-ember-light");
+assert.strictEqual(api.resolveSmartToggleTarget("studio-ember-light"), "studio-ember");
 assert.strictEqual(api.resolveSmartToggleTarget("green-day"), "green-night");
 assert.strictEqual(api.resolveSmartToggleTarget("green-night"), "green-day");
 
@@ -317,7 +317,7 @@ assert.ok(!styleNodes["wolfeden-plugin-themes"].textContent.includes("--unknown-
 /* --- 5. report-card token propagation -------------------------------------- */
 let syncCount = 0;
 globalThis.window.syncHtmlReportCardThemes = function () { syncCount += 1; };
-api.applyColorTheme("wolfepack-dev");
+api.applyColorTheme("studio-ember");
 assert.ok(syncCount >= 1);
 const darkTok = api.getReportThemeTokens("dark");
 assert.strictEqual(darkTok.bg, "#0b0a09");
@@ -326,7 +326,7 @@ assert.strictEqual(darkTok.colorScheme, "dark");
 darkTok.bg = "#ffffff";
 assert.strictEqual(api.getReportThemeTokens("dark").bg, "#0b0a09", "must return fresh copy");
 
-api.applyColorTheme("wolfepack-dev-light");
+api.applyColorTheme("studio-ember-light");
 const lightTok = api.getReportThemeTokens("light");
 assert.strictEqual(lightTok.bg, "#f8f5ef");
 assert.strictEqual(lightTok.accent, "#bf4f12");
@@ -365,7 +365,7 @@ assert.strictEqual(api.THEMES["hacker"].isPlugin, undefined, "built-in hacker mu
     return { ok: true, json: async function () { return PAYLOAD; } };
   });
   assert.strictEqual(okRes.ok, true);
-  assert.deepStrictEqual(okRes.registered, ["wolfepack-dev", "wolfepack-dev-light"]);
+  assert.deepStrictEqual(okRes.registered, ["studio-ember", "studio-ember-light"]);
   assert.strictEqual(api.getPluginThemes().length, 2, "replace:true drops old solo-ember");
 
   const failRes = await api.loadPluginThemes(async function () {
@@ -474,18 +474,18 @@ class TestPluginThemesPlaywrightE2E(unittest.TestCase):
                     "() => window.WolfeDenThemes && WolfeDenThemes.getPluginThemes().length === 2"
                 )
 
-                # Popover & Settings grid both render WolfePack.dev with the Plugin badge.
-                pop_row = page.locator('#colorThemePopover [data-wd-theme-row="wolfepack-dev"]')
+                # Popover & Settings grid both render Studio Ember with the Plugin badge.
+                pop_row = page.locator('#colorThemePopover [data-wd-theme-row="studio-ember"]')
                 self.assertEqual(pop_row.count(), 1)
-                self.assertIn("WolfePack.dev", pop_row.text_content() or "")
+                self.assertIn("Studio Ember", pop_row.text_content() or "")
                 self.assertEqual(pop_row.locator(".wd-theme-plugin-badge").text_content(), "Plugin")
 
-                settings_card = page.locator('#settingsColorThemeRow [data-wd-theme-card="wolfepack-dev"]')
+                settings_card = page.locator('#settingsColorThemeRow [data-wd-theme-card="studio-ember"]')
                 self.assertEqual(settings_card.count(), 1)
-                self.assertIn("WolfePack.dev", settings_card.text_content() or "")
+                self.assertIn("Studio Ember", settings_card.text_content() or "")
                 self.assertEqual(settings_card.locator(".wd-theme-plugin-badge").text_content(), "Plugin")
                 keywords = page.locator("#settingsColorThemeRow").get_attribute("data-keywords") or ""
-                for kw in ("wolfepack", "obsidian", "ember", "plugin"):
+                for kw in ("studio", "obsidian", "ember", "plugin"):
                     self.assertIn(kw, keywords)
 
                 # Open popover (and check mobile layout + >=44px touch targets on iPhone).
@@ -498,14 +498,14 @@ class TestPluginThemesPlaywrightE2E(unittest.TestCase):
                     self.assertTrue(pop.evaluate("el => el.classList.contains('wd-pop-mobile')"))
                     row_h = pop_row.evaluate("el => el.getBoundingClientRect().height")
                     self.assertGreaterEqual(row_h, 44.0)
-                    sub_h = pop.locator('[data-wd-plugin-sub="wolfepack-dev-light"]').evaluate(
+                    sub_h = pop.locator('[data-wd-plugin-sub="studio-ember-light"]').evaluate(
                         "el => el.getBoundingClientRect().height"
                     )
                     self.assertGreaterEqual(sub_h, 44.0)
 
-                # Select wolfepack-dev and verify live computed CSS tokens + report tokens.
+                # Select studio-ember and verify live computed CSS tokens + report tokens.
                 pop_row.click()
-                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "wolfepack-dev")
+                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "studio-ember")
                 self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-theme')"), "dark")
                 computed_dark = page.evaluate("""() => {
                     const cs = getComputedStyle(document.documentElement);
@@ -521,9 +521,9 @@ class TestPluginThemesPlaywrightE2E(unittest.TestCase):
                 self.assertEqual(report_dark["accent"], "#e8863e")
                 self.assertEqual(report_dark["colorScheme"], "dark")
 
-                # Click the Dark/Light toggle -> flips directly to wolfepack-dev-light!
+                # Click the Dark/Light toggle -> flips directly to studio-ember-light!
                 page.evaluate("() => document.querySelector('[data-wolfeden-theme-toggle]').click()")
-                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "wolfepack-dev-light")
+                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "studio-ember-light")
                 self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-theme')"), "light")
                 computed_light = page.evaluate("""() => {
                     const cs = getComputedStyle(document.documentElement);
@@ -539,12 +539,12 @@ class TestPluginThemesPlaywrightE2E(unittest.TestCase):
                 self.assertEqual(report_light["accent"], "#bf4f12")
                 self.assertEqual(report_light["colorScheme"], "light")
 
-                # Full reload preserves wolfepack-dev-light after async /api/plugins/themes hydration.
+                # Full reload preserves studio-ember-light after async /api/plugins/themes hydration.
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_function(
                     "() => window.WolfeDenThemes && WolfeDenThemes.getPluginThemes().length === 2"
                 )
-                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "wolfepack-dev-light")
+                self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-color-theme')"), "studio-ember-light")
                 self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('data-theme')"), "light")
                 self.assertEqual(
                     page.evaluate("() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim().toLowerCase()"),

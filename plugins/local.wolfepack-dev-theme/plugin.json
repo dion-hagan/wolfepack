@@ -3,7 +3,7 @@
   "id": "local.wolfepack-dev-theme",
   "name": "WolfePack.dev Theme",
   "version": "1.0.0",
-  "description": "First-party WolfeDen theme plugin: wolfepack.dev's Obsidian Black & Ember Orange dark palette plus its Warm Editorial Ivory & Burnt Orange light pair, contributed declaratively via ui.themes 1.0.0 (zero code execution).",
+  "description": "Graduated into WolfeDen Core default (wp-06a.101). Kept on disk as the declarative ui.themes 1.0.0 reference manifest (zero code execution): Warm Ivory & Ember (light) and Obsidian & Ember (dark). Omitted from live /api/plugins/themes discovery so the picker never duplicates Core default.",
   "origin": "local",
   "trustTier": "local_trusted",
   "contracts": {

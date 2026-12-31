@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WolfeDen Mobile Companion</title>
 <meta name="description" content="Responsive iPhone and iPad companion shell for WolfeDen.">
-<meta name="theme-color" content="#161311">
+<meta name="theme-color" content="#f8f5ef">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <link rel="manifest" href="/manifest.json">
@@ -17,12 +17,17 @@
 (function () {
   try {
     var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
-    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    var theme = (stored === "light" || stored === "dark") ? stored : "light";
+    var wdCtRaw = String(localStorage.getItem("wolfeden_color_theme") || "").trim();
+    if (wdCtRaw === "wolfepack-dev" || wdCtRaw === "wolfepack-dev-light") {
+      if (!stored) { theme = wdCtRaw === "wolfepack-dev" ? "dark" : "light"; localStorage.setItem("wolfeden_theme", theme); }
+      localStorage.setItem("wolfeden_color_theme", "default");
+    }
     document.documentElement.setAttribute("data-theme", theme);
     if (theme === "light") document.documentElement.classList.add("theme-light");
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
-  } catch (e) { /* private mode */ }
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f8f5ef" : "#0b0a09");
+  } catch (e) { /* private mode: stay light */ }
   try {
     var WD_CT = {"green-day":["light","#eff5ee"],"green-night":["dark","#1c2621"],"pink-room":["light","#fff0f6"],"hacker":["dark","#070b09"],"christmas":["dark","#140f12"],"kanagawa":["dark","#16161d"]};
     var wdCt = String(localStorage.getItem("wolfeden_color_theme") || "").trim();

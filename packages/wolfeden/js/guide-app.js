@@ -1415,12 +1415,12 @@
     try {
       var stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
       if (stored === "light" || stored === "dark") return stored;
-    } catch (e) { /* default dark */ }
-    return "dark";
+    } catch (e) { /* default light */ }
+    return "light";
   }
 
   function currentTheme() {
-    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
   }
 
   function applyTheme(theme) {
@@ -1434,7 +1434,7 @@
       document.body.classList.toggle("light", isLight);
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+    if (meta) meta.setAttribute("content", isLight ? "#f8f5ef" : "#0b0a09");
     Array.prototype.forEach.call(document.querySelectorAll("[data-wolfeden-theme-toggle]"), function (btn) {
       var isCompact = btn.id === "guideMobileThemeToggle";
       btn.innerHTML =
