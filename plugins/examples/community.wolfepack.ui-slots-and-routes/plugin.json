@@ -1,0 +1,73 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.ui-slots-and-routes",
+  "name": "UI Slots and Routes Reference",
+  "version": "1.0.0",
+  "description": "Reference example: raw v1 UI slot claims (nav, header status, bead detail, settings, exclusive inbox card), fenced plugin routes, a namespaced skill, a hooks.runtime entry and the backend SDK worker protocol.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.slots": "^1.0.0",
+    "ui.bridge": "^1.0.0",
+    "http.plugin_router": "^1.0.0",
+    "events.schema": "^1.1.0",
+    "skills.manifest": "^1.0.0",
+    "hooks.runtime": "^1.0.0",
+    "backend.sdk": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "uiSlots": [
+      {
+        "id": "primary-nav-extra",
+        "slot": "nav.primary",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/panel.html"
+      },
+      {
+        "id": "header-status-chip",
+        "slot": "header.status",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/panel.html"
+      },
+      {
+        "id": "bead-detail-extra",
+        "slot": "bead.detail.tab",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/panel.html"
+      },
+      {
+        "id": "settings-extra",
+        "slot": "settings.section",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/panel.html"
+      },
+      {
+        "id": "inbox-plain-chip",
+        "slot": "inbox.card.plain-text",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/panel.html"
+      }
+    ],
+    "routes": [
+      "/api/plugins/community.wolfepack.ui-slots-and-routes/status",
+      "/api/plugins/community.wolfepack.ui-slots-and-routes/echo"
+    ],
+    "skills": [
+      "community.wolfepack.ui-slots-and-routes:demo-skill"
+    ],
+    "hooks": [
+      {
+        "target": "backend/hooks/demo-hook.py",
+        "priority": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.declarative-schedules",
+  "name": "Declarative Schedules Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a declarative cron schedule that invokes a worker RPC method on a fixed cadence, with quiet-hours-style offline handling.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "schedules.declarative": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "schedules": [
+      {
+        "id": "inbox-sweep",
+        "cron": "*/15 * * * *",
+        "action": "rpc:sweep_inbox",
+        "description": "Every 15 minutes, sweep the inbox for items that need attention.",
+        "enabledByDefault": true,
+        "offlinePolicy": "standby_degraded",
+        "minGapSec": 60
+      }
+    ]
+  }
+}

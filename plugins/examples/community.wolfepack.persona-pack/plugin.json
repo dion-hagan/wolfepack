@@ -1,0 +1,29 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.persona-pack",
+  "name": "Persona Pack Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a pure declarative persona with traits, accent color, emoji and a real PNG avatar asset. Declarative plugins execute no code, so no worker ships here.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.personas": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "declarative"
+  },
+  "contributes": {
+    "personas": [
+      {
+        "id": "scout",
+        "name": "Scout",
+        "tagline": "Curious recon companion that scans before you climb.",
+        "traits": ["curious", "concise", "steady"],
+        "accentColor": "#0ea5e9",
+        "avatarEmoji": "🧭",
+        "avatarAsset": "assets/scout.png",
+        "promptStyle": "Open with one observation, then the next step."
+      }
+    ]
+  }
+}

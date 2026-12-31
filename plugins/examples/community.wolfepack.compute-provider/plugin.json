@@ -1,0 +1,33 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.compute-provider",
+  "name": "Compute Provider Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a compute provider pinned to localhost-only base URLs, advertising build/review capabilities with a health-check RPC.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "compute.provider": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "computeProviders": [
+      {
+        "id": "local-build-engine",
+        "label": "Local Build Engine",
+        "transport": "http",
+        "baseUrlPolicy": "localhost_only",
+        "capabilities": ["build", "review"],
+        "maxConcurrency": 2,
+        "healthCheckRpc": "rpc:engine.health"
+      }
+    ]
+  }
+}

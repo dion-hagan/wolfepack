@@ -1,0 +1,57 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.composer-actions",
+  "name": "Composer Actions Reference",
+  "version": "1.0.0",
+  "description": "Reference example: composer actions in both kinds (a prompt template and an RPC call) plus sandboxed uiSlots for the composer.action and command.palette slots.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.composer_actions": "^1.0.0",
+    "ui.slots": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "composerActions": [
+      {
+        "id": "daily-recap",
+        "label": "Daily Recap",
+        "description": "Draft a short recap of what shipped and what is next.",
+        "slashCommand": "/daily-recap",
+        "placement": "both",
+        "kind": "prompt_template",
+        "promptTemplate": "Summarize the day:\n\t- What shipped\n\t- What is next"
+      },
+      {
+        "id": "sync-tracker",
+        "label": "Sync Tracker",
+        "description": "Run the tracker sync through the plugin worker.",
+        "slashCommand": "/sync-tracker",
+        "placement": "palette",
+        "kind": "rpc",
+        "action": "rpc:tracker.sync"
+      }
+    ],
+    "uiSlots": [
+      {
+        "id": "recap-button",
+        "slot": "composer.action",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/composer-button.html"
+      },
+      {
+        "id": "sync-item",
+        "slot": "command.palette",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/palette-item.html"
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.companion-cards",
+  "name": "Companion Cards Reference",
+  "version": "1.0.0",
+  "description": "Reference example: desktop tray items (open-path and RPC kinds) plus a sandboxed mobile companion card for the mobile.card slot.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.companion_cards": "^1.0.0",
+    "ui.bridge": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "trayItems": [
+      {
+        "id": "tray-fleet-status",
+        "label": "Fleet Status",
+        "actionKind": "open_path",
+        "order": 100,
+        "openPath": "/fleet"
+      },
+      {
+        "id": "tray-sync-now",
+        "label": "Sync Now",
+        "actionKind": "rpc",
+        "order": 50,
+        "rpcMethod": "rpc:den.sync"
+      }
+    ],
+    "mobileCards": [
+      {
+        "id": "fleet-status",
+        "title": "Fleet Status",
+        "entry": "ui/mobile-card.html",
+        "priority": 100,
+        "refreshSec": 60,
+        "slot": "mobile.card"
+      }
+    ]
+  }
+}

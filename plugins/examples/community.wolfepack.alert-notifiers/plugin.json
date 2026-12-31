@@ -1,0 +1,37 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.alert-notifiers",
+  "name": "Alert Notifiers Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a notifier.v1 alert sink with quiet hours, an incident bypass signal and a cooldown, invoking a worker RPC method.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "notifier.v1": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "notifiers": [
+      {
+        "id": "desk-buzzer",
+        "name": "Desk Buzzer",
+        "signals": ["incident", "attention", "celebrate", "calm"],
+        "action": "rpc:buzz",
+        "cooldownSec": 30,
+        "quietHours": {
+          "startHour": 22,
+          "endHour": 7,
+          "bypassSignals": ["incident"]
+        },
+        "offlinePolicy": "standby_degraded"
+      }
+    ]
+  }
+}

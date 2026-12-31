@@ -1,0 +1,45 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.guide-extensions",
+  "name": "Guide Extensions Reference",
+  "version": "1.0.0",
+  "description": "Reference example: pure declarative guide sections (one file-backed, one inline glossary) plus an onboarding step. Declarative plugins execute no code.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.guide_extensions": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "declarative"
+  },
+  "contributes": {
+    "guideSections": [
+      {
+        "id": "plugin-authoring",
+        "title": "Plugin Authoring",
+        "section": "guide",
+        "order": 100,
+        "summary": "How to scaffold a plugin, declare contracts and test it locally.",
+        "entry": "docs/guide.md"
+      },
+      {
+        "id": "plugin-glossary",
+        "title": "Plugin Glossary",
+        "section": "glossary",
+        "order": 200,
+        "summary": "Key terms: contract, surface, trust tier and runtime kind.",
+        "markdown": "A **contract** is a registered capability surface a plugin declares.\n\nA **surface** is the UI or backend area a contract powers (cards, widgets, personas).\n\nThe **trust tier** decides how much a plugin may do: sandboxed RPC workers are isolated; declarative plugins ship data only.\n\nThe **runtime kind** is either subprocess_rpc (a worker process) or declarative (no code executes)."
+      }
+    ],
+    "onboardingSteps": [
+      {
+        "id": "install-first-plugin",
+        "title": "Install your first plugin",
+        "description": "Copy an example plugin folder into your plugins directory, then reload WolfeDen to see it discovered on the board.",
+        "order": 10,
+        "actionLabel": "Browse examples",
+        "actionHref": "/plugins"
+      }
+    ]
+  }
+}

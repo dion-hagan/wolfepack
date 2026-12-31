@@ -1,0 +1,35 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.saved-views",
+  "name": "Saved Views Reference",
+  "version": "1.0.0",
+  "description": "Reference example: a pure declarative saved Beads/Tasks view preset. Declarative plugins execute no code, so this example ships a plugin.json only.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.saved_views": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "declarative"
+  },
+  "contributes": {
+    "savedViews": [
+      {
+        "id": "review-queue",
+        "label": "Review Queue",
+        "description": "Open work that still needs a reviewer.",
+        "layout": "kanban",
+        "groupBy": "priority",
+        "sortBy": "updated",
+        "filters": {
+          "status": ["open", "in_progress"],
+          "priority": [0, 1],
+          "labels": ["needs-review"],
+          "issueTypes": ["task", "bug"],
+          "search": "review",
+          "hasParent": false
+        }
+      }
+    ]
+  }
+}
