@@ -190,7 +190,7 @@ class _FakeHandler:
 class TestWave1CopyAndAvatarContract(unittest.TestCase):
     def test_guide_and_theme_and_hue_copy_synced(self) -> None:
         guide = GUIDE_HTML.read_text(encoding="utf-8")
-        self.assertIn('<span class="ver-pill">v1.6.0</span>', guide)
+        self.assertIn('<span class="ver-pill">v1.6.1</span>', guide)
         self.assertNotIn('<span class="ver-pill">v1.3</span>', guide)
         self.assertIn('id="glossaryCountBadge">90<', guide)
         self.assertNotIn("2. Smart Pack Advisor", guide)
