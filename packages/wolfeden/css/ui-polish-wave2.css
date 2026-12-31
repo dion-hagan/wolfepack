@@ -57,6 +57,19 @@ body.light {
   display: none !important;
 }
 
+/* Retired Team Den controls kept mounted for zero-DOM-loss compatibility (wp-06a.92).
+   #tdFiltersCollapsible intentionally remains visible because it wraps Classic sidebar filters. */
+.td-filters-toggle-row,
+.td-hub-shortcuts,
+.td-pane-back-bar,
+.td-hdr-health-pill,
+.td-hdr-roster-btn,
+.td-density-toggle-btn,
+.td-typing-presence,
+.td-sidebar-section-hdr {
+  display: none !important;
+}
+
 /* Keep non-active view headings hidden from outline/SR without deleting DOM */
 .wp-w2-inactive-h1 {
   /* Sections are already display:none when closed; aria-hidden enforces outline */
