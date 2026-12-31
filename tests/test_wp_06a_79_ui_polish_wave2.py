@@ -161,6 +161,11 @@ class TestWave2PureHelpers(unittest.TestCase):
               lightsCleanup: w2.sanitizeHashOnViewChange("#command/cron/lights", "tasks"),
               lightsStay: w2.sanitizeHashOnViewChange("#command/cron/lights", "schedules", {{ subview: "lights" }}),
               sameHashNoPush: w2.sanitizeHashOnViewChange("#command/tasks", "tasks"),
+              beadPreserveSimple: w2.sanitizeHashOnViewChange("#bead=wp-123", "bead-show", {{}}),
+              beadPreserveDot: w2.sanitizeHashOnViewChange("#bead=wp-06a.91", "bead-show", {{}}),
+              beadPreserveEncoded: w2.sanitizeHashOnViewChange("#bead=proj%3Awp-06a.91", "bead-show", {{}}),
+              beadFallbackNoId: w2.sanitizeHashOnViewChange("#command/tasks", "bead-show", {{}}),
+              beadBackToTasks: w2.sanitizeHashOnViewChange("#bead=wp-123", "tasks", {{}}),
               visTasksEmpty: w2.computeChromeVisibility("tasks", {{ laneCount: 0, uiMode: "standard" }}),
               visTasksWithLanes: w2.computeChromeVisibility("tasks", {{ laneCount: 2, uiMode: "power" }}),
               visThreads: w2.computeChromeVisibility("threads", {{ uiMode: "standard" }}),
@@ -223,6 +228,18 @@ class TestWave2PureHelpers(unittest.TestCase):
         self.assertFalse(res["lightsStay"]["clearedLightsLeak"])
         self.assertFalse(res["sameHashNoPush"]["shouldPush"])
 
+        # Bead-show hash preservation (wp-06a.91)
+        self.assertEqual(res["beadPreserveSimple"]["nextHash"], "#bead=wp-123")
+        self.assertFalse(res["beadPreserveSimple"]["shouldPush"])
+        self.assertFalse(res["beadPreserveSimple"]["shouldReplace"])
+        self.assertEqual(res["beadPreserveDot"]["nextHash"], "#bead=wp-06a.91")
+        self.assertFalse(res["beadPreserveDot"]["shouldPush"])
+        self.assertEqual(res["beadPreserveEncoded"]["nextHash"], "#bead=proj%3Awp-06a.91")
+        self.assertFalse(res["beadPreserveEncoded"]["shouldPush"])
+        self.assertEqual(res["beadFallbackNoId"]["nextHash"], "#command/tasks")
+        self.assertEqual(res["beadBackToTasks"]["nextHash"], "#command/tasks")
+        self.assertTrue(res["beadBackToTasks"]["shouldPush"])
+
         # Chrome visibility rules (2-bar ceiling)
         vt = res["visTasksEmpty"]
         self.assertFalse(vt["showProjectContextBar"])
@@ -272,6 +289,164 @@ class TestWave2PureHelpers(unittest.TestCase):
 
         # Guard mutated exactly once per property (3 mutations, 3 skipped no-ops)
         self.assertEqual(res["guardStats"], {"mutations": 3, "skipped": 3})
+
+    def test_bead_show_run_sync_pass_preserves_hash_and_open_state(self) -> None:
+        res = self._run_node(
+            f"""
+            function makeEl(id) {{
+              const cls = new Set();
+              const attrs = {{}};
+              return {{
+                id,
+                textContent: "",
+                dataset: {{}},
+                style: {{}},
+                children: [],
+                classList: {{
+                  add(c) {{ cls.add(c); }},
+                  remove(c) {{ cls.delete(c); }},
+                  contains(c) {{ return cls.has(c); }},
+                  toggle(c, on) {{ if (on === undefined) on = !cls.has(c); if (on) cls.add(c); else cls.delete(c); }},
+                }},
+                getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+                setAttribute(k, v) {{ attrs[k] = String(v); }},
+                removeAttribute(k) {{ delete attrs[k]; }},
+                querySelector() {{ return null; }},
+                querySelectorAll() {{ return []; }},
+                closest() {{ return null; }},
+                appendChild(ch) {{ this.children.push(ch); return ch; }},
+              }};
+            }}
+
+            const els = {{
+              tasksView: makeEl("tasksView"),
+              beadShowView: makeEl("beadShowView"),
+              beadShowIdChip: makeEl("beadShowIdChip"),
+            }};
+            const listeners = {{}};
+            const historyCalls = [];
+            let currentHash = "#command/tasks";
+            let openCalls = 0;
+
+            global.document = {{
+              readyState: "loading",
+              documentElement: makeEl("html"),
+              body: makeEl("body"),
+              getElementById(id) {{ return els[id] || null; }},
+              querySelector() {{ return null; }},
+              querySelectorAll() {{ return []; }},
+              addEventListener() {{}},
+              createElement(tag) {{ return makeEl(tag); }},
+            }};
+            global.window = {{
+              location: {{
+                get hash() {{ return currentHash; }},
+                set hash(v) {{ currentHash = String(v || ""); }},
+              }},
+              history: {{
+                pushState(state, title, url) {{
+                  historyCalls.push({{ op: "push", url }});
+                  currentHash = String(url || "");
+                }},
+                replaceState(state, title, url) {{
+                  historyCalls.push({{ op: "replace", url }});
+                  currentHash = String(url || "");
+                }},
+              }},
+              addEventListener(type, fn) {{
+                listeners[type] = listeners[type] || [];
+                listeners[type].push(fn);
+              }},
+              _openBeadShowPage(bid) {{
+                openCalls += 1;
+                els.tasksView.classList.remove("open");
+                els.beadShowView.classList.add("open");
+                els.beadShowIdChip.textContent = bid;
+              }},
+              _wolfedenTeamDenBridge: {{
+                switchView(view) {{
+                  if (view === "tasks") {{
+                    els.beadShowView.classList.remove("open");
+                    els.tasksView.classList.add("open");
+                  }}
+                }},
+              }},
+            }};
+
+            const w2 = require({json.dumps(JS_FILE.as_posix())});
+            w2.init();
+
+            // 1. Start in Tasks view
+            els.tasksView.classList.add("open");
+            currentHash = "#command/tasks";
+            w2.runSyncPass();
+            historyCalls.length = 0;
+
+            // 2. Open #beadShowView with #bead=wp-06a.91 and run sync pass + hashchange
+            els.tasksView.classList.remove("open");
+            els.beadShowView.classList.add("open");
+            els.beadShowIdChip.textContent = "wp-06a.91";
+            currentHash = "#bead=wp-06a.91";
+            w2.runSyncPass();
+            (listeners.hashchange || []).forEach(fn => fn());
+            const caseHashOpen = {{
+              open: els.beadShowView.classList.contains("open"),
+              hash: currentHash,
+              historyCalls: historyCalls.slice(),
+              openCalls,
+            }};
+
+            // 3. Return to Tasks, then open #beadShowView via DOM chip without hash bead
+            els.beadShowView.classList.remove("open");
+            els.beadShowIdChip.textContent = "";
+            els.tasksView.classList.add("open");
+            currentHash = "#command/tasks";
+            w2.runSyncPass();
+            historyCalls.length = 0;
+
+            els.tasksView.classList.remove("open");
+            els.beadShowView.classList.add("open");
+            els.beadShowIdChip.textContent = "wp-06a.91";
+            w2.runSyncPass();
+            const caseChipFallback = {{
+              open: els.beadShowView.classList.contains("open"),
+              hash: currentHash,
+              historyCalls: historyCalls.slice(),
+            }};
+
+            // 4. Return to Tasks, then open #beadShowView with no beadId anywhere (never push #command/tasks)
+            els.beadShowView.classList.remove("open");
+            els.beadShowIdChip.textContent = "";
+            els.tasksView.classList.add("open");
+            currentHash = "#command/tasks";
+            w2.runSyncPass();
+            historyCalls.length = 0;
+
+            els.tasksView.classList.remove("open");
+            els.beadShowView.classList.add("open");
+            w2.runSyncPass();
+            const caseEmptyBead = {{
+              open: els.beadShowView.classList.contains("open"),
+              hash: currentHash,
+              historyCalls: historyCalls.slice(),
+            }};
+
+            console.log(JSON.stringify({{ caseHashOpen, caseChipFallback, caseEmptyBead }}));
+            """
+        )
+
+        self.assertTrue(res["caseHashOpen"]["open"])
+        self.assertEqual(res["caseHashOpen"]["hash"], "#bead=wp-06a.91")
+        self.assertEqual(res["caseHashOpen"]["historyCalls"], [])
+        self.assertEqual(res["caseHashOpen"]["openCalls"], 0)
+
+        self.assertTrue(res["caseChipFallback"]["open"])
+        self.assertEqual(res["caseChipFallback"]["hash"], "#bead=wp-06a.91")
+        self.assertEqual(res["caseChipFallback"]["historyCalls"], [{"op": "push", "url": "#bead=wp-06a.91"}])
+
+        self.assertTrue(res["caseEmptyBead"]["open"])
+        self.assertEqual(res["caseEmptyBead"]["hash"], "#command/tasks")
+        self.assertEqual(res["caseEmptyBead"]["historyCalls"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +638,40 @@ class TestWave2PlaywrightE2E(unittest.TestCase):
                             self.assertEqual(nav_check["projPackDisp"], "none")
                             self.assertEqual(nav_check["exposedH1s"], 1)
                             self.assertEqual(nav_check["changesBadge"], "99+")
+
+                            # 5b. Bead-show hash preservation regression (wp-06a.91)
+                            bead_show_check = page.evaluate(
+                                """() => new Promise(resolve => {
+                                  const tasksView = document.getElementById('tasksView');
+                                  const beadShowView = document.getElementById('beadShowView');
+                                  const idChip = document.getElementById('beadShowIdChip');
+                                  document.querySelectorAll('section.open').forEach(s => s.classList.remove('open'));
+                                  tasksView.classList.add('open');
+                                  history.replaceState(null, '', '#command/tasks');
+                                  window.WolfeDenWave2.runSyncPass();
+
+                                  tasksView.classList.remove('open');
+                                  beadShowView.classList.add('open');
+                                  if (idChip) idChip.textContent = 'wp-06a.91';
+                                  window.location.hash = '#bead=wp-06a.91';
+                                  window.WolfeDenWave2.runSyncPass();
+                                  window.dispatchEvent(new Event('hashchange'));
+
+                                  setTimeout(() => {
+                                    const out = {
+                                      isOpen: beadShowView.classList.contains('open'),
+                                      hash: window.location.hash,
+                                    };
+                                    beadShowView.classList.remove('open');
+                                    if (idChip) idChip.textContent = '';
+                                    history.replaceState(null, '', '#threads');
+                                    window.WolfeDenWave2.runSyncPass();
+                                    resolve(out);
+                                  }, 80);
+                                })"""
+                            )
+                            self.assertTrue(bead_show_check["isOpen"], f"{vp_name}/{theme} #beadShowView closed unexpectedly")
+                            self.assertEqual(bead_show_check["hash"], "#bead=wp-06a.91")
 
                             # 6. Expandable Alerts popover absorbs active spend alert without stacking banners
                             alert_check = page.evaluate(
