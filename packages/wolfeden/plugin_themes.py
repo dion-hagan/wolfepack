@@ -52,6 +52,10 @@ THEMES_ROUTE_PATH = "/api/plugins/themes"
 #: Hard cap on a single plugin.json read during discovery (defence in depth).
 _MAX_MANIFEST_BYTES = 1_000_000
 
+#: Hard cap on JSON container nesting depth in plugin.json (defence in depth;
+#: C-stack limits vary across OSes, so never rely on RecursionError alone).
+_MAX_MANIFEST_JSON_DEPTH = 64
+
 #: Hard cap on error entries returned in discovery payloads.
 _MAX_ERRORS = 100
 
@@ -122,12 +126,39 @@ def _record_error(
     errors.append(_error_entry(plugin_id, source, code, message))
 
 
+def _check_json_depth(text: str, max_depth: int = _MAX_MANIFEST_JSON_DEPTH) -> None:
+    """Raise RecursionError if JSON container nesting exceeds *max_depth*."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise RecursionError(f"JSON nesting depth exceeds {max_depth}")
+        elif ch in "}]":
+            if depth > 0:
+                depth -= 1
+
+
 def _read_manifest_json(manifest_path: Path) -> Any:
-    """Read plugin.json bytes; reject BOMs and non-object roots (house style)."""
+    """Read plugin.json bytes; reject BOMs, excessive nesting, and non-object roots."""
     raw = manifest_path.read_bytes()
     if raw.startswith(b"\xef\xbb\xbf"):
         raise ValueError("plugin.json must be UTF-8 without BOM")
-    data = json.loads(raw.decode("utf-8"))
+    text = raw.decode("utf-8")
+    _check_json_depth(text)
+    data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("plugin.json root must be a JSON object")
     return data
