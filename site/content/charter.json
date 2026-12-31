@@ -1,0 +1,266 @@
+{
+  "wip.tag": {
+    "mode": "text",
+    "value": "WORKING DRAFT &middot; v0.1 &middot; UNLISTED PREVIEW"
+  },
+  "wip.banner": {
+    "mode": "inline",
+    "value": "This is a <strong>work-in-progress Cooperative Charter</strong> outlining how we intend to structure, govern, and share surplus at WolfePack. It is a living constitutional draft &mdash; not yet ratified legal bylaws &mdash; shared early so future members can inspect and sharpen the principles before our Founding Pack convenes."
+  },
+  "hero.eyebrow": {
+    "mode": "inline",
+    "value": "<span class=\"eyebrow-dot\" aria-hidden=\"true\"></span>Draft Charter &middot; Worker- &amp; Member-Owned AI Compute"
+  },
+  "hero.title": {
+    "mode": "inline",
+    "value": "The WolfePack Cooperative Charter &mdash; <em>Seize the Means of Inference</em>"
+  },
+  "hero.lead": {
+    "mode": "inline",
+    "value": "For thirty years, developers built the modern world in the open &mdash; only to have a handful of cloud landlords lock that collective craft behind metered APIs forever. WolfePack is being built as a <strong>worker- and member-owned AI engineering and compute cooperative</strong>: funded by member dues and real software outcomes, protected by a permanent asset lock, and engineered so the Pack owns its own engine."
+  },
+  "stat1.value": {
+    "mode": "text",
+    "value": "1 Member = 1 Vote"
+  },
+  "stat1.label": {
+    "mode": "text",
+    "value": "Democratic governance that cannot be bought by outside capital"
+  },
+  "stat2.value": {
+    "mode": "text",
+    "value": "$0 VC &middot; $0 Crypto"
+  },
+  "stat2.label": {
+    "mode": "text",
+    "value": "Funded by member dues, surplus, and real engineering &mdash; never tokens"
+  },
+  "stat3.value": {
+    "mode": "text",
+    "value": "Local-First"
+  },
+  "stat3.label": {
+    "mode": "text",
+    "value": "Core harness stays free and unthrottled on your own silicon forever"
+  },
+  "stat4.value": {
+    "mode": "text",
+    "value": "Asset-Locked"
+  },
+  "stat4.label": {
+    "mode": "text",
+    "value": "Bylaws permanently bar hostile buyouts and enshittification"
+  },
+  "preamble.kicker": {
+    "mode": "text",
+    "value": "Preamble"
+  },
+  "preamble.heading": {
+    "mode": "text",
+    "value": "Why a Cooperative Instead of Another Cloud Landlord"
+  },
+  "preamble.para1": {
+    "mode": "inline",
+    "value": "Open-weights models have crossed the threshold. A workstation GPU sitting on your desk &mdash; or a handful of teammates pooling idle silicon over an encrypted wire &mdash; can already execute the vast majority of bounded coding, testing, and code review at <strong>$0 marginal token cost</strong>, reserving frontier cloud models strictly for the hard architectural calls where they earn their keep."
+  },
+  "preamble.para2": {
+    "mode": "inline",
+    "value": "The bottleneck is no longer magic weights locked in a billionaire&rsquo;s data center. It is <strong>orchestration, security, and solidarity</strong>: how builders coordinate fleets of agents without thrashing their repos, pool idle silicon safely, and share attested cloud compute for developers who do not own a GPU &mdash; without turning into the next VC-backed landlord waiting to hike prices the second you are hooked."
+  },
+  "preamble.quote": {
+    "mode": "text",
+    "value": "&ldquo;The lone wolf gets billed by the token. The Pack owns the mountain.&rdquo;"
+  },
+  "membership.kicker": {
+    "mode": "text",
+    "value": "Membership &amp; Governance"
+  },
+  "membership.heading": {
+    "mode": "text",
+    "value": "Two Member Classes, One Shared Utility"
+  },
+  "membership.lead": {
+    "mode": "inline",
+    "value": "High-performing cooperatives separate <strong>democratic strategic governance</strong> (board elections, constitutional red lines, annual surplus allocation) from <strong>delegated operational execution</strong> (empowered engineering leadership free to ship daily without committee gridlock)."
+  },
+  "articles.kicker": {
+    "mode": "text",
+    "value": "Constitutional Red Lines"
+  },
+  "articles.heading": {
+    "mode": "text",
+    "value": "Six Draft Articles That Cannot Be Sold Out"
+  },
+  "articles.article1.num": {
+    "mode": "text",
+    "value": "Article I &middot; Sovereignty"
+  },
+  "articles.article1.title": {
+    "mode": "text",
+    "value": "Local-First Forever"
+  },
+  "articles.article1.body": {
+    "mode": "inline",
+    "value": "Core local orchestration (<code>howl</code>, WolfeDen, Basalt/vLLM routing, and Gate 0 guardrails) remains open and <strong>$0 on your own silicon</strong>. The co-op will never kneecap local mode to push members onto paid cloud slots."
+  },
+  "articles.article2.num": {
+    "mode": "text",
+    "value": "Article II &middot; Zero-Trust Compute"
+  },
+  "articles.article2.title": {
+    "mode": "text",
+    "value": "Hard Private-IP Wall"
+  },
+  "articles.article2.body": {
+    "mode": "inline",
+    "value": "Untrusted peer GPUs execute <strong>Mode-1 Pure Inference Relay</strong> (stateless tensor math, zero remote code execution) on <strong>opt-in public OSS repos only</strong>. Private code stays local, inside trusted Guilds, or inside hardware-attested TEEs."
+  },
+  "articles.article3.num": {
+    "mode": "text",
+    "value": "Article III &middot; Integrity"
+  },
+  "articles.article3.title": {
+    "mode": "text",
+    "value": "No Crypto Tokens, Ever"
+  },
+  "articles.article3.body": {
+    "mode": "text",
+    "value": "We reject speculative coins, tokenomics, and Sybil farming. Compute incentives run strictly on closed-loop, non-transferable burst credits and legal cooperative patronage dividends."
+  },
+  "articles.article4.num": {
+    "mode": "text",
+    "value": "Article IV &middot; Open Books"
+  },
+  "articles.article4.title": {
+    "mode": "text",
+    "value": "Radical Public Ledger"
+  },
+  "articles.article4.body": {
+    "mode": "text",
+    "value": "Members receive transparent open-book accounting: exact GPU cluster lease costs, member dues collected, worker pay bands and pay ratio, reserve balance, and the annual patronage rebate pool."
+  },
+  "articles.article5.num": {
+    "mode": "text",
+    "value": "Article V &middot; Permanence"
+  },
+  "articles.article5.title": {
+    "mode": "text",
+    "value": "Anti-Capture Asset Lock"
+  },
+  "articles.article5.body": {
+    "mode": "text",
+    "value": "Our bylaws permanently prohibit conversion into a private VC-controlled corporation or private windfall liquidation. Any dissolution surplus transfers exclusively to another cooperative or open-source foundation."
+  },
+  "articles.article6.num": {
+    "mode": "text",
+    "value": "Article VI &middot; Solidarity"
+  },
+  "articles.article6.title": {
+    "mode": "text",
+    "value": "Accessible Dues &amp; OSS Grants"
+  },
+  "articles.article6.body": {
+    "mode": "inline",
+    "value": "Entry memberships stay accessible, paired with <strong>$0 Solidarity Grants</strong> for vetted open-source maintainers, students, and lower-income builders funded transparently by Night-Shift capacity and organizational tiers."
+  },
+  "surplus.kicker": {
+    "mode": "text",
+    "value": "Surplus &amp; Patronage"
+  },
+  "surplus.heading": {
+    "mode": "text",
+    "value": "Where Surplus Goes When the Fleet Profits"
+  },
+  "surplus.lead": {
+    "mode": "text",
+    "value": "After paying fair worker-owner salaries, H200 leases, security audits, and operating costs, net annual surplus follows a transparent cooperative waterfall &mdash; never siphoned to outside shareholders."
+  },
+  "surplus.card1.num": {
+    "mode": "text",
+    "value": "30% &middot; Collective Reserve"
+  },
+  "surplus.card1.title": {
+    "mode": "text",
+    "value": "Permanent Co-op Treasury"
+  },
+  "surplus.card1.body": {
+    "mode": "text",
+    "value": "Retained permanently inside the asset-locked cooperative to weather downturns, fund independent security audits, and keep infrastructure debt-light."
+  },
+  "surplus.card2.num": {
+    "mode": "text",
+    "value": "70% &middot; Patronage Pool"
+  },
+  "surplus.card2.title": {
+    "mode": "text",
+    "value": "Shared by Contribution"
+  },
+  "surplus.card2.body": {
+    "mode": "inline",
+    "value": "Distributed under cooperative tax principles (Subchapter T) between <strong>Class A Worker-Owners</strong> (by hours worked) and <strong>Class B Members</strong> (by dues paid and verified Night-Shift GPU hours)."
+  },
+  "surplus.card3.num": {
+    "mode": "text",
+    "value": "ICAs &middot; Self-Funding Growth"
+  },
+  "surplus.card3.title": {
+    "mode": "text",
+    "value": "Cash + Revolving Capital"
+  },
+  "surplus.card3.body": {
+    "mode": "text",
+    "value": "Each annual patronage allocation pays a direct cash share alongside credits to members&rsquo; Internal Capital Accounts &mdash; funding next year&rsquo;s GPUs without VC and revolving back to members in cash over 3&ndash;5 years."
+  },
+  "wip_status.kicker": {
+    "mode": "text",
+    "value": "Draft Status"
+  },
+  "wip_status.heading": {
+    "mode": "text",
+    "value": "What Is Still Being Finalized Before Ratification"
+  },
+  "wip_status.para": {
+    "mode": "inline",
+    "value": "Because this charter is a <strong>living work in progress (v0.1)</strong>, several formal legal details are actively being reviewed with cooperative counsel before our Founding Pack ratifies v1.0:"
+  },
+  "wip_status.item1": {
+    "mode": "inline",
+    "value": "<strong>Legal wrapper:</strong> Multi-Stakeholder Limited Cooperative Association (LCA) vs. Delaware corporation operating on a cooperative basis under IRC Subchapter T."
+  },
+  "wip_status.item2": {
+    "mode": "inline",
+    "value": "<strong>Exact governance ratios:</strong> Final Class A / Class B board seat split, candidacy duration, and transparent worker pay-ratio cap."
+  },
+  "wip_status.item3": {
+    "mode": "inline",
+    "value": "<strong>Founding Pack launch mechanics:</strong> Capped annual Founding Membership cohort terms, patronage formula weights for Night-Shift GPU donors, and open-book ledger cadence."
+  },
+  "explore.heading": {
+    "mode": "text",
+    "value": "Explore WolfePack"
+  },
+  "explore.home_title": {
+    "mode": "text",
+    "value": "WolfePack Home"
+  },
+  "explore.home_note": {
+    "mode": "text",
+    "value": "Sovereign Agent OS, benchmarks &amp; architecture"
+  },
+  "explore.founder_title": {
+    "mode": "text",
+    "value": "Founder Story"
+  },
+  "explore.founder_note": {
+    "mode": "text",
+    "value": "From Airbnb CI/CD &amp; Spinnaker to ADLC &amp; WolfeDen"
+  },
+  "explore.cta_title": {
+    "mode": "text",
+    "value": "Join Early Access"
+  },
+  "explore.cta_note": {
+    "mode": "text",
+    "value": "Follow the build and Founding Pack announcements"
+  }
+}
