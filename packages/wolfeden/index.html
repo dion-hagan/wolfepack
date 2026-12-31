@@ -27064,6 +27064,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     prefOpSeq: 0,
     lastPrefsVersion: -1,
     eventsSource: null,
+    eventsSubscribers: [],
     routingPolicy: {
       on_native_unavailable: "confirm_openrouter",
       on_openrouter_failure: "fallback_closest_or",
@@ -60969,6 +60970,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         beginRestartReconnectFlow(null);
       }
     });
+    for (let i = 0; i < state.eventsSubscribers.length; i += 1) {
+      const sub = state.eventsSubscribers[i];
+      try { src.addEventListener(sub.name, sub.fn); } catch (_) {}
+    }
   }
 
   window.addEventListener("beforeunload", function () {
@@ -60982,6 +60987,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       state.restartPollTimer = null;
     }
     disconnectStream();
+    disconnectSideStream();
   });
 
   /* ===== Hermes-inspired Harness Upgrades UI ===== */
@@ -71203,6 +71209,21 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     forceSidebarRerender: function () {
       state.lastSidebarRenderSig = "";
       if (typeof renderSidebar === "function") renderSidebar();
+    },
+    subscribeEvents: function (eventName, listener) {
+      if (!eventName || typeof listener !== "function") return function () {};
+      const entry = { name: String(eventName), fn: listener };
+      state.eventsSubscribers.push(entry);
+      if (state.eventsSource && typeof state.eventsSource.addEventListener === "function") {
+        try { state.eventsSource.addEventListener(entry.name, entry.fn); } catch (_) {}
+      }
+      return function () {
+        const idx = state.eventsSubscribers.indexOf(entry);
+        if (idx !== -1) state.eventsSubscribers.splice(idx, 1);
+        if (state.eventsSource && typeof state.eventsSource.removeEventListener === "function") {
+          try { state.eventsSource.removeEventListener(entry.name, entry.fn); } catch (_) {}
+        }
+      };
     }
   };
 

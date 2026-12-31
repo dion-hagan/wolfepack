@@ -3241,6 +3241,127 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["tabSelectedAfterClose"], "false")
         self.assertTrue(out["bodyHiddenAfterClose"])
 
+    def test_shared_bridge_subscribe_events_avoids_duplicate_eventsource(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+var sharedClosed = false;
+var listeners = [];
+var unsubCalls = [];
+
+dom.bridge.subscribeEvents = function (eventName, fn) {
+  var entry = { name: eventName, fn: fn, active: true };
+  listeners.push(entry);
+  return function () {
+    entry.active = false;
+    unsubCalls.push(eventName);
+  };
+};
+
+function emitShared(eventName, dataObj) {
+  var payload = JSON.stringify(dataObj);
+  listeners.forEach(function (entry) {
+    if (entry.active && entry.name === eventName) {
+      entry.fn({ data: payload });
+    }
+  });
+}
+
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+
+var out = {};
+out.eventSourcesAfterMount = FakeEventSource.instances.length;
+out.subscribedNames = listeners.map(function (e) { return e.name; });
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+var timeline = view.querySelector(".tdch-view-timeline");
+emitShared("channel_message", {
+  project_id: "p1", channel_id: "c-ops",
+  message: mkMsg("m42", 42, agentAuthor("wren", "Wren", ""), T0 + 42000)
+});
+out.liveMessageRendered = timeline.innerHTML.indexOf("body-m42") !== -1;
+
+// Unmounting (Classic toggle) unsubscribes all 5 callbacks and never closes the shared source.
+var staleEntry = listeners.filter(function (e) { return e.name === "channel_message"; })[0];
+doc.documentElement.setAttribute("data-layout", "classic");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+out.unsubCount = unsubCalls.length;
+out.unsubNames = unsubCalls.slice();
+out.sharedClosed = sharedClosed;
+out.activeAfterUnmount = listeners.filter(function (e) { return e.active; }).length;
+
+// Stale delivery after unmount is ignored without throwing.
+var staleThrew = false;
+try {
+  staleEntry.fn({
+    data: JSON.stringify({
+      project_id: "p1", channel_id: "c-ops",
+      message: mkMsg("m99", 99, agentAuthor("wren", "Wren", ""), T0 + 99000)
+    })
+  });
+} catch (_) {
+  staleThrew = true;
+}
+out.staleThrew = staleThrew;
+
+// Remounting Team Den re-subscribes cleanly without creating any EventSource.
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+out.eventSourcesAfterRemount = FakeEventSource.instances.length;
+out.activeAfterRemount = listeners.filter(function (e) { return e.active; }).length;
+out.remountNames = listeners.filter(function (e) { return e.active; }).map(function (e) { return e.name; });
+
+console.log(JSON.stringify(out));
+""")
+        expected_events = [
+            "channel_message",
+            "channel_reaction",
+            "channel_updated",
+            "channel_created",
+            "channel_archived",
+        ]
+        self.assertEqual(out["eventSourcesAfterMount"], 0)
+        self.assertEqual(out["subscribedNames"], expected_events)
+        self.assertTrue(out["liveMessageRendered"])
+        self.assertEqual(out["unsubCount"], 5)
+        self.assertEqual(out["unsubNames"], expected_events)
+        self.assertFalse(out["sharedClosed"])
+        self.assertEqual(out["activeAfterUnmount"], 0)
+        self.assertFalse(out["staleThrew"])
+        self.assertEqual(out["eventSourcesAfterRemount"], 0)
+        self.assertEqual(out["activeAfterRemount"], 5)
+        self.assertEqual(out["remountNames"], expected_events)
+
+    def test_index_html_exposes_shared_sse_bridge_and_side_stream_cleanup(self):
+        index = (ROOT / "packages" / "wolfeden" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("eventsSubscribers: [],", index)
+
+        bridge_start = index.index("window._wolfedenTeamDenBridge = {")
+        bridge_end = index.index("\n  };", bridge_start)
+        bridge_block = index[bridge_start:bridge_end]
+        self.assertIn("subscribeEvents: function (eventName, listener)", bridge_block)
+        self.assertIn("state.eventsSubscribers.push(entry)", bridge_block)
+        self.assertIn("state.eventsSource.removeEventListener", bridge_block)
+
+        connect_start = index.index("function connectSidebarEvents() {")
+        connect_end = index.index("\n  window.addEventListener(\"beforeunload\"", connect_start)
+        connect_block = index[connect_start:connect_end]
+        self.assertIn("for (let i = 0; i < state.eventsSubscribers.length; i += 1)", connect_block)
+        self.assertIn("src.addEventListener(sub.name, sub.fn)", connect_block)
+
+        unload_end = index.index("\n  });", connect_end)
+        unload_block = index[connect_end:unload_end]
+        self.assertIn("disconnectSideStream();", unload_block)
+
 
 if __name__ == "__main__":
     unittest.main()
