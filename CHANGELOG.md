@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-31
+
+### Added
+
+- **Shared Interactive Circle-Node ADLC Tree on `/about` & `/guide` (PR #25, `wp-06a.97`):** Reusable CSP-safe `adlc-tree.js` / `adlc-tree.css` execution map mounted on `/about#assembly-line` and `/guide` Start Here with Dark/Light parity and Markdown doc links.
+- **Bead Document Attachments, Full-Screen Viewer & `--scan-refs` Backfill (PRs #27–#30, `wp-ew5.4`–`wp-ew5.6`, `wp-gm3`):** Prominent `#beadShowView` Documents & Reports section, one-click 100vw×100vh full-screen attachment modal, broadened curated HTML auto-capture with real `<title>` extraction, `scripts/bead-attach.py --scan-refs` and `--kind doc`, and synced repo-global standing rule across all providers.
+- **WolfePack.dev Core Default Theme & Fresh-User Light Mode Default (PR #31, `wp-06a.101`):** Promoted Warm Ivory & Ember (light) and Obsidian & Ember (dark) to Core default, defaulted fresh visitors and Day-0 sandbox to Light mode while preserving existing saved preferences, migrated `wolfepack-dev` selections to `default`, and Gate 3 graduated `local.wolfepack-dev-theme` without duplicate picker entries.
+
+### Changed & Fixed
+
+- **Chat Scroll-to-Hide (2s Scroll+Mouse Idle), Ghost 2nd Header Removal & Unified Health Pill (PR #24, `wp-06a.96`):** Bidirectional chat scroll-to-hide collapsing full header and composer chrome with 2.0s scroll+mouse idle restore (touch fallback on iPad/iOS), removed empty `#cockpitHealthStrip` shell unless expanded, and deduplicated Health + Recovery status into `#tdHeaderHealthPill`.
+- **Favorite Inbox Visibility (`★ Favorites (N)`) & Long-Term Durability (PR #26, `wp-06a.98`):** Live count filter pill, automatic Unread filter bypass when viewing Favorites, durable 256 KiB preview snapshots surviving past the 40-session window, and fenced stale-worktree to main-repo fallback.
+- **Clean Active Blockers Across Task Views (PR #32, `wp-06a.100`):** Extracted `js/beads-blockers.js` to filter closed dependencies (`closed`/`done`/`completed`/`resolved`) out of active Blocked By badges across task cards, Timeline, DAG table, telemetry pills, Sitrep copy, and `#beadShowView` (rendering completed deps in a muted struck-through clickable row).
+
+### Docs & Blog
+
+- **New Year's Eve 2026 Manifesto — Blog Post #24 (`wp-643.42`):** Published *2027: Act Now or Never — We the People Have Numbers* detailing our 5-front 2027 fighting-chance plan backed by late-2026 `$0` local-first receipts, bespoke hero art, and the 2027 Blueprint SVG diagram.
+
 ## [1.6.0] - 2026-12-31
 
 ### Added
