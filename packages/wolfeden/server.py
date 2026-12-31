@@ -146,6 +146,8 @@ import plugin_guide_extensions as _plugin_guide_extensions  # noqa: E402  # wp-3
 import plugin_companion_cards as _plugin_companion_cards  # noqa: E402  # wp-3qi.15: GET /api/plugins/companion-cards*
 import plugin_jobs as _plugin_jobs  # noqa: E402  # wp-3qi.18: GET /api/plugins/jobs
 import onboarding_deps as _onboarding_deps  # noqa: E402  # wp-gwn.4: GET/POST/PATCH /api/onboarding/dependencies*
+import onboarding_shift1 as _onboarding_shift1  # noqa: E402  # wp-gwn.2: GET/POST /api/onboarding/shift1*
+import avatar_jobs as _avatar_jobs  # noqa: E402  # wp-4y0.76: boot-time PFP job handler registration
 import job_runner as _job_runner  # noqa: E402  # wp-4y0.75: Core SQLite WAL async job runner
 import job_routes as _job_routes  # noqa: E402  # wp-4y0.75: GET/POST /api/jobs* & SSE stream
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
@@ -25422,6 +25424,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _onboarding_deps.handle_get_onboarding_deps(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _onboarding_shift1.handle_get_shift1_state(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if _job_routes.handle_get_jobs(self, path, query, parts=parts, srv=sys.modules[__name__]):
             return
         if path == "/pair" and len(parts) == 1:
@@ -28616,6 +28620,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _job_routes.handle_post_jobs(self, path, parts=parts, srv=sys.modules[__name__]):
             return
         if _onboarding_deps.handle_post_onboarding_deps(self, path, parts, srv=sys.modules[__name__]):
+            return
+        if _onboarding_shift1.handle_post_shift1_action(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:
@@ -36528,6 +36534,11 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
     _LOOPS_STOP_EVENT.clear()
     if DEMO_MODE:
         return
+    try:
+        _avatar_jobs.register_pfp_job_handlers(_job_runner.get_default_job_runner(auto_start=False))
+        _job_runner.get_default_job_runner(auto_start=True)
+    except Exception:
+        pass
     cfg = init_cfg if isinstance(init_cfg, dict) else _read_wolfeden_config()
     run_once_actions = False
     with _BACKEND_ROLE_LOCK:
