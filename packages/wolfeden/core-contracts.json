@@ -16,7 +16,10 @@
     "ui.saved_views": "1.0.0",
     "ui.cockpit_widgets": "1.0.0",
     "ui.composer_actions": "1.0.0",
-    "ui.personas": "1.0.0"
+    "ui.personas": "1.0.0",
+    "compute.provider": "1.0.0",
+    "ui.guide_extensions": "1.0.0",
+    "ui.companion_cards": "1.0.0"
   },
   "v1UiSlots": {
     "nav.primary": {
@@ -60,6 +63,31 @@
       "backingModule": "js/plugin-slots.js"
     },
     "command.palette": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "compute.provider": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "guide.section": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "onboarding.steps": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "desktop.trayItem": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/plugin-slots.js"
+    },
+    "mobile.card": {
       "exclusive": false,
       "maxOwners": null,
       "backingModule": "js/plugin-slots.js"
