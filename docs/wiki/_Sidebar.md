@@ -12,6 +12,10 @@
 - [Alphas, `/init` & The Council](Alphas-and-The-Council)
 - [Day-to-Day Operations & Safety](Day-to-Day-Operations)
 
+**Plugins**
+- [Plugins Overview & Contract Catalog](Plugins-Overview)
+- [Building & Upstreaming Plugins (Desktop to OSS PR)](Building-and-Upstreaming-Plugins)
+
 **Advanced Deep Dive**
 - [Under the Hood: Harness Architecture](Harness-Architecture)
 
