@@ -14,8 +14,9 @@ Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
   - Sticky/collapsible Table of Contents, copyable code blocks, prev/next nav
   - `manifest.json` catalog consumed by `/` and `site/server.py`
   - Strict sanitization + post-build verification: zero broken assets, zero broken
-    internal links, and zero `github.com/dion-hagan` or `raw.githubusercontent.com`
-    references anywhere in generated output.
+    internal links, and zero `raw.githubusercontent.com` or private
+    `github.com/dion-hagan/<other>` references anywhere in generated output
+    (while allowing the public `github.com/dion-hagan/wolfepack` repo link).
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ _DASH_TRANSLATION = str.maketrans({
 })
 
 _FORBIDDEN_OUTPUT_RE = re.compile(
-    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    r"raw\.githubusercontent\.com|github\.com/dion-hagan/(?!wolfepack(?:/|$|[?#\"'\s<>\)\]]))",
     re.IGNORECASE,
 )
 
@@ -1469,7 +1470,7 @@ def _load_concepts_diagrams_module(concepts_dir: pathlib.Path) -> Any:
 def _discover_concepts_catalog(
     concepts_dir: pathlib.Path,
 ) -> tuple[list[ConceptGroup], list[ConceptPage]]:
-    """Load the canonical 4-group, 16-concept catalog from `site/concepts/`."""
+    """Load the canonical 5-group, 20-concept catalog from `site/concepts/`."""
     catalog_path = concepts_dir / "catalog.json"
     if not catalog_path.is_file():
         raise FileNotFoundError(f"Concepts catalog not found: {catalog_path}")
@@ -2015,7 +2016,7 @@ def _render_landing_page(
         f"""<a class="archive-row" href="{html.escape(p.route, quote=True)}">
           <span>
             <span class="archive-row-meta">{html.escape(p.number)} &middot; {html.escape(p.category)} &middot; {html.escape(p.reading_time)}</span>
-            <span class="archive-row-title">{html.escape(p.title)}</span>
+            <span class="archive-row-title">{html.escape(p.title.replace("$0 ", "Local "))}</span>
           </span>
           <span class="reading-arrow" aria-hidden="true">Read &rarr;</span>
         </a>"""
@@ -2057,11 +2058,11 @@ def _render_landing_page(
     )
     fleet_fig = _render_product_shot_figure(
         stem="fleet",
-        figure_label="FIG 03 // LIVE QUOTAS & $0 SAVINGS",
+        figure_label="FIG 03 // LIVE QUOTAS & ZERO API FEES",
         title="Pack Usage & Local GPU Savings",
-        caption="Live multi-provider quota pacing alongside $0 local GPU run savings so cloud capacity is reserved for hard reasoning.",
-        alt_dark="WolfeDen Pack Usage dashboard in dark theme showing live multi-provider quotas and $0 local GPU savings",
-        alt_light="WolfeDen Pack Usage dashboard in light theme showing live multi-provider quotas and $0 local GPU savings",
+        caption="Live multi-provider quota pacing alongside free local GPU run savings so cloud capacity is reserved for hard reasoning.",
+        alt_dark="WolfeDen Pack Usage dashboard in dark theme showing live multi-provider quotas and free local GPU savings",
+        alt_light="WolfeDen Pack Usage dashboard in light theme showing live multi-provider quotas and free local GPU savings",
         width=2160,
         height=1350,
     )
@@ -2091,73 +2092,73 @@ def _render_landing_page(
         "Runtime",
         term="Runtime",
         definition="The engine on your own computer that runs your AI models, files, tools, and guardrails. Own it, and you can swap models anytime without handing control to a cloud company.",
-        href="/docs/concepts/command",
+        href="/docs/concepts/agent-os-runtime",
     )
     term_sovereignty = _term_button(
         "sovereignty",
         term="sovereignty",
         definition="Keeping your AI helpers, files, habits, and history under your own roof — so no cloud company can raise prices, change the rules, or lock you out.",
-        href="/docs/concepts/permissions-guardrails",
+        href="/docs/concepts/agent-os-runtime",
     )
     term_sovereign = _term_button(
         "sovereign",
         term="sovereignty",
         definition="Keeping your AI helpers, files, habits, and history under your own roof — so no cloud company can raise prices, change the rules, or lock you out.",
-        href="/docs/concepts/permissions-guardrails",
+        href="/docs/concepts/agent-os-runtime",
     )
     term_frontier_cloud_cap = _term_button(
         "Frontier cloud",
         term="frontier cloud",
         definition="Big, rented AI brains (like Claude, Gemini, or GPT) that live in corporate data centers and charge you by usage. Great for hard problems, pricey for everyday chores.",
-        href="/docs/concepts/performance",
+        href="/docs/concepts/frontier-cloud-tokens",
     )
     term_open_weight = _term_button(
         "open-weight",
         term="open-weight",
         definition="AI models whose brain files are free to download and run privately on your own computer — no subscription, no internet required, nobody peeking at your work.",
-        href="/docs/concepts/pup",
+        href="/docs/concepts/local-silicon-open-weight",
     )
     term_tokens = _term_button(
         "tokens",
         term="tokens",
         definition="The tiny pieces of words AI reads and writes. Cloud companies bill you for every token — like paying a utility meter for each sentence.",
-        href="/docs/concepts/performance",
+        href="/docs/concepts/frontier-cloud-tokens",
     )
     term_token = _term_button(
         "token",
         term="tokens",
         definition="The tiny pieces of words AI reads and writes. Cloud companies bill you for every token — like paying a utility meter for each sentence.",
-        href="/docs/concepts/performance",
+        href="/docs/concepts/frontier-cloud-tokens",
     )
     term_harness = _term_button(
         "harness",
         term="harness",
         definition="The rules, tools, and guardrails around an AI model that let it actually work with files and scripts on your computer instead of just chatting in a browser.",
-        href="/docs/concepts/skills-standing-rules",
+        href="/docs/concepts/agent-os-runtime",
     )
     term_agent_os = _term_button(
         "Agent OS",
         term="Agent OS",
         definition="A local-first command post that coordinates multiple AI helpers across your projects — tracking tasks, memory, costs, and human approvals in one place.",
-        href="/docs/concepts/command",
+        href="/docs/concepts/agent-os-runtime",
     )
     term_local_silicon = _term_button(
         "local silicon",
         term="local silicon",
-        definition="The computer chip and memory you already own — your laptop, desktop GPU, or Mac — doing everyday AI work right at your desk for $0 per task.",
-        href="/docs/concepts/pup",
+        definition="The computer chip and memory you already own — your laptop, desktop GPU, or Mac — doing everyday AI work right at your desk with zero API fees.",
+        href="/docs/concepts/local-silicon-open-weight",
     )
     term_federation = _term_button(
         "decentralized federation",
         term="decentralized federation",
         definition="An opt-in peer network where independent builders pool spare computing power directly with one another — no central cloud landlord controlling the cluster, pricing, or kill switch.",
-        href="/docs/concepts/project-packs-bridge",
+        href="/docs/concepts/decentralized-federation",
     )
     term_idle_compute = _term_button(
         "idle compute",
         term="idle compute",
         definition="The spare GPU, memory, and CPU capacity sitting unused on laptops, desktops, Macs, and workstations roughly 18+ hours a day — already manufactured and ready to run useful work instead of collecting dust.",
-        href="/docs/concepts/pup",
+        href="/docs/concepts/decentralized-federation",
     )
 
     body = f"""
@@ -2179,7 +2180,7 @@ def _render_landing_page(
           </div>
           <div class="meta-row">
             <span class="meta-key">Runs On</span>
-            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>Whaddya got? ($0 local &middot; any VRAM, any RAM)</span>
+            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>Whaddya got? (free local &middot; any VRAM, any RAM)</span>
             <span class="meta-sep">|</span>
             <span class="meta-providers">Claude Code <span class="meta-sep">&middot;</span> Gemini / Antigravity <span class="meta-sep">&middot;</span> Codex CLI <span class="meta-sep">&middot;</span> OpenRouter</span>
           </div>
@@ -2199,15 +2200,15 @@ def _render_landing_page(
         <aside class="toc-rail" aria-label="On this page">
           <p class="toc-title">On This Page</p>
           <ul class="toc-list essay-toc-list guide-toc-list">
-            <li><a href="#s1" class="active"><span class="toc-num">01</span>What WolfePack Is</a></li>
-            <li><a href="#s2"><span class="toc-num">02</span>Why Local-First Matters</a></li>
-            <li><a href="#s3"><span class="toc-num">03</span>How WolfePack Works</a></li>
-            <li><a href="#architecture"><span class="toc-num">04</span>From Harness to Agent OS</a></li>
-            <li><a href="#federation"><span class="toc-num">&rarr;</span>The Populist Data Center</a></li>
-            <li><a href="#s5"><span class="toc-num">05</span>Hybrid Pack &amp; Beta Nuances</a></li>
-            <li><a href="#user-stories"><span class="toc-num">&rarr;</span>Which Best Describes You?</a></li>
-            <li><a href="#benchmarks"><span class="toc-num">06</span>Live Production Proof</a></li>
-            <li><a href="#early-access"><span class="toc-num">07</span>Build With Us</a></li>
+            <li><a href="#s1" class="active"><span class="toc-num" aria-hidden="true">&rarr;</span>What WolfePack Is</a></li>
+            <li><a href="#s2"><span class="toc-num" aria-hidden="true">&rarr;</span>Why Local-First Matters</a></li>
+            <li><a href="#s3"><span class="toc-num" aria-hidden="true">&rarr;</span>How WolfePack Works</a></li>
+            <li><a href="#architecture"><span class="toc-num" aria-hidden="true">&rarr;</span>From Harness to Agent OS</a></li>
+            <li><a href="#federation"><span class="toc-num" aria-hidden="true">&rarr;</span>The Populist Data Center</a></li>
+            <li><a href="#s5"><span class="toc-num" aria-hidden="true">&rarr;</span>Hybrid Pack &amp; Beta Nuances</a></li>
+            <li><a href="#user-stories"><span class="toc-num" aria-hidden="true">&rarr;</span>Which Best Describes You?</a></li>
+            <li><a href="#benchmarks"><span class="toc-num" aria-hidden="true">&rarr;</span>Live Production Proof</a></li>
+            <li><a href="#early-access"><span class="toc-num" aria-hidden="true">&rarr;</span>Build With Us</a></li>
           </ul>
         </aside>
 
@@ -2220,6 +2221,57 @@ def _render_landing_page(
           <p>
             WolfePack grew out of running real shipping sprints on our own hardware &mdash; pairing free {term_open_weight} models on {term_local_silicon} with a durable {term_harness}: explicit file contracts, git-native task graphs, and human-owned governance gates. Cloud APIs earn their keep when a hard problem genuinely calls for frontier reasoning; they should never own your factory floor.
           </p>
+
+          <section class="packaged-box" aria-labelledby="packaged-heading">
+            <div class="packaged-head">
+              <span class="packaged-kicker">What Comes Packaged</span>
+              <h3 id="packaged-heading" class="packaged-title">Six Bundled Pieces Ready Out of the Box</h3>
+            </div>
+            <ol class="packaged-grid">
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">01</span>
+                <div class="packaged-item-body">
+                  <strong>WolfeDen Command Post</strong>
+                  <span>Desktop Web, Mobile Companion &amp; Windows Desktop shell</span>
+                </div>
+              </li>
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">02</span>
+                <div class="packaged-item-body">
+                  <strong><code>howl</code> CLI &amp; Multi-Provider Harness</strong>
+                  <span>Unified runner across Claude Code, Gemini/Antigravity, Codex CLI &amp; OpenRouter</span>
+                </div>
+              </li>
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">03</span>
+                <div class="packaged-item-body">
+                  <strong>Local-First Model Routing &amp; Frontier Failover</strong>
+                  <span>Free local silicon first with automatic cloud surge &amp; failover</span>
+                </div>
+              </li>
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">04</span>
+                <div class="packaged-item-body">
+                  <strong>Beads Task DAG &amp; Zero-Wake Initiative Channels</strong>
+                  <span>Git-native dependency graphs and log-first channels</span>
+                </div>
+              </li>
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">05</span>
+                <div class="packaged-item-body">
+                  <strong>Skills, Standing Rules &amp; 4-Zone Plugin System</strong>
+                  <span>Cross-provider playbooks and modular extensibility without forking core</span>
+                </div>
+              </li>
+              <li class="packaged-item">
+                <span class="packaged-num" aria-hidden="true">06</span>
+                <div class="packaged-item-body">
+                  <strong>Project Packs &amp; Cross-Project Bridge</strong>
+                  <span>Write-fenced repo business units with audited <code>#bridge</code> memos &amp; dispatches</span>
+                </div>
+              </li>
+            </ol>
+          </section>
 
           <aside class="dossier-note kindred-note" aria-label="Kindred reading">
             <div class="dossier-head">
@@ -2247,7 +2299,7 @@ def _render_landing_page(
               <div class="electricity-beat">
                 <span class="electricity-num">01</span>
                 <h3>Run everyday work on your own power</h3>
-                <p>Use your laptop, desktop, or Mac for daily drafting, organizing, and coding &mdash; at <strong>$0/token</strong>, privately, even offline.</p>
+                <p>Use your laptop, desktop, or Mac for daily drafting, organizing, and coding &mdash; with <strong>zero API fees</strong>, privately, even offline.</p>
               </div>
               <div class="electricity-beat">
                 <span class="electricity-num">02</span>
@@ -2337,6 +2389,29 @@ def _render_landing_page(
             </div>
           </div>
 
+          <div class="s3-glue" aria-label="From principles to living open-source Agent OS">
+            <p class="s3-bridge-copy">
+              Those four principles only hold if your tooling compounds with every sprint instead of rotting into brittle prompts. Below, you will see how a single local harness grows into a full <strong>Agent OS</strong> &mdash; backed by closed-loop self-improvement, an inspectable open-source codebase, and a clean plugin boundary that lets you adapt everything without forking core.
+            </p>
+            <div class="s3-pillars">
+              <div class="s3-pillar">
+                <span class="s3-pillar-tag">Self-Improvement</span>
+                <h3>Compounds After Every Sprint</h3>
+                <p>Harness retrospectives (<code>/retro</code>) turn every real slip into living Skills, Standing Rules, and compounding local memory synced across providers.</p>
+              </div>
+              <div class="s3-pillar">
+                <span class="s3-pillar-tag">Open-Source Repo</span>
+                <h3>Audit Every Line Yourself</h3>
+                <p>No black-box cloud magic or hidden prompt tax. <a class="s3-repo-link" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">Inspect the full open-source repository on GitHub &rarr;</a></p>
+              </div>
+              <div class="s3-pillar">
+                <span class="s3-pillar-tag">4-Zone Plugin System</span>
+                <h3>Extend Without Forking Core</h3>
+                <p>Plug custom UI surfaces, API routes, harness hooks, and provider adapters straight into WolfeDen&rsquo;s four clean extension zones.</p>
+              </div>
+            </div>
+          </div>
+
           <hr>
           <section id="architecture" class="essay-anchor" aria-labelledby="s4-heading">
             <p class="sec-kicker" id="s4">04 // From Local Harness to Agent OS</p>
@@ -2369,7 +2444,7 @@ def _render_landing_page(
                     <td class="col-layer">Model sovereignty</td>
                     <td class="col-dim">Locked to 1 cloud vendor</td>
                     <td class="col-dim">Usually 1 CLI / provider</td>
-                    <td class="col-os">$0 Local GPU first + automatic failover across Claude, Gemini, Codex &amp; OpenRouter</td>
+                    <td class="col-os">Free local GPU first + automatic failover across Claude, Gemini, Codex &amp; OpenRouter</td>
                   </tr>
                   <tr>
                     <td class="col-layer">Deterministic rails</td>
@@ -2424,7 +2499,7 @@ def _render_landing_page(
                   <span class="federation-stage-status">Shipped</span>
                 </div>
                 <p class="federation-stage-title">Your Machine + Your Private LAN</p>
-                <p class="federation-stage-copy">Run $0 local inference on RTX GPUs, Macs, and laptops you own, and route jobs over private LAN PackWire compute between your own boxes &mdash; zero cloud landlord in the loop.</p>
+                <p class="federation-stage-copy">Run free local inference on RTX GPUs, Macs, and laptops you own, and route jobs over private LAN PackWire compute between your own boxes &mdash; zero cloud landlord in the loop.</p>
               </div>
               <div class="federation-stage is-next">
                 <div class="federation-stage-head">
@@ -2445,7 +2520,7 @@ def _render_landing_page(
           <p class="sec-kicker" id="s5">05 // Updated Architecture &amp; Beta Nuances</p>
           <h2>Hybrid Delegation: Right-Sized Command Without Middle-Management Bloat</h2>
           <p>
-            Early multi-agent setups made a classic mistake: forcing every tiny 2-line fix through layers of manager agents that burned frontier tokens talking to each other. Our production workflow evolved into <strong>Hybrid Delegation</strong> &mdash; keeping frontier brains on strategy and review while routing execution straight to <strong>$0 local silicon</strong>:
+            Early multi-agent setups made a classic mistake: forcing every tiny 2-line fix through layers of manager agents that burned frontier tokens talking to each other. Our production workflow evolved into <strong>Hybrid Delegation</strong> &mdash; keeping frontier brains on strategy and review while routing execution straight to <strong>free local silicon</strong>:
           </p>
 
           <div class="command-spine">
@@ -2478,7 +2553,7 @@ def _render_landing_page(
                 <div class="spine-sub">Lead + Specialist Seats</div>
               </div>
               <div class="spine-desc">
-                Own architecture, git-native Beads graphs, and final sign-off. <strong>For focused 1&ndash;3 file tasks, Alphas delegate directly to $0 local Pups</strong> &mdash; zero extra coordinator hop, zero wasted context.
+                Own architecture, git-native Beads graphs, and final sign-off. <strong>For focused 1&ndash;3 file tasks, Alphas delegate directly to free local Pups</strong> &mdash; zero extra coordinator hop, zero wasted context.
               </div>
             </div>
 
@@ -2497,10 +2572,10 @@ def _render_landing_page(
               <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
               <div>
                 <div class="spine-role">Pups &amp; Reviewers</div>
-                <div class="spine-sub">$0 Local-First &middot; 2B / 2R</div>
+                <div class="spine-sub">Free Local-First &middot; 2B / 2R</div>
               </div>
               <div class="spine-desc">
-                Bounded single-worktree builders and read-only reviewers running <strong>local open-weight models</strong> (like Qwen4-35B-A3B) on any VRAM or unified RAM you have &mdash; from a laptop to an RTX 5090 or Mac Studio &mdash; at <strong>$0.00/token</strong>, plus low-cost Flash clouds when you want extra lanes. On larger rigs, slots split into 2 Builders + 2 Reviewers with zero KV thrash; cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
+                Bounded single-worktree builders and read-only reviewers running <strong>local open-weight models</strong> (like Qwen4-35B-A3B) on any VRAM or unified RAM you have &mdash; from a laptop to an RTX 5090 or Mac Studio &mdash; with <strong>zero API fees</strong>, plus low-cost Flash clouds when you want extra lanes. On larger rigs, slots split into 2 Builders + 2 Reviewers with zero KV thrash; cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
               </div>
             </div>
           </div>
@@ -2508,7 +2583,7 @@ def _render_landing_page(
           <div class="route-split">
             <div class="route-track">
               <div class="route-track-lbl">Fast Path &middot; 1&ndash;3 Files</div>
-              <div class="route-track-path">Alpha &rarr; $0 Local Pup &rarr; Merge</div>
+              <div class="route-track-path">Alpha &rarr; Free Local Pup &rarr; Merge</div>
               <div class="route-track-note">Direct dispatch with zero middle-management hop or frontier token overhead.</div>
             </div>
             <div class="route-track epic">
@@ -2618,11 +2693,11 @@ def _render_landing_page(
               </div>
               <div class="story-col">
                 <p class="story-col-label">What you can do with WolfePack</p>
-                <p>Skip reinventing the plumbing: get git-native Beads task graphs, Monolith Freeze &amp; read-only Reviewer Pups, cross-project <code>#bridge</code>, zero-drop compaction recovery, and hybrid $0 local + frontier routing out of the box.</p>
+                <p>Skip reinventing the plumbing: get git-native Beads task graphs, Monolith Freeze &amp; read-only Reviewer Pups, cross-project <code>#bridge</code>, zero-drop compaction recovery, and hybrid free local + frontier routing out of the box.</p>
               </div>
               <div class="story-col">
                 <p class="story-col-label">Your first 5 minutes</p>
-                <p>Explore the Architecture docs and 16 Concepts, inspect the deterministic <code>source-index</code> contract, and plug your own repos and model stack into WolfeDen&rsquo;s Project Pack layout.</p>
+                <p>Explore the Architecture docs and 20 Concepts, inspect the deterministic <code>source-index</code> contract, and plug your own repos and model stack into WolfeDen&rsquo;s Project Pack layout.</p>
               </div>
             </div>
           </div>
@@ -2676,7 +2751,7 @@ def _render_landing_page(
           <div class="stat-cell sage">
             <span class="stat-val">99.75%</span>
             <span class="stat-lbl">Local GPU Accuracy</span>
-            <span class="stat-det">$231.53 saved in 48h at $0.00 across 63 RTX 5090 runs</span>
+            <span class="stat-det">$231.53 in cloud API fees avoided across 63 RTX 5090 runs</span>
           </div>
           <div class="stat-cell teal">
             <span class="stat-val">70ms</span>
@@ -2761,7 +2836,7 @@ def _render_landing_page(
         <div>
           <div class="ed-archive-head">
             <h3>Field Guide &amp; Architecture Docs</h3>
-            <a class="ed-archive-more" href="/docs/concepts">16 Concepts &rarr;</a>
+            <a class="ed-archive-more" href="/docs/concepts">20 Concepts &rarr;</a>
           </div>
           <div class="archive-ledger">
             {doc_ledger_html}
@@ -2775,7 +2850,7 @@ def _render_landing_page(
         title="WolfePack — Sovereign Agent OS & Multi-Provider Command Post (Early Access)",
         description=(
             "Own the runtime and build on your own iron. Command Claude Code, Gemini/Antigravity, "
-            "Codex, OpenRouter, and $0 local models on whatever RAM or VRAM you have from one sovereign Agent OS."
+            "Codex, OpenRouter, and free local models on whatever RAM or VRAM you have from one sovereign Agent OS."
         ),
         body_html=body,
         active_nav="home",
@@ -2954,7 +3029,7 @@ def _render_founder_page(
               <tr>
                 <th scope="row">Compute &amp; Ownership</th>
                 <td data-label="CI/CD &amp; Spinnaker at Airbnb">Reliable infrastructure freed from ad-hoc brittle scripts</td>
-                <td data-label="ADLC &amp; WolfeDen">Hybrid <strong>$0 local compute</strong> (any VRAM or unified RAM you have) + interchangeable cloud providers &mdash; never chained to one vendor</td>
+                <td data-label="ADLC &amp; WolfeDen">Hybrid <strong>free local compute</strong> (any VRAM or unified RAM you have) + interchangeable cloud providers &mdash; never chained to one vendor</td>
               </tr>
             </tbody>
           </table>
@@ -3276,11 +3351,11 @@ def _render_docs_index(
     )
     docs_fleet_fig = _render_product_shot_figure(
         stem="fleet",
-        figure_label="FIG 03 // LIVE QUOTAS & $0 SAVINGS",
-        title="Pack Usage, Live Quotas & $0 Local GPU Savings",
-        caption="The operational command post documented below: live multi-provider quota pacing paired with $0 local GPU run savings.",
-        alt_dark="WolfeDen Pack Usage view in dark theme showing live multi-provider quotas and $0 local GPU savings",
-        alt_light="WolfeDen Pack Usage view in light theme showing live multi-provider quotas and $0 local GPU savings",
+        figure_label="FIG 03 // LIVE QUOTAS & ZERO API FEES",
+        title="Pack Usage, Live Quotas & Free Local GPU Savings",
+        caption="The operational command post documented below: live multi-provider quota pacing paired with free local GPU run savings.",
+        alt_dark="WolfeDen Pack Usage view in dark theme showing live multi-provider quotas and free local GPU savings",
+        alt_light="WolfeDen Pack Usage view in light theme showing live multi-provider quotas and free local GPU savings",
         width=2160,
         height=1350,
         extra_class="product-shot-figure--compact",
@@ -3293,7 +3368,7 @@ def _render_docs_index(
         <p class="section-kicker">WolfePack Field Guide &amp; Architecture</p>
         <h1 class="section-title">From Single Chat Box to Autonomous Engineering Company</h1>
         <p class="section-lead">
-          {len(docs)} guides covering the Pack Model, isolated Project Packs, $0 local GPU arbitrage,
+          {len(docs)} guides covering the Pack Model, isolated Project Packs, free local GPU arbitrage,
           3-Tier governance, and full harness internals.
         </p>
         {search_widget}
@@ -3310,9 +3385,9 @@ def _render_docs_index(
           <div class="concepts-callout-panel">
             <div>
               <p class="section-kicker">New &middot; Visual Conceptual Guides</p>
-              <h2 id="concepts-callout-heading" class="section-title">Concepts Hub: 16 Plain-English Deep Dives &amp; 6 Interactive Simulators</h2>
+              <h2 id="concepts-callout-heading" class="section-title">Concepts Hub: 20 Plain-English Deep Dives &amp; 6 Interactive Simulators</h2>
               <p class="section-lead">
-                Learn Pack Hierarchy, Workspaces, Observability &amp; Cadence, and Companion Guardrails with zero prerequisite jargon&mdash;complete with live KV Thrash, Pulse, Bead DAG, Fleet Runway, and Permission simulators.
+                Learn Pack Hierarchy, Workspaces, Observability &amp; Cadence, Companion Guardrails, and Foundations &amp; Sovereignty with zero prerequisite jargon&mdash;complete with live KV Thrash, Pulse, Bead DAG, Fleet Runway, and Permission simulators.
               </p>
             </div>
             <a class="btn btn-primary" href="/docs/concepts">Explore Concepts Hub &rarr;</a>
@@ -3409,7 +3484,7 @@ def _render_doc_page(
     <div class="article-shell">
       <div class="container doc-layout">
         <aside class="doc-sidebar" aria-label="Documentation chapters">
-          <a class="sidebar-hub-link" href="/docs/concepts">Concepts Hub (16 Guides) &rarr;</a>
+          <a class="sidebar-hub-link" href="/docs/concepts">Concepts Hub (20 Guides) &rarr;</a>
           <details class="doc-chapters-details" data-doc-chapters open>
             <summary class="toc-summary">
               <span>Field Guide &amp; Internals</span>
@@ -3519,7 +3594,7 @@ def _render_concepts_index(
         <h1 class="section-title">Concepts: Every Mental Model in Plain English</h1>
         <p class="section-lead">
           {len(concepts)} crisp guides grouped across Pack Hierarchy, Workspaces, Observability &amp; Cadence,
-          and Companion Core Concepts &mdash; featuring {unique_sim_count} interactive zero-CDN simulators ({interactive_count} interactive pages)
+          Companion Core Concepts, and Foundations &amp; Sovereignty &mdash; featuring {unique_sim_count} interactive zero-CDN simulators ({interactive_count} interactive pages)
           and bespoke editorial diagrams so anyone can master WolfePack without prior jargon.
         </p>
         <div class="concepts-orientation-strip" aria-label="Recommended reading paths">
@@ -3544,14 +3619,255 @@ def _render_concepts_index(
     return _render_shell(
         title="Concepts — WolfePack Docs",
         description=(
-            "Sixteen plain-English conceptual guides and six interactive zero-CDN simulators covering "
-            "Pack Hierarchy, WolfeDen Workspaces, Performance, Simulations, Pulse, Pack Sprint, and Guardrails."
+            "Twenty plain-English conceptual guides and six interactive zero-CDN simulators covering "
+            "Pack Hierarchy, WolfeDen Workspaces, Performance, Simulations, Pulse, Pack Sprint, Guardrails, "
+            "and Foundations & Sovereignty."
         ),
         body_html=body,
         active_nav="concepts",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/docs/concepts",
         base_url=base_url,
+    )
+
+
+def _svg_decentralized_federation() -> tuple[str, str]:
+    svg = """<svg class="concept-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" role="img" aria-label="Decentralized federation pooling idle consumer GPUs, Macs, and laptops with solar power and compute credits into a peer network">
+  <title>Decentralized Federation: Idle Silicon to Populist Data Center</title>
+  <rect class="csvg-bg" x="1" y="1" width="878" height="328" rx="16"/>
+  <text class="csvg-kicker" x="32" y="34">DECENTRALIZED FEDERATION · AVAILABLE TODAY VS. NORTH-STAR ROADMAP</text>
+
+  <!-- Left zone: Today (Your Desk + Private LAN) -->
+  <rect class="csvg-zone-sage" x="32" y="54" width="290" height="210" rx="14"/>
+  <text class="csvg-tag-sage" x="50" y="78">AVAILABLE TODAY · SHIPPED</text>
+  <text class="csvg-label" x="50" y="102">Your Desk &amp; Private LAN</text>
+
+  <rect class="csvg-card-sage" x="50" y="118" width="254" height="58" rx="10"/>
+  <text class="csvg-label" x="66" y="142">Desktop GPU / Laptop / Mac</text>
+  <text class="csvg-muted" x="66" y="160">Free local inference · private files</text>
+
+  <rect class="csvg-card" x="50" y="190" width="254" height="58" rx="10"/>
+  <text class="csvg-label" x="66" y="214">PackWire LAN Routing</text>
+  <text class="csvg-muted" x="66" y="232">Share jobs between your own boxes</text>
+
+  <!-- Arrows Today -> Next -->
+  <line class="csvg-line-sage" x1="322" y1="158" x2="366" y2="158"/>
+  <circle class="csvg-dot-sage" cx="344" cy="158" r="5"/>
+
+  <!-- Center zone: Opt-in Peer Pool (Building Next) -->
+  <rect class="csvg-card-accent" x="366" y="54" width="246" height="210" rx="14"/>
+  <text class="csvg-tag-accent" x="384" y="78">BUILDING NEXT · OPT-IN</text>
+  <text class="csvg-label" x="384" y="102">Encrypted Peer Mesh</text>
+  <text class="csvg-muted" x="384" y="128">Idle 18+ hrs/day hardware</text>
+  <text class="csvg-muted" x="384" y="146">contributes spare cycles:</text>
+
+  <rect class="csvg-strip" x="384" y="162" width="210" height="36" rx="8"/>
+  <text class="csvg-mono" x="489" y="185" text-anchor="middle">E2E Encrypted Task Packets</text>
+
+  <rect class="csvg-strip" x="384" y="208" width="210" height="36" rx="8"/>
+  <text class="csvg-mono" x="489" y="231" text-anchor="middle">Verifiable Worker Proofs</text>
+
+  <!-- Arrows Mesh -> Outcome -->
+  <line class="csvg-line-accent" x1="612" y1="122" x2="650" y2="122"/>
+  <line class="csvg-line-teal" x1="612" y1="202" x2="650" y2="202"/>
+
+  <!-- Right zone: Outcomes -->
+  <rect class="csvg-card-teal" x="650" y="54" width="198" height="98" rx="12"/>
+  <text class="csvg-tag-teal" x="668" y="78">CLEAN FOOTPRINT</text>
+  <text class="csvg-label" x="668" y="102">Existing Power</text>
+  <text class="csvg-muted" x="668" y="122">Home solar &amp; batteries;</text>
+  <text class="csvg-muted" x="668" y="138">no new water-guzzling halls</text>
+
+  <rect class="csvg-card" x="650" y="166" width="198" height="98" rx="12"/>
+  <text class="csvg-tag-accent" x="668" y="190">PEOPLE-OWNED</text>
+  <text class="csvg-label" x="668" y="214">Compute Credits</text>
+  <text class="csvg-muted" x="668" y="234">Earn credits sharing idle</text>
+  <text class="csvg-muted" x="668" y="250">iron; spend on bursts</text>
+
+  <!-- Footer -->
+  <rect class="csvg-strip" x="32" y="280" width="816" height="30" rx="8"/>
+  <text class="csvg-mono" x="440" y="299" text-anchor="middle">Today: Local + private LAN PackWire · Roadmap: opt-in peer federation (not live yet)</text>
+</svg>"""
+    return (
+        svg,
+        "Your own desk and private LAN PackWire work today; opt-in encrypted peer federation with compute credits is the open north-star roadmap.",
+    )
+
+
+def _svg_local_silicon_open_weight() -> tuple[str, str]:
+    svg = """<svg class="concept-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 326" role="img" aria-label="Open-weight model files downloaded onto your own laptop, Mac unified memory, or desktop GPU running privately offline with zero API fees">
+  <title>Local Silicon and Open-Weight Models Under Your Own Roof</title>
+  <rect class="csvg-bg" x="1" y="1" width="878" height="324" rx="16"/>
+  <text class="csvg-kicker" x="32" y="34">LOCAL SILICON &amp; OPEN-WEIGHT MODELS · RUN ON WHAT YOU ALREADY OWN</text>
+
+  <!-- Left: Open-weight files -->
+  <rect class="csvg-card-accent" x="32" y="64" width="224" height="192" rx="14"/>
+  <text class="csvg-tag-accent" x="50" y="90">OPEN-WEIGHT FILES</text>
+  <text class="csvg-label" x="50" y="114">Download Once, Keep</text>
+  <text class="csvg-muted" x="50" y="140">• Inspectable model weights</text>
+  <text class="csvg-muted" x="50" y="160">• Swappable model families</text>
+  <text class="csvg-muted" x="50" y="180">• No per-token API meter</text>
+  <text class="csvg-muted" x="50" y="200">• Works completely offline</text>
+  <text class="csvg-mono" x="50" y="232">Qwen4 / Llama / Mistral</text>
+
+  <!-- Arrows -->
+  <line class="csvg-line-accent" x1="256" y1="160" x2="310" y2="100"/>
+  <line class="csvg-line-accent" x1="256" y1="160" x2="310" y2="160"/>
+  <line class="csvg-line-accent" x1="256" y1="160" x2="310" y2="220"/>
+
+  <!-- Middle: Any Hardware Tiers -->
+  <rect class="csvg-card-sage" x="310" y="66" width="268" height="58" rx="10"/>
+  <text class="csvg-tag-sage" x="328" y="89">LAPTOP / ENTRY RIG</text>
+  <text class="csvg-muted" x="328" y="109">Drafting, summaries &amp; quick edits</text>
+
+  <rect class="csvg-card-sage" x="310" y="131" width="268" height="58" rx="10"/>
+  <text class="csvg-tag-sage" x="328" y="154">APPLE SILICON UNIFIED RAM</text>
+  <text class="csvg-muted" x="328" y="174">Quiet local coding &amp; large context</text>
+
+  <rect class="csvg-card-sage" x="310" y="196" width="268" height="58" rx="10"/>
+  <text class="csvg-tag-sage" x="328" y="219">DESKTOP GPU (VRAM)</text>
+  <text class="csvg-muted" x="328" y="239">High-speed parallel Pups (2B / 2R)</text>
+
+  <!-- Arrows to Guarantees -->
+  <line class="csvg-line-sage" x1="578" y1="160" x2="626" y2="160"/>
+
+  <!-- Right: Ownership guarantees -->
+  <rect class="csvg-card-teal" x="626" y="64" width="222" height="192" rx="14"/>
+  <text class="csvg-tag-teal" x="644" y="90">WHAT YOU GAIN</text>
+  <text class="csvg-label" x="644" y="114">Everyday Autonomy</text>
+  <text class="csvg-muted" x="644" y="142">• Zero API fees per task</text>
+  <text class="csvg-muted" x="644" y="164">• Files stay on your disk</text>
+  <text class="csvg-muted" x="644" y="186">• No surprise rate limits</text>
+  <text class="csvg-muted" x="644" y="208">• Power cost is honest,</text>
+  <text class="csvg-muted" x="644" y="224">  rent-free &amp; predictable</text>
+
+  <!-- Footer -->
+  <rect class="csvg-strip" x="32" y="276" width="816" height="30" rx="8"/>
+  <text class="csvg-mono" x="440" y="295" text-anchor="middle">Whaddya got? Start on the VRAM or unified RAM you already own — swap bigger silicon anytime.</text>
+</svg>"""
+    return (
+        svg,
+        "Open-weight model files run privately on whatever laptop, unified-RAM Mac, or desktop GPU you already own—no per-token cloud meter.",
+    )
+
+
+def _svg_frontier_cloud_tokens() -> tuple[str, str]:
+    svg = """<svg class="concept-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 326" role="img" aria-label="Token metering split comparing everyday local silicon work against frontier cloud bursts for hard reasoning">
+  <title>Frontier Cloud Tokens: Rent the Grid Only for Hard Surges</title>
+  <rect class="csvg-bg" x="1" y="1" width="878" height="324" rx="16"/>
+  <text class="csvg-kicker" x="32" y="34">FRONTIER CLOUD &amp; TOKENS · USE THE GRID FOR SURGES, NOT CHORES</text>
+
+  <!-- Top meter bar -->
+  <rect class="csvg-strip" x="32" y="54" width="816" height="34" rx="8"/>
+  <rect class="csvg-fill-sage" x="34" y="56" width="626" height="30" rx="6"/>
+  <rect class="csvg-fill-accent" x="664" y="56" width="182" height="30" rx="6"/>
+  <text class="csvg-bar-ink" x="347" y="76" text-anchor="middle">~80% ROUTINE WORK · FREE LOCAL SILICON (ZERO API FEES)</text>
+  <text class="csvg-bar-ink" x="755" y="76" text-anchor="middle">~20% SURGES · CLOUD</text>
+
+  <!-- Left: Token metering explanation -->
+  <rect class="csvg-card-rose" x="32" y="114" width="256" height="146" rx="12"/>
+  <text class="csvg-tag-rose" x="50" y="138">THE TOKEN METER</text>
+  <text class="csvg-label" x="50" y="162">Words Billed Piece by Piece</text>
+  <text class="csvg-muted" x="50" y="186">Every prompt, file dump, retry,</text>
+  <text class="csvg-muted" x="50" y="204">and reply burns input + output</text>
+  <text class="csvg-muted" x="50" y="222">tokens on corporate servers.</text>
+  <text class="csvg-mono" x="50" y="244">source-index cuts 96.2% bloat</text>
+
+  <!-- Center: Local Lane -->
+  <rect class="csvg-card-sage" x="312" y="114" width="256" height="146" rx="12"/>
+  <text class="csvg-tag-sage" x="330" y="138">KEEP LOCAL (HOME SOLAR)</text>
+  <text class="csvg-label" x="330" y="162">Everyday Chores</text>
+  <text class="csvg-muted" x="330" y="186">• Boilerplate &amp; unit tests</text>
+  <text class="csvg-muted" x="330" y="204">• File search &amp; summaries</text>
+  <text class="csvg-muted" x="330" y="222">• Bounded 1–3 file diffs</text>
+  <text class="csvg-muted" x="330" y="240">• First-pass code review</text>
+
+  <!-- Right: Frontier Cloud Lane -->
+  <rect class="csvg-card-accent" x="592" y="114" width="256" height="146" rx="12"/>
+  <text class="csvg-tag-accent" x="610" y="138">BURST TO CLOUD (THE GRID)</text>
+  <text class="csvg-label" x="610" y="162">Hard Reasoning Only</text>
+  <text class="csvg-muted" x="610" y="186">• System architecture design</text>
+  <text class="csvg-muted" x="610" y="204">• P0 security &amp; migrations</text>
+  <text class="csvg-muted" x="610" y="222">• Multi-provider failover</text>
+  <text class="csvg-muted" x="610" y="240">• Cross-model Council checks</text>
+
+  <!-- Footer -->
+  <rect class="csvg-strip" x="32" y="278" width="816" height="30" rx="8"/>
+  <text class="csvg-mono" x="440" y="297" text-anchor="middle">Rent Claude, Gemini, Codex, or OpenRouter when stakes are high — never let one vendor meter every thought.</text>
+</svg>"""
+    return (
+        svg,
+        "Treat frontier cloud tokens like utility-grid surges: reserve rented reasoning for hard architecture and security work while routine tasks run locally.",
+    )
+
+
+def _svg_agent_os_runtime() -> tuple[str, str]:
+    svg = """<svg class="concept-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 332" role="img" aria-label="Layered Agent OS architecture showing replaceable AI models at the top, owned harness and runtime in the middle, and local files, repos, and human governance at the base">
+  <title>Own the Runtime, Rent the Model: The Agent OS Stack</title>
+  <rect class="csvg-bg" x="1" y="1" width="878" height="330" rx="16"/>
+  <text class="csvg-kicker" x="32" y="34">AGENT OS &amp; RUNTIME · OWN THE STACK, SWAP THE MODELS</text>
+
+  <!-- Layer 1: Swappable Models (Rented or Local) -->
+  <rect class="csvg-card-teal" x="32" y="54" width="816" height="68" rx="12"/>
+  <text class="csvg-tag-teal" x="52" y="77">LAYER 1 · SWAPPABLE MODELS (COMMODITIES)</text>
+  <rect class="csvg-strip" x="52" y="86" width="180" height="26" rx="6"/>
+  <text class="csvg-mono" x="142" y="103" text-anchor="middle">Free Local Models</text>
+  <rect class="csvg-strip" x="246" y="86" width="136" height="26" rx="6"/>
+  <text class="csvg-mono" x="314" y="103" text-anchor="middle">Claude Code</text>
+  <rect class="csvg-strip" x="396" y="86" width="150" height="26" rx="6"/>
+  <text class="csvg-mono" x="471" y="103" text-anchor="middle">Gemini / AGY</text>
+  <rect class="csvg-strip" x="560" y="86" width="128" height="26" rx="6"/>
+  <text class="csvg-mono" x="624" y="103" text-anchor="middle">Codex CLI</text>
+  <rect class="csvg-strip" x="702" y="86" width="126" height="26" rx="6"/>
+  <text class="csvg-mono" x="765" y="103" text-anchor="middle">OpenRouter</text>
+
+  <!-- Connectors -->
+  <line class="csvg-line-accent" x1="440" y1="122" x2="440" y2="140"/>
+
+  <!-- Layer 2: Owned Runtime & Harness -->
+  <rect class="csvg-card-accent" x="32" y="140" width="816" height="74" rx="12"/>
+  <text class="csvg-tag-accent" x="52" y="164">LAYER 2 · YOUR RUNTIME &amp; HARNESS (YOU OWN THIS)</text>
+  <text class="csvg-label" x="52" y="186">howl CLI · Beads Task DAG · Skills &amp; Standing Rules · 4-Zone Plugins · Zero-Drop Recovery</text>
+  <text class="csvg-muted" x="52" y="203">Deterministic rails + isolated git worktrees + cross-project #bridge coordination</text>
+
+  <!-- Connectors -->
+  <line class="csvg-line-sage" x1="440" y1="214" x2="440" y2="232"/>
+
+  <!-- Layer 3: Sovereignty Base -->
+  <rect class="csvg-card-sage" x="32" y="232" width="400" height="50" rx="10"/>
+  <text class="csvg-tag-sage" x="50" y="253">YOUR DATA &amp; MEMORY</text>
+  <text class="csvg-muted" x="50" y="270">Repos, secrets &amp; FTS5 history stay on your disk</text>
+
+  <rect class="csvg-card-rose" x="448" y="232" width="400" height="50" rx="10"/>
+  <text class="csvg-tag-rose" x="466" y="253">HUMAN SOVEREIGNTY (TIER-3)</text>
+  <text class="csvg-muted" x="466" y="270">Deploys, credentials &amp; spend require your approval</text>
+
+  <rect class="csvg-strip" x="32" y="294" width="816" height="24" rx="6"/>
+  <text class="csvg-mono" x="440" y="310" text-anchor="middle">Sovereignty means any model can be replaced tomorrow without losing your workflow, memory, or guardrails.</text>
+</svg>"""
+    return (
+        svg,
+        "Your Agent OS runtime keeps files, memory, task graphs, plugins, and Tier-3 human gates under your roof while AI models stay swappable above.",
+    )
+
+
+def _render_foundations_concept_visual(visual_id: str) -> str:
+    """Render editorial SVG diagrams for the Foundations & Sovereignty concept group."""
+    builders = {
+        "decentralized-federation": _svg_decentralized_federation,
+        "local-silicon-open-weight": _svg_local_silicon_open_weight,
+        "frontier-cloud-tokens": _svg_frontier_cloud_tokens,
+        "agent-os-runtime": _svg_agent_os_runtime,
+    }
+    builder = builders.get(visual_id)
+    if builder is None:
+        return ""
+    svg_markup, caption = builder()
+    return (
+        '<figure class="diagram-figure concept-diagram-figure">'
+        f'<div class="concept-svg-scroll">{svg_markup}</div>'
+        f"<figcaption>{html.escape(caption)}</figcaption>"
+        "</figure>"
     )
 
 
@@ -3569,12 +3885,14 @@ def _render_concept_page(
         md_text, route_map, skip_first_h1=True
     )
 
-    visual_html = diagrams_mod.render_concept_visual(
-        visual_kind=concept.visual_kind,
-        visual_id=concept.visual_id,
-        visual_focus=concept.visual_focus,
-        concept_title=concept.title,
-    )
+    visual_html = _render_foundations_concept_visual(concept.visual_id)
+    if not visual_html:
+        visual_html = diagrams_mod.render_concept_visual(
+            visual_kind=concept.visual_kind,
+            visual_id=concept.visual_id,
+            visual_focus=concept.visual_focus,
+            concept_title=concept.title,
+        )
     rendered_html = rendered_html.replace("<p>[[CONCEPT_VISUAL]]</p>", visual_html)
 
     toc_html = _render_toc_panel(toc_items, label="On This Page")
@@ -3607,7 +3925,7 @@ def _render_concept_page(
         )
         glance_html = f'<dl class="concept-glance-grid" aria-label="Concept at a glance">{glance_cards}</dl>'
 
-    # Grouped 4-section Concept Sidebar
+    # Grouped 5-section Concept Sidebar
     concepts_by_group: dict[str, list[ConceptPage]] = {}
     for item in all_concepts:
         concepts_by_group.setdefault(item.group_key, []).append(item)
@@ -3679,7 +3997,7 @@ def _render_concept_page(
         nav_parts.append(
             '<a class="article-nav-link" href="/docs/concepts">'
             '<span class="article-nav-dir">&larr; Concepts Hub</span>'
-            "<strong>Browse All 16 Concepts</strong></a>"
+            "<strong>Browse All 20 Concepts</strong></a>"
         )
     if next_c:
         nav_parts.append(
@@ -3726,7 +4044,7 @@ def _render_concept_page(
         <aside class="doc-sidebar concept-sidebar" aria-label="Concept guides">
           <details class="doc-chapters-details" data-doc-chapters open>
             <summary class="toc-summary">
-              <span>All 16 Concepts</span>
+              <span>All 20 Concepts</span>
               <span class="toc-chevron" aria-hidden="true">&#9662;</span>
             </summary>
             <a class="sidebar-hub-link" href="/docs/concepts">&larr; Concepts Hub Overview</a>
@@ -4118,7 +4436,7 @@ def build_site(
                 "unit and E2E test tracks, read-only Reviewer Pups, 2-strike stop-early escalation, "
                 "Tier-3 human locks, and the Pack Stride operating rhythm. Platform philosophy: we "
                 "provide the Lego blocks, you build the castle. Power taken away from cloud AI "
-                "compute providers and returned to solo developers - hybrid $0 local compute "
+                "compute providers and returned to solo developers - hybrid free local compute "
                 "(any VRAM or unified RAM you have) plus interchangeable cloud providers, never "
                 "chained to one vendor. Further reading: my Forbes Tech Council essay The Agent Development "
                 "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud "
@@ -4202,7 +4520,7 @@ def build_site(
             }
         )
 
-    # Concepts hub + 16 individual concept pages
+    # Concepts hub + 20 individual concept pages
     _write_text(
         out_dir / "docs" / "concepts" / "index.html",
         _render_concepts_index(concept_groups, concepts, base_url=resolved_base_url),
@@ -4211,17 +4529,18 @@ def build_site(
     search_entries.append(
         {
             "type": "page",
-            "title": "Concepts Hub — 16 Plain-English Guides & 6 Interactive Simulators",
+            "title": "Concepts Hub — 20 Plain-English Guides & 6 Interactive Simulators",
             "route": "/docs/concepts",
             "slug": "concepts",
             "badge": "Concepts Hub",
             "category": "Documentation",
             "section": "Concepts",
-            "reading_time": "16 guides",
+            "reading_time": "20 guides",
             "date": "",
             "summary": (
-                "Explore all 16 WolfePack core concepts across Pack Hierarchy, Workspaces, "
-                "Observability & Cadence, and Companion Core Concepts with 6 interactive simulators."
+                "Explore all 20 WolfePack core concepts across Pack Hierarchy, Workspaces, "
+                "Observability & Cadence, Companion Core Concepts, and Foundations & Sovereignty "
+                "with 6 interactive simulators."
             ),
             "headings": [g.title for g in concept_groups],
             "body": " ".join(f"{c.title} {c.summary}" for c in concepts)[:1800],

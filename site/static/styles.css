@@ -6681,3 +6681,213 @@ button.term:focus-visible,
     font-size: 1.08rem;
   }
 }
+
+/* ==========================================================================
+   What Comes Packaged (#s1) & #s3 Narrative Glue (wp-643.38)
+   De-pilled editorial hairline craft, Dark + Light WCAG AA, responsive.
+   ========================================================================== */
+
+.packaged-box {
+  margin: 26px 0 28px;
+  border-top: 2px solid var(--accent);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.packaged-head {
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.packaged-kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.packaged-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.14rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--text);
+}
+
+.packaged-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.packaged-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  min-width: 0;
+}
+
+.packaged-item:nth-child(2n) {
+  border-right: 0;
+}
+
+.packaged-item:nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+
+.packaged-num {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.packaged-item-body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.packaged-item-body strong {
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--text);
+}
+
+.packaged-item-body span {
+  font-size: 0.81rem;
+  line-height: 1.48;
+  color: var(--text-soft);
+}
+
+.s3-glue {
+  margin: 26px 0 6px;
+}
+
+.s3-bridge-copy {
+  font-size: 0.96rem;
+  line-height: 1.72;
+  color: var(--text-soft);
+  margin: 0 0 18px;
+}
+
+.s3-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.s3-pillar {
+  min-width: 0;
+  padding: 18px 18px 20px;
+  border-right: 1px solid var(--border);
+}
+
+.s3-pillar:last-child {
+  border-right: 0;
+}
+
+.s3-pillar-tag {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--teal);
+  margin-bottom: 7px;
+}
+
+.s3-pillar h3 {
+  font-family: var(--font-display);
+  font-size: 1.01rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--text);
+  margin: 0 0 8px;
+}
+
+.s3-pillar p {
+  font-size: 0.84rem;
+  line-height: 1.56;
+  color: var(--text-soft);
+  margin: 0;
+}
+
+.s3-repo-link {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.s3-repo-link:hover {
+  color: var(--text);
+}
+
+[data-theme="light"] .packaged-kicker,
+[data-theme="light"] .packaged-num,
+[data-theme="light"] .s3-repo-link {
+  color: var(--accent-strong);
+}
+
+[data-theme="light"] .s3-pillar-tag {
+  color: #12586c;
+}
+
+@media (max-width: 1024px) {
+  .s3-pillars {
+    grid-template-columns: 1fr;
+  }
+  .s3-pillar {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .s3-pillar:last-child {
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .packaged-head {
+    padding: 14px 16px 12px;
+  }
+  .packaged-grid {
+    grid-template-columns: 1fr;
+  }
+  .packaged-item {
+    border-right: 0;
+    padding: 13px 16px;
+  }
+  .packaged-item:nth-last-child(-n + 2) {
+    border-bottom: 1px solid var(--border);
+  }
+  .packaged-item:last-child {
+    border-bottom: 0;
+  }
+  .s3-pillar {
+    padding: 16px;
+  }
+}

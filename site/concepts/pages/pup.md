@@ -1,12 +1,12 @@
 ## At a Glance
 
-A **Pup** is a fast, inexpensive, single-task specialist contractor launched through WolfePack's `howl` runner. Pups execute tight, well-bounded briefs—implementing a module, writing unit tests, running a read-only code review, or scouting call sites—on **$0 local GPUs** (RTX 5090 / Mac Studio) or low-cost cloud Flash APIs, nested cleanly beneath their parent thread in WolfeDen.
+A **Pup** is a fast, inexpensive, single-task specialist contractor launched through WolfePack's `howl` runner. Pups execute tight, well-bounded briefs—implementing a module, writing unit tests, running a read-only code review, or scouting call sites—on **free local GPUs** (RTX 5090 / Mac Studio) or low-cost cloud Flash APIs, nested cleanly beneath their parent thread in WolfeDen.
 
 ## Mental Model & Story
 
 Most software engineering work is not mysterious architecture; it is disciplined execution—implementing a clear spec, writing ten regression tests, auditing a diff against acceptance criteria, or indexing a large file. Burning your most expensive frontier model on that work is like hiring a principal architect to pour concrete.
 
-Pups flip the economics. In live production sprints, local Qwen4 Pups on an RTX 5090 delivered **99.75% edit accuracy** across 63 runs while saving **$231.53 at $0.00 in API spend**. Pups come in three specialized flavors: **Builder Pups** (edit code and run targeted checks), **Reviewer Pups** (strictly read-only plan mode that audit diffs for bugs and security issues), and **Scout Pups** (read-only codebase explorers that return compact summaries). Every Pup obeys the **2-Strike Fast Escalation Rule**: if a test or fix fails twice, the Pup stops immediately with `STATUS: BLOCKED`, preserves its partial work, and hands a crisp 3-line summary (`Done so far / Blocker / Question`) back to its Beta instead of burning tokens spinning in circles.
+Pups flip the economics. In live production sprints, local Qwen4 Pups on an RTX 5090 delivered **99.75% edit accuracy** across 63 runs with **$231.53 in cloud API fees avoided**. Pups come in three specialized flavors: **Builder Pups** (edit code and run targeted checks), **Reviewer Pups** (strictly read-only plan mode that audit diffs for bugs and security issues), and **Scout Pups** (read-only codebase explorers that return compact summaries). Every Pup obeys the **2-Strike Fast Escalation Rule**: if a test or fix fails twice, the Pup stops immediately with `STATUS: BLOCKED`, preserves its partial work, and hands a crisp 3-line summary (`Done so far / Blocker / Question`) back to its Beta instead of burning tokens spinning in circles.
 
 ## Interactive Visual
 
@@ -15,7 +15,7 @@ Pups flip the economics. In live production sprints, local Qwen4 Pups on an RTX 
 ## How to Use It
 
 1. **Dispatch via tracked runners only.** Alphas and Betas launch Pups with `howl run --parent "$WOLFEDEN_THREAD_ID" --role pup|reviewer|scout`, ensuring every Pup streams live in the sidebar and can be inspected or canceled with one click.
-2. **Match the Reviewer tier to diff risk.** Routine diffs (`<= 3` files, `<= 250` LOC, non-security) route to `$0` local Basalt Reviewer Pups; large, security-sensitive, or P0/P1 diffs route to a deeper cloud Reviewer model.
+2. **Match the Reviewer tier to diff risk.** Routine diffs (`<= 3` files, `<= 250` LOC, non-security) route to free local Basalt Reviewer Pups; large, security-sensitive, or P0/P1 diffs route to a deeper cloud Reviewer model.
 3. **Resume blocked Pups in place.** When a Pup raises a warm amber `Blocked` badge, answer its 1–2 questions and run `howl run --resume <session_id> --run-id <run_id>` so its warm context stays intact.
 4. **Inspect telemetry in [Performance](/docs/concepts/performance).** Track decode speed (`tok/s`), cache hit %, and failure taxonomy across Pup cohorts using `/retro`.
 

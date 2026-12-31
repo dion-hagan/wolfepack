@@ -70,14 +70,15 @@ FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
     "the-agent-development-lifecycle-is-the-new-cicd/"
 )
-# External citation links permitted on the v2 editorial landing page (/).
+# External citation / repo links permitted on the v2 editorial landing page (/).
 LANDING_CITATION_URLS = {
     "https://morleymedia.dev",
     "https://grahammorley.dev",
+    "https://github.com/dion-hagan/wolfepack",
 }
 
 FORBIDDEN_GITHUB_RE = re.compile(
-    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    r"raw\.githubusercontent\.com|github\.com/dion-hagan/(?!wolfepack(?:/|$|[?#\"'\s<>\)\]]))",
     re.IGNORECASE,
 )
 
@@ -215,7 +216,7 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
     assert result.base_url == DEFAULT_CANONICAL_BASE
     assert len(result.posts) == EXPECTED_POST_COUNT
     assert len(result.docs) == 9
-    assert len(result.concepts) == 16
+    assert len(result.concepts) == 20
     assert len(result.assets) == EXPECTED_ASSET_COUNT
     return out_dir
 
@@ -234,7 +235,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
         assert manifest["counts"]["posts"] == EXPECTED_POST_COUNT
         assert manifest["counts"]["docs"] == 9
-        assert manifest["counts"]["concepts"] == 16
+        assert manifest["counts"]["concepts"] == 20
         assert manifest["counts"]["assets"] == EXPECTED_ASSET_COUNT
         assert manifest["routes"]["founder"] == FOUNDER_ROUTE
         assert manifest["routes"]["concepts"] == "/docs/concepts"
@@ -277,7 +278,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 5 + EXPECTED_POST_COUNT + 9 + 16
+        assert len(locs) == 5 + EXPECTED_POST_COUNT + 9 + 20
         assert set(locs) == set(expected_locs)
         assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
         assert f"{DEFAULT_CANONICAL_BASE}/docs/concepts" in locs
@@ -304,10 +305,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == EXPECTED_POST_COUNT + 9 + 16 + 2
+        assert search_idx["count"] == EXPECTED_POST_COUNT + 9 + 20 + 2
         assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == EXPECTED_POST_COUNT
         assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 16
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 20
         assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 2
         founder_entries = [e for e in search_idx["entries"] if e["route"] == FOUNDER_ROUTE]
         assert len(founder_entries) == 1
