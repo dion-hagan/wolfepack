@@ -121,6 +121,28 @@ def _clean(val) -> str:
     return str(val).strip() if val is not None else ""
 
 
+def _stopping(stop_check: Optional[Callable[[], bool]]) -> bool:
+    if stop_check is None:
+        return False
+    try:
+        return bool(stop_check())
+    except Exception:
+        return False
+
+
+def _empty_summary(scopes_count: int = 0) -> dict:
+    return {"scopes": scopes_count, "released": 0, "routed": 0, "deferred": 0,
+            "held": 0, "changed": 0, "discarded": 0, "discarded_records": [],
+            "targets": 0, "delivered": 0, "acked": 0, "delivery_audit": []}
+
+
+def _has_pending_records(path: pathlib.Path, store: co.CallbackOutbox) -> bool:
+    """True when the outbox file exists and holds at least one pending/delivering record."""
+    if not path.is_file():
+        return False
+    return bool(store.pending())
+
+
 def _now_iso_z() -> str:
     now = datetime.datetime.now(datetime.timezone.utc)
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000)
@@ -311,7 +333,7 @@ def _note_receipt_persist(entry, res) -> None:
 
 def _deliver_target(store, target_id, *, project, sessions, is_busy, deliver_fn,
                     meta_finder, meta_updater, claimed_by, sessions_provider=None,
-                    max_records=None, receipt_store=None):
+                    max_records=None, receipt_store=None, stop_check=None):
     """Claim -> delivery-time rechecks -> receipt gate -> deliver -> ack on
     acceptance ONLY.
 
@@ -344,9 +366,13 @@ def _deliver_target(store, target_id, *, project, sessions, is_busy, deliver_fn,
     # authority is injected, every claimed record is re-routed against a FRESH
     # snapshot immediately before send; a changed identity or an unsafe target
     # holds (durable, audited) instead of sending.
+    if _stopping(stop_check):
+        return 0, 0, audit
     fresh = _sessions_snapshot(sessions_provider) if sessions_provider is not None else sessions
     delivered = acked = 0
     for rec in claimed:
+        if _stopping(stop_check):
+            break
         entry = {"dedup_id": rec.get("dedup_id", ""), "child_id": rec.get("child_id", ""),
                  "turn_seq": rec.get("turn_seq", ""), "target_id": target_id}
         # Delivery-time rechecks against the LIVE child meta: the durable
@@ -432,6 +458,8 @@ def _deliver_target(store, target_id, *, project, sessions, is_busy, deliver_fn,
             entry["receipt_state"] = _clean(dec.get("state"))
             audit.append(entry)
             continue
+        if _stopping(stop_check):
+            break
         begin = rstore.begin_intent(dedup_id=dedup_id, target_id=target_id,
                                     project_id=receipt_project, **audit_meta)
         if not begin.get("ok"):
@@ -599,7 +627,7 @@ def attempt_hot_delivery(*, state_dir, child, project_provider=None, sessions_pr
 def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider=None,
                           is_busy=None, deliver_fn=None, meta_finder=None, meta_updater=None,
                           claimed_by=CLAIMED_BY_WATCHER, max_records_per_target=None,
-                          claim_ttl=None) -> dict:
+                          claim_ttl=None, stop_check=None) -> dict:
     """Watcher replay: ONE active drainer per path.
 
     Per scope (bare first, then every project record): a FRESH own
@@ -610,18 +638,32 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
     and nothing is acked without confirmed acceptance. Returns the audit
     summary (``discarded_records`` carries the inert-drop audit entries).
     """
+    if _stopping(stop_check):
+        stopped = _empty_summary(0)
+        stopped["stopped"] = True
+        return stopped
     path = outbox_path_for(state_dir)
     lock = _drain_lock(path)
     if not lock.acquire(blocking=False):
         return {"reason": "drain_in_progress"}
     try:
+        summary = _empty_summary(0)
+        if _stopping(stop_check):
+            summary["stopped"] = True
+            return summary
         store = _store(state_dir, claim_ttl)
+        if not _has_pending_records(path, store):
+            return summary
         scopes: list = [None] + _project_list(project_provider)
-        summary = {"scopes": len(scopes), "released": 0, "routed": 0, "deferred": 0,
-                   "held": 0, "changed": 0, "discarded": 0, "discarded_records": [],
-                   "targets": 0, "delivered": 0, "acked": 0, "delivery_audit": []}
+        summary["scopes"] = len(scopes)
         for proj in scopes:
+            if _stopping(stop_check):
+                summary["stopped"] = True
+                return summary
             sessions = _sessions_snapshot(sessions_provider)
+            if _stopping(stop_check):
+                summary["stopped"] = True
+                return summary
             rr = store.retry_pending(project=proj, sessions=sessions, is_busy=is_busy)
             summary["released"] += int(rr.get("released") or 0)
             summary["routed"] += int(rr.get("routed") or 0)
@@ -632,6 +674,9 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
             summary["discarded_records"].extend(rr.get("discarded_records") or [])
             tried = set()
             for rec in store.pending():
+                if _stopping(stop_check):
+                    summary["stopped"] = True
+                    return summary
                 if rec.get("state") != co.STATE_PENDING:
                     continue
                 if _clean(rec.get("decision")) not in DELIVER_DECISIONS:
@@ -646,7 +691,8 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
                     deliver_fn=deliver_fn, meta_finder=meta_finder,
                     meta_updater=meta_updater, claimed_by=claimed_by,
                     sessions_provider=sessions_provider,
-                    max_records=max_records_per_target)
+                    max_records=max_records_per_target,
+                    stop_check=stop_check)
                 summary["delivered"] += delivered
                 summary["acked"] += acked
                 summary["delivery_audit"].extend(audit)
