@@ -1,6 +1,10 @@
-# Electron Builder configuration for WolfeDen Desktop (wp-kzl.2 M1 Windows MVP)
-# Unsigned internal MVP build: paid Authenticode code-signing remains gated
-# behind CEO Tier-3 approval (RFC gate G1) before external GA distribution.
+# Electron Builder configuration for WolfeDen Desktop.
+# wp-kzl.2 M1: Windows NSIS (unsigned internal MVP).
+# wp-kzl.3 M2: macOS Universal (dmg + zip, hardened runtime) and Linux
+# (AppImage + deb for x64/arm64) join the packaging matrix.
+# Unsigned internal builds everywhere: paid Authenticode code-signing (Windows)
+# and Apple notarization remain gated behind CEO Tier-3 approval (RFC gate G1)
+# before external GA distribution.
 
 appId: dev.wolfepack.desktop
 productName: WolfeDen
@@ -65,6 +69,52 @@ nsis:
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
   include: build/installer.nsh
+
+mac:
+  category: public.app-category.developer-tools
+  # Hardened runtime with a minimal entitlement set (build/entitlements.mac.plist):
+  # JIT + unsigned executable memory for Electron/V8, loopback client+server for the
+  # local `howl den serve` sidecar, and user-selected file access for logs export.
+  hardenedRuntime: true
+  # Unsigned internal MVP: skip Gatekeeper assessment until CEO Gate G1 signs externally.
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  icon: build/icon.png
+  # Universal binary: one arm64 + x64 slice per artifact (Apple Silicon and Intel Macs).
+  target:
+    - target: dmg
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  # Notarization (stapled DMG/ZIP for external distribution) is strictly CI/env-driven
+  # and NEVER committed here: electron-builder reads APPLE_ID,
+  # APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID from the environment only.
+  # Enabling notarized distribution is gated behind CEO Gate G1 (Tier-3 approval);
+  # unsigned-local builds above stay fully functional for internal MVP use.
+
+dmg:
+  title: "WolfeDen ${version}"
+  # Offline-friendly DMG: no background internet fetch during install.
+  internetEnabled: false
+
+linux:
+  category: Development
+  icon: build/icon.png
+  maintainer: "WolfePack <hello@wolfepack.dev>"
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
 
 publish:
   provider: github

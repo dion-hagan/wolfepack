@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  WolfeDen macOS hardened-runtime entitlements (wp-kzl.3).
+
+  Minimal set for Electron + local `howl` sidecar supervision only.
+  Contains NO Apple Developer Team ID, NO credentials and NO secrets:
+  signing/notarization identity comes exclusively from CI environment
+  variables (APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID),
+  gated behind CEO Gate G1 before any external distribution.
+-->
+<plist version="1.0">
+<dict>
+	<!-- Electron/V8 requires JIT and unsigned executable memory under the hardened runtime. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<!-- Outbound network access (health probes, cloud inference hints). -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Inbound listener for the local `howl den serve` sidecar; intended for
+	     loopback (127.0.0.1) only — the supervisor never binds a non-loopback host. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<!-- User-picked files (logs, diagnostics exports) via native dialogs. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+</dict>
+</plist>
