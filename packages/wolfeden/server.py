@@ -141,6 +141,9 @@ import plugin_saved_views as _plugin_saved_views  # noqa: E402  # wp-3qi.13: GET
 import plugin_cockpit_widgets as _plugin_cockpit_widgets  # noqa: E402  # wp-3qi.14: GET /api/plugins/cockpit-widgets*
 import plugin_composer_actions as _plugin_composer_actions  # noqa: E402  # wp-3qi.14: GET /api/plugins/composer-actions
 import plugin_personas as _plugin_personas  # noqa: E402  # wp-3qi.14: GET /api/plugins/personas*
+import plugin_compute_providers as _plugin_compute_providers  # noqa: E402  # wp-3qi.15: GET /api/plugins/compute-providers
+import plugin_guide_extensions as _plugin_guide_extensions  # noqa: E402  # wp-3qi.15: GET /api/plugins/guide-extensions
+import plugin_companion_cards as _plugin_companion_cards  # noqa: E402  # wp-3qi.15: GET /api/plugins/companion-cards*
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -25400,6 +25403,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _plugin_composer_actions.handle_get_plugin_composer_actions(self, path):
             return
         if _plugin_personas.handle_get_plugin_personas(self, path):
+            return
+        if _plugin_compute_providers.handle_get_plugin_compute_providers(self, path):
+            return
+        if _plugin_guide_extensions.handle_get_plugin_guide_extensions(self, path):
+            return
+        if _plugin_companion_cards.handle_get_plugin_companion_cards(self, path):
             return
         if path == "/pair" and len(parts) == 1:
             if DEMO_MODE:
