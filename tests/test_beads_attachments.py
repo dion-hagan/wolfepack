@@ -854,5 +854,137 @@ class TestSafeJanitorProtection(unittest.TestCase):
         self.assertNotIn("att_1234567890.html", found)
 
 
+class TestCuratedCaptureAndHtmlTitles(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="wolfepack-wp-ew5-5-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
+        self.store = ba.BeadAttachmentsStore(projects_dir=self.tmp)
+
+    def test_extract_html_title_precedence_and_cleanup(self) -> None:
+        doc_with_title = (
+            "<!doctype html><html><head>"
+            "<script>var x = '<title>Fake Script Title</title>';</script>"
+            "<style>/* <h1>Fake Style</h1> */</style>"
+            "<!-- <h1>Comment Heading</h1> -->"
+            "<title>  Quarterly &amp; Release   <span>Report</span> </title>"
+            "</head><body><h1>Ignored H1</h1></body></html>"
+        )
+        self.assertEqual(ba.extract_html_title(doc_with_title), "Quarterly & Release Report")
+
+        doc_h1 = "<html><body><h1>   <span>UI</span> Audit &mdash; v2  </h1><h2>Sub</h2></body></html>"
+        self.assertEqual(ba.extract_html_title(doc_h1), "UI Audit — v2")
+
+        doc_h2 = "<html><body><h1>   </h1><h2>Design   Review</h2><h3>Sub</h3></body></html>"
+        self.assertEqual(ba.extract_html_title(doc_h2), "Design Review")
+
+        doc_h3 = "<html><body><h3>Fallback   Heading</h3></body></html>"
+        self.assertEqual(ba.extract_html_title(doc_h3), "Fallback Heading")
+
+        long_heading = "<h1>" + ("A" * 260) + "</h1>"
+        extracted_long = ba.extract_html_title(long_heading)
+        self.assertIsNotNone(extracted_long)
+        self.assertEqual(len(extracted_long), ba.MAX_TITLE_LEN)
+
+        self.assertIsNone(ba.extract_html_title("<div><p>No heading here</p></div>"))
+        self.assertIsNone(ba.extract_html_title(""))
+        self.assertIsNone(ba.extract_html_title(None))
+
+    def test_captures_broadened_curated_tags_with_real_titles(self) -> None:
+        text = "\n".join([
+            "```html report",
+            "<!doctype html><html><head><title>Perf Benchmark Report</title></head><body><h1>Perf</h1></body></html>",
+            "```",
+            "```HTML Update",
+            "<div><h2>Weekly Shipping Update</h2></div>",
+            "```",
+            "```html spec",
+            "<html><body><h1>Plugin <span>System</span> Spec</h1></body></html>",
+            "```",
+            "```html summary",
+            "<html><body><h3>Milestone Summary</h3></body></html>",
+            "```",
+            "```html",
+            "<!-- bead-attach: design -->",
+            "<html><body><h1>Marked Design Card</h1></body></html>",
+            "```",
+        ])
+        created = ba.capture_curated_deliverables_from_text(
+            "wp-ew5", "wp-ew5.5", text, author="bram", thread_id="th_1", store_dir=self.tmp
+        )
+        self.assertEqual(len(created), 5)
+        by_title = {rec["title"]: rec["kind"] for rec in created}
+        self.assertEqual(by_title, {
+            "Perf Benchmark Report": "report",
+            "Weekly Shipping Update": "report",
+            "Plugin System Spec": "design",
+            "Milestone Summary": "report",
+            "Marked Design Card": "design",
+        })
+
+    def test_strictly_excludes_status_pulse_and_exclude_markers(self) -> None:
+        text = "\n".join([
+            "```html status",
+            "<h1>Active Run Status</h1>",
+            "```",
+            "```html",
+            "<h1>Unlabeled Card</h1>",
+            "```",
+            "```html report",
+            "<title>Pulse Sprint Checkpoint</title><div>ok</div>",
+            "```",
+            "```html update",
+            "<title>Pulse checkpoint — 2026-12-31</title><div>ok</div>",
+            "```",
+            "```html summary",
+            "<!-- Pulse Sprint Checkpoint --><h1>Overview</h1>",
+            "```",
+            "```html report",
+            "<!-- inbox:exclude --><h1>Do Not Attach</h1>",
+            "```",
+            "```html spec",
+            "<!-- bead-attach:exclude --><h1>Excluded Spec</h1>",
+            "```",
+            "```html summary",
+            "<h1>Heartbeat Status</h1>",
+            "```",
+            "```html update",
+            "<h1>Wind-Down Note</h1>",
+            "```",
+            "```html",
+            "<!-- bead-attach: status --><h1>Wrong Tag</h1>",
+            "```",
+        ])
+        created = ba.capture_curated_deliverables_from_text(
+            "wp-ew5", "wp-ew5.5", text, store_dir=self.tmp
+        )
+        self.assertEqual(created, [])
+
+    def test_add_attachment_upgrades_generic_html_title_only(self) -> None:
+        html_doc = "<!doctype html><html><head><title>Real Architecture Spec</title></head><body><h1>Arch</h1></body></html>"
+        rec_generic, _ = self.store.add_attachment(
+            "wp-ew5", "wp-ew5.5", title="HTML mockup", kind="mockup", content=html_doc,
+        )
+        self.assertEqual(rec_generic["title"], "Real Architecture Spec")
+
+        rec_report, _ = self.store.add_attachment(
+            "wp-ew5", "wp-ew5.5", title="Attached report", kind="report", content="<html><body><h1>Q4 Audit</h1></body></html>",
+        )
+        self.assertEqual(rec_report["title"], "Q4 Audit")
+
+        rec_explicit, _ = self.store.add_attachment(
+            "wp-ew5", "wp-ew5.5", title="Custom Reviewer Title", kind="report", content="<html><body><h1>Inner</h1></body></html>",
+        )
+        self.assertEqual(rec_explicit["title"], "Custom Reviewer Title")
+
+        # Pointer attachment with generic HTML title also upgrades
+        html_file = self.tmp / "doc.html"
+        html_file.write_text("<html><head><title>Pointer Title</title></head><body></body></html>", encoding="utf-8")
+        rec_ptr, _ = self.store.add_attachment(
+            "wp-ew5", "wp-ew5.5", title="HTML design", kind="design",
+            file_path=str(html_file), allowed_roots=[self.tmp],
+        )
+        self.assertEqual(rec_ptr["title"], "Pointer Title")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

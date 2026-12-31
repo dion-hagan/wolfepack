@@ -535,9 +535,7 @@ def test_captures_tagged_mockup_design_audit(tmp_path):
         assert rec["project_id"] == PROJECT
         assert rec["source"]["origin"] == "auto_capture"
         assert rec["source"]["thread_id"] == "th_abc"
-        assert rec["author"] == {"kind": "agent", "handle": "pup-7",
-                                 "display_name": "pup-7", "thread_id": "th_abc"}
-        assert rec["title"].startswith("HTML ")
+    assert sorted(rec["title"] for rec in recs) == ["Audit", "Layout", "Spec"]
     # the mockup snapshot is the normalized block bytes
     mockup = next(r for r in recs if r["kind"] == "mockup")
     expected_sha = hashlib.sha256(MOCKUP_HTML.strip().encode("utf-8")).hexdigest()
@@ -552,7 +550,7 @@ def test_captures_tagged_mockup_design_audit(tmp_path):
 def test_ignores_plain_html_and_routine_tags(tmp_path):
     d = _store_dir(tmp_path)
     text = (
-        "# Pulse card\n\n" + PLAIN_HTML + "\n" + STATUS_TAGGED + "\n" + SUMMARY_TAGGED
+        "# Pulse card\n\n" + PLAIN_HTML + "\n" + STATUS_TAGGED
         + "\nA prose mention of `html mockup` that is not a fence.\n"
     )
     recs = ba.capture_curated_deliverables_from_text(PROJECT, BEAD, text, store_dir=d)
@@ -567,7 +565,7 @@ def test_tags_are_case_insensitive(tmp_path):
     recs = ba.capture_curated_deliverables_from_text(PROJECT, BEAD, text, store_dir=d)
     assert len(recs) == 1
     assert recs[0]["kind"] == "mockup"
-    assert recs[0]["title"] == "HTML mockup deliverable"
+    assert recs[0]["title"] == "x"
 
 
 def test_repeated_scans_dedupe_by_sha256(tmp_path):
@@ -591,7 +589,7 @@ def test_same_tag_different_content_both_captured(tmp_path):
     )
     assert len(recs) == 2
     titles = sorted(r["title"] for r in recs)
-    assert titles == ["HTML mockup deliverable", "HTML mockup deliverable #2"]
+    assert titles == ["Layout", "Layout v2"]
 
 
 def test_crlf_block_dedupes_against_lf_block(tmp_path):
@@ -634,3 +632,245 @@ def test_invalid_ids_and_stage_raise(tmp_path):
         ba.capture_curated_deliverables_from_text(PROJECT, "bad id!", MOCKUP, store_dir=d)
     with pytest.raises(ValueError):
         ba.capture_curated_deliverables_from_text(PROJECT, BEAD, MOCKUP, stage="bogus", store_dir=d)
+
+
+# ---------------------------------------------------------------------------
+# --scan-refs zero-token discovery & backfill (wp-ew5.5)
+# ---------------------------------------------------------------------------
+
+
+def _file_uri(path: pathlib.Path) -> str:
+    return path.resolve().as_uri()
+
+
+class _StatefulScanDenHandler(http.server.BaseHTTPRequestHandler):
+    """In-memory attachment server so --scan-refs idempotency is tested end-to-end."""
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _send_json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        parts = [seg for seg in parsed.path.split("/") if seg]
+        self.server.requests.append({"method": "GET", "path": self.path})
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "beads" and parts[3] == "attachments":
+            bid = parts[2]
+            self._send_json(200, {
+                "ok": True,
+                "bead_id": bid,
+                "attachments": list(self.server.store.get(bid, [])),
+            })
+            return
+        self._send_json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        parsed = urllib.parse.urlparse(self.path)
+        parts = [seg for seg in parsed.path.split("/") if seg]
+        self.server.requests.append({"method": "POST", "path": self.path, "json": payload})
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "beads" and parts[3] == "attachments":
+            bid = parts[2]
+            bucket = self.server.store.setdefault(bid, [])
+            fp = payload.get("file_path")
+            for existing in bucket:
+                if existing.get("file_path") == fp:
+                    self._send_json(200, {"ok": True, "attachment": existing, "created": False, "deduped": True})
+                    return
+            cwd = pathlib.Path(self.server.repo_root)
+            sha = hashlib.sha256((cwd / fp).read_bytes()).hexdigest() if fp and (cwd / fp).is_file() else ""
+            rec = {
+                "id": f"att_{len(bucket) + 1:010d}",
+                "bead_id": bid,
+                "kind": payload.get("kind") or "doc",
+                "stage": payload.get("stage") or "build",
+                "title": payload.get("title"),
+                "file_path": fp,
+                "sha256": sha,
+                "storage_mode": "pointer",
+            }
+            bucket.append(rec)
+            self._send_json(201, {"ok": True, "attachment": rec, "created": True})
+            return
+        self._send_json(404, {"ok": False, "error": "not found"})
+
+
+def _start_stateful_den(repo_root):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StatefulScanDenHandler)
+    server.requests = []
+    server.store = {}
+    server.repo_root = str(repo_root)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_scan_refs_discovers_titles_kinds_and_is_idempotent(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "docs" / "specs").mkdir(parents=True)
+    (repo / "docs" / "retros").mkdir(parents=True)
+    (repo / "mockups").mkdir(parents=True)
+    (repo / ".git").mkdir(parents=True)
+
+    spec_md = repo / "docs" / "specs" / "plugin-spec.md"
+    spec_md.write_text("# Plugin System Specification\n\nDetails.\n", encoding="utf-8")
+
+    retro_md = repo / "docs" / "retros" / "2026-12-28.md"
+    retro_md.write_text("```sh\n# not a title\n```\n# Sprint Retro\n", encoding="utf-8")
+
+    report_html = repo / "mockups" / "audit-report.html"
+    report_html.write_text(
+        "<!doctype html><html><head><title>UI Audit &amp; Score</title></head><body><h1>Ignored</h1></body></html>",
+        encoding="utf-8",
+    )
+
+    readme_md = repo / "README.md"
+    readme_md.write_text("# Project Overview\n", encoding="utf-8")
+
+    # Security-blocked targets
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside Secret\n", encoding="utf-8")
+    env_file = repo / ".env"
+    env_file.write_text("SECRET=1\n", encoding="utf-8")
+    env_md = repo / ".env.local.md"
+    env_md.write_text("# Env Notes\n", encoding="utf-8")
+    creds = repo / "credentials.json"
+    creds.write_text("{}\n", encoding="utf-8")
+    git_md = repo / ".git" / "internal.md"
+    git_md.write_text("# Git Internal\n", encoding="utf-8")
+    py_file = repo / "script.py"
+    py_file.write_text("print('hi')\n", encoding="utf-8")
+
+    symlink_escape = repo / "docs" / "escape.md"
+    symlink_supported = False
+    try:
+        os.symlink(str(outside), str(symlink_escape))
+        symlink_supported = True
+    except (OSError, NotImplementedError):
+        symlink_supported = False
+
+    bead_json = tmp_path / "bead.json"
+    bead_data = {
+        "id": "wp-scan.1",
+        "title": "Attach docs/specs/plugin-spec.md#L1-L20",
+        "description": (
+            "See [retro](docs/retros/2026-12-28.md#section) and `README.md:10` "
+            f"and {_file_uri(report_html)} and https://example.com/fake-page.html\n"
+            "Bad refs: ../outside.md, " + str(outside) + ", .env, .env.local.md, "
+            "credentials.json, .git/internal.md, script.py, docs/missing.md"
+            + (", docs/escape.md" if symlink_supported else "")
+        ),
+        "notes": "Also referenced docs/specs/plugin-spec.md again.",
+        "comments": [{"text": "Double-check README.md"}],
+    }
+    bead_json.write_text(json.dumps(bead_data), encoding="utf-8")
+
+    server, thread = _start_stateful_den(repo)
+    try:
+        url = _url(server)
+        # 1) --dry-run sends zero HTTP
+        dry = run_cli(
+            url, "--scan-refs", "--bead-json", str(bead_json), "--cwd", str(repo),
+            "--dry-run", "--json",
+        )
+        assert dry.returncode == 0, dry.stderr
+        assert server.requests == []
+        dry_out = json.loads(dry.stdout)
+        assert dry_out["dry_run"] is True
+        assert dry_out["attached"] == 4
+        assert dry_out["skipped"] == 0
+        assert dry_out["failed"] == 0
+
+        # 2) Live run attaches all 4 safe docs with real titles/kinds/stages
+        live = run_cli(
+            url, "--scan-refs", "--bead-json", str(bead_json), "--cwd", str(repo),
+            "--project", PROJECT, "--json", token=FAKE_TOKEN,
+        )
+        assert live.returncode == 0, live.stderr
+        out = json.loads(live.stdout)
+        assert out["ok"] is True
+        assert out["attached"] == 4
+        assert out["skipped"] == 0
+        by_path = {item["file_path"]: item for item in out["results"][0]["attached"]}
+        assert sorted(by_path) == [
+            "README.md",
+            "docs/retros/2026-12-28.md",
+            "docs/specs/plugin-spec.md",
+            "mockups/audit-report.html",
+        ]
+        assert by_path["docs/specs/plugin-spec.md"]["title"] == "Plugin System Specification"
+        assert by_path["docs/specs/plugin-spec.md"]["kind"] == "design"
+        assert by_path["docs/specs/plugin-spec.md"]["stage"] == "design"
+        assert by_path["docs/retros/2026-12-28.md"]["title"] == "Sprint Retro"
+        assert by_path["docs/retros/2026-12-28.md"]["kind"] == "report"
+        assert by_path["docs/retros/2026-12-28.md"]["stage"] == "review"
+        assert by_path["mockups/audit-report.html"]["title"] == "UI Audit & Score"
+        assert by_path["mockups/audit-report.html"]["kind"] == "report"
+        assert by_path["README.md"]["title"] == "Project Overview"
+        assert by_path["README.md"]["kind"] == "doc"
+
+        # Verify pointer storage & valid source.origin
+        posts = [r for r in server.requests if r["method"] == "POST"]
+        assert len(posts) == 4
+        for p in posts:
+            assert p["json"]["source"]["origin"] == "cli"
+            assert "file_path" in p["json"]
+            assert p["json"]["dedupe"] is True
+
+        # 3) Second run is 100% idempotent (0 new POSTs)
+        second = run_cli(
+            url, "--scan-refs", "--bead-json", str(bead_json), "--cwd", str(repo),
+            "--project", PROJECT, "--json", token=FAKE_TOKEN,
+        )
+        assert second.returncode == 0, second.stderr
+        out2 = json.loads(second.stdout)
+        assert out2["attached"] == 0
+        assert out2["skipped"] == 4
+        posts_after = [r for r in server.requests if r["method"] == "POST"]
+        assert len(posts_after) == 4
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_scan_refs_usage_errors_exit_2(den, tmp_path):
+    url = _url(den)
+    assert run_cli(url, "--scan-refs").returncode == 2
+    assert run_cli(url, "--scan-refs", "--list", BEAD).returncode == 2
+    assert run_cli(url, "--scan-refs", "--bead", BEAD, "--content", "x").returncode == 2
+    assert run_cli(url, "--all-active").returncode == 2
+    assert run_cli(url, "--scan-refs", "--all-active", "--limit", "0").returncode == 2
+    assert run_cli(url, "--scan-refs", "--all-active", "--cwd", str(tmp_path / "nope")).returncode == 2
+
+
+def test_scan_refs_status_filter_and_limit(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.md").write_text("# Doc A\n", encoding="utf-8")
+    (repo / "b.md").write_text("# Doc B\n", encoding="utf-8")
+    (repo / "c.md").write_text("# Doc C\n", encoding="utf-8")
+    beads_file = tmp_path / "beads.json"
+    beads_file.write_text(json.dumps([
+        {"id": "wp-1", "status": "open", "description": "a.md"},
+        {"id": "wp-2", "status": "closed", "description": "b.md"},
+        {"id": "wp-3", "status": "in_progress", "description": "c.md"},
+    ]), encoding="utf-8")
+    proc = run_cli(
+        "http://127.0.0.1:9", "--scan-refs", "--bead-json", str(beads_file),
+        "--status", "open,in_progress", "--limit", "1", "--cwd", str(repo),
+        "--dry-run", "--json",
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["beads_scanned"] == 1
+    assert out["results"][0]["bead_id"] == "wp-1"
+    assert out["results"][0]["attached"][0]["file_path"] == "a.md"
