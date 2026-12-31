@@ -44,8 +44,7 @@ html body.light .msg-user:not(.msg-decision) .msg-role {
   color: var(--muted, #57493a);
 }
 
-/* Keep Team Den light-mode user bubbles aligned with the same tokens */
-html[data-theme="light"][data-layout="team-den"] .msg-user:not(.msg-decision),
+/* Keep light-mode optimistic user bubbles aligned with the same tokens */
 html body.theme-light .msg-user.msg-optimistic:not(.msg-decision) {
   background: var(--elevated, #fdfbf7);
   color: var(--text, #171310);

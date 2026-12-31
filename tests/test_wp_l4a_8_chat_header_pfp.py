@@ -145,37 +145,22 @@ class TestChatHeaderPfpStaticContracts(unittest.TestCase):
             "width: 38px",            # chat + header avatar scale-up (Classic)
             "height: 38px",
             "min-width: 38px",
-            "width: 36px",            # compact-mobile header + Team Den mobile avatar
-            "width: 40px",            # Team Den desktop/iPad avatar
-            "height: 40px",
-            "min-width: 40px",
-            "width: 30px",            # Team Den compact avatar
-            "height: 30px",
-            "min-width: 30px",
-            "padding-left: 68px",     # Team Den desktop/iPad gutter (14 + 40 + 14 gap)
-            "padding-left: 54px",     # Team Den compact gutter (12 + 30 + 12 gap)
-            "padding-left: 58px",     # Team Den mobile gutter (10 + 36 + 12 gap)
+            "width: 36px",            # compact-mobile header avatar
             "border-radius: 10px",    # crisp rounded-square fallback (Classic)
-            "border-radius: 12px",    # crisp rounded-square fallback (Team Den)
             "border-radius: 999px",   # circular generated portrait
             "font-size: 20px",        # emoji fallback (Classic)
-            "font-size: 21px",        # emoji fallback (Team Den)
-            "font-size: 15px",        # initial fallback (Team Den)
             "font-size: 14px",        # initial fallback (Classic) + sender name
             "font-weight: 650",
             "line-height: 1.25",
             "gap: 10px",              # avatar-to-name spacing
             "margin-bottom: 10px",    # balanced .msg-role rhythm (Classic)
-            "margin-bottom: 5px",     # balanced .msg-role rhythm (Team Den)
             "margin-right: 10px",     # header avatar-to-title spacing
             "object-fit: cover",
             "object-position: center 20%",  # face framing
             "@media (max-width: 640px)",
-            "@media (max-width: 720px)",
-            'html:not([data-layout="team-den"])',
-            'html[data-layout="team-den"]',
         ):
             self.assertIn(needle, stripped, f"spec value missing from sheet: {needle}")
+        self.assertNotIn('data-layout="team-den"', stripped)
 
     def test_css_scopes_never_touch_sidebar_avatars(self) -> None:
         # wp-l4a.7 owns the sidebar avatar files; this sheet must not target them.
@@ -471,47 +456,41 @@ class TestChatHeaderPfpPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
         with sync_playwright() as pw:
             browser = launch_chromium_hermetic(pw, headless=True)
             try:
-                for layout in ("classic", "team-den"):
-                    for theme in ("dark", "light"):
-                        for vp_name, width, height in VIEWPORTS:
-                            label = f"{layout}/{theme}/{vp_name}"
-                            context = browser.new_context(viewport={"width": width, "height": height})
-                            if theme == "light":
-                                context.add_init_script(LIGHT_THEME_INIT_SCRIPT)
-                            page = context.new_page()
-                            page_errors: list[str] = []
-                            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
-                            try:
-                                page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
-                                page.wait_for_selector("#threadInner", state="attached", timeout=20000)
-                                page.wait_for_timeout(300)
-                                geo = page.evaluate(INJECT_AND_MEASURE_JS, layout)
-                            finally:
-                                context.close()
-                            self.assertEqual(page_errors, [], f"[{label}] pageerrors: {page_errors}")
-                            self.assertIsInstance(geo, dict, f"[{label}] no measurement returned")
-                            self.assertIsNone(geo.get("error"), f"[{label}] injection failed: {geo.get('error')}")
-                            self.assertEqual(geo.get("theme"), theme, f"[{label}] wrong theme applied")
-                            self.assertEqual(geo.get("layout"), layout, f"[{label}] expected {layout} layout")
-                            results[label] = geo
-                            if layout == "team-den":
-                                self._assert_team_den_geometry(geo, vp_name, label)
-                            else:
-                                self._assert_geometry(geo, vp_name, label)
+                for theme in ("dark", "light"):
+                    for vp_name, width, height in VIEWPORTS:
+                        label = f"classic/{theme}/{vp_name}"
+                        context = browser.new_context(viewport={"width": width, "height": height})
+                        if theme == "light":
+                            context.add_init_script(LIGHT_THEME_INIT_SCRIPT)
+                        page = context.new_page()
+                        page_errors: list[str] = []
+                        page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                        try:
+                            page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
+                            page.wait_for_selector("#threadInner", state="attached", timeout=20000)
+                            page.wait_for_timeout(300)
+                            geo = page.evaluate(INJECT_AND_MEASURE_JS, "classic")
+                        finally:
+                            context.close()
+                        self.assertEqual(page_errors, [], f"[{label}] pageerrors: {page_errors}")
+                        self.assertIsInstance(geo, dict, f"[{label}] no measurement returned")
+                        self.assertIsNone(geo.get("error"), f"[{label}] injection failed: {geo.get('error')}")
+                        self.assertEqual(geo.get("theme"), theme, f"[{label}] wrong theme applied")
+                        results[label] = geo
+                        self._assert_geometry(geo, vp_name, label)
             finally:
                 browser.close()
 
-        # Dark & Warm Parchment Light parity: identical geometry per viewport & layout.
-        for layout in ("classic", "team-den"):
-            for vp_name, _w, _h in VIEWPORTS:
-                dark = results[f"{layout}/dark/{vp_name}"]
-                light = results[f"{layout}/light/{vp_name}"]
-                for key in PARITY_KEYS:
-                    self.assertAlmostEqual(
-                        dark[key], light[key], delta=0.5,
-                        msg=f"[{layout}/{vp_name}] theme parity broken on {key}: "
-                            f"dark={dark[key]} light={light[key]}",
-                    )
+        # Dark & Warm Parchment Light parity: identical geometry per viewport.
+        for vp_name, _w, _h in VIEWPORTS:
+            dark = results[f"classic/dark/{vp_name}"]
+            light = results[f"classic/light/{vp_name}"]
+            for key in PARITY_KEYS:
+                self.assertAlmostEqual(
+                    dark[key], light[key], delta=0.5,
+                    msg=f"[classic/{vp_name}] theme parity broken on {key}: "
+                        f"dark={dark[key]} light={light[key]}",
+                )
 
 
 if __name__ == "__main__":

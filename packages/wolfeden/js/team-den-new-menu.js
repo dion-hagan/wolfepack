@@ -73,14 +73,6 @@
     channelBtn.addEventListener("click", function () {
       closeNewMenu();
       collapseSidebarForMobile();
-      if (document.documentElement.getAttribute("data-layout") !== "team-den") {
-        if (window.WolfeDenLayout && typeof window.WolfeDenLayout.setLayoutMode === "function") {
-          try { window.WolfeDenLayout.setLayoutMode("team-den"); } catch (_) {}
-        }
-        if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.handleLayoutModeChanged === "function") {
-          try { window.WolfeDenTeamDenPhase2.handleLayoutModeChanged(document, bridge(), window); } catch (_) {}
-        }
-      }
       const mount = window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__ || window._wolfedenTeamDenChannelsMount;
       if (mount && typeof mount.newChannel === "function") {
         mount.newChannel();

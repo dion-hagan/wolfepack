@@ -596,7 +596,6 @@ class TestSendModePlaywrightE2E(unittest.TestCase):
                             ctx.add_init_script(
                                 f"try {{ localStorage.setItem('wolfeden_theme', '{theme}'); "
                                 f"localStorage.setItem('wolfeden_ui_mode', 'standard'); "
-                                f"localStorage.setItem('wolfeden_layout_mode', 'classic'); "
                                 f"localStorage.removeItem('wolfeden_color_theme'); "
                                 f"localStorage.removeItem('wolfeden_composer_send_mode'); }} catch (e) {{}}"
                             )

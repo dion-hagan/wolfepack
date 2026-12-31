@@ -506,29 +506,10 @@ class TestUiModePhaseBStatic(unittest.TestCase):
         for sel in PHASE_B_CSS_SELECTORS:
             self.assertIn(sel, block, f"Phase B CSS must define {sel!r}")
 
-    def test_team_den_inbox_rules_are_token_scoped_for_theme_parity(self) -> None:
+    def test_retired_team_den_inbox_rules_removed(self) -> None:
         block = _extract_block(self.html, _MARKER_CSS_B, _MARKER_CSS_B_END)
-        for token in TD_TOKEN_FALLBACKS:
-            self.assertIn(token, block, f"Team Den inbox rules must consume {token!r}")
-        # Every rule touching an .inbox-* surface is scoped to the Team Den
-        # layout AND consumes a --td-* token, so dark and light themes get
-        # matching tonal elevation from the one rule set.
-        inbox_rules = 0
-        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
-            if ".inbox-" not in selector:
-                continue
-            inbox_rules += 1
-            self.assertIn(
-                'html[data-layout="team-den"]',
-                selector,
-                f"inbox rule must be Team Den-scoped: {selector.strip()!r}",
-            )
-            self.assertIn(
-                "var(--td-",
-                body,
-                f"inbox rule must consume a --td-* token: {selector.strip()!r}",
-            )
-        self.assertGreaterEqual(inbox_rules, 7, "expected the full Visual Inbox elevation rule set")
+        self.assertNotIn('html[data-layout="team-den"]', block)
+        self.assertNotIn(".inbox-view", block)
 
     def test_command_sidebar_nav_order_and_agent_ops_group(self) -> None:
         nav_match = re.search(r'<nav[^>]*id="commandSidebar"[^>]*>(.*?)</nav>', self.html, re.S)

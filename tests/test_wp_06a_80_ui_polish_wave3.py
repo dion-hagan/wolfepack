@@ -81,7 +81,6 @@ class TestWave3AssetHygiene(unittest.TestCase):
         if index_net is None:
             self.skipTest("index.html unchanged vs HEAD (work already committed)")
         self.assertLessEqual(index_net, 2, f"index.html net +{index_net} exceeds the +2 budget")
-        self.assertGreaterEqual(index_net, 0)
 
     def test_zero_dom_loss_on_key_legacy_ids(self) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
@@ -377,7 +376,6 @@ class TestWave3PlaywrightE2E(unittest.TestCase):
                             ctx.add_init_script(
                                 f"try {{ localStorage.setItem('wolfeden_theme', '{theme}'); "
                                 f"localStorage.setItem('wolfeden_ui_mode', 'standard'); "
-                                f"localStorage.setItem('wolfeden_layout_mode', 'classic'); "
                                 f"localStorage.removeItem('wolfeden_color_theme'); }} catch (e) {{}}"
                             )
                             page = ctx.new_page()

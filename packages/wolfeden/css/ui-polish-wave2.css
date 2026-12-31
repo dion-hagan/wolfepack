@@ -6,7 +6,7 @@
       popover, view-scoped project/pack bars, quiet inline Legacy Tasks link,
       no GPU PRESET / empty LANES inside Tasks).
    2. Single visible <h1> per active view (zero DOM deletion).
-   3. Unified Classic & Team Den primary navigation (#navTabs everywhere).
+   3. Unified Classic primary navigation (#navTabs everywhere).
    4. Canonical controls & plain-English progressive disclosure (Recovery
       pill, UI Mode only in Power mode, consolidated Theme toggle, unified
       Search scope affordance, collapsible Technical details).
@@ -374,23 +374,7 @@ html[data-w2-view="settings"] #projectPackBar {
 }
 
 /* --------------------------------------------------------------------------
-   2. Unified Classic & Team Den Navigation (Audit §1.4 & §5 Wave 2)
-      Keep #navTabs identical in both Classic and Team Den layouts; hide the
-      duplicate Team Den workspace shortcuts block & back-bars.
-   -------------------------------------------------------------------------- */
-html[data-layout="team-den"] #navTabs {
-  display: flex !important;
-  flex-wrap: nowrap;
-}
-
-html[data-layout="team-den"] #tdHubShortcuts,
-html[data-layout="team-den"] .td-hub-shortcuts,
-html[data-layout="team-den"] .td-pane-back-bar {
-  display: none !important;
-}
-
-/* --------------------------------------------------------------------------
-   3. Canonical Controls (Audit §2.1 & §3)
+   2. Canonical Controls (Audit §2.1 & §3)
    -------------------------------------------------------------------------- */
 
 /* 3a. Simplified Zero-Drop / Recovery pill in global bar */

@@ -310,14 +310,8 @@ def _boot_den_page(browser_obj, server, width, height, fail_state=None):
     page.on("pageerror", lambda exc: page_errors.append(str(exc)))
     page.route("**/api/**", _make_route_handler(api_log, fail_state=fail_state))
     page.goto(server + "/index.html", wait_until="load")
-    page.wait_for_timeout(1200)
-    try:
-        page.click("#layoutModeToggleBtn", timeout=5000)
-    except Exception:
-        _dispatch_click(page, "#layoutModeToggleBtn")
-    page.wait_for_function(
-        "() => document.documentElement.getAttribute('data-layout') === 'team-den'",
-        timeout=8000)
+    page.wait_for_selector("#tdChannelsSection", state="attached", timeout=10000)
+    page.wait_for_timeout(600)
     rail_sel = '[data-rail-project="%s"]' % PID
     try:
         page.wait_for_selector(rail_sel, state="attached", timeout=25000)
@@ -795,14 +789,8 @@ def test_team_den_shares_single_events_sse_stream_desktop(browser, den_server):
     page.route("**/api/**", _make_route_handler(api_log))
     try:
         page.goto(den_server + "/index.html", wait_until="load")
-        page.wait_for_timeout(1200)
-        try:
-            page.click("#layoutModeToggleBtn", timeout=5000)
-        except Exception:
-            _dispatch_click(page, "#layoutModeToggleBtn")
-        page.wait_for_function(
-            "() => document.documentElement.getAttribute('data-layout') === 'team-den'",
-            timeout=8000)
+        page.wait_for_selector("#tdChannelsSection", state="attached", timeout=10000)
+        page.wait_for_timeout(600)
         page.wait_for_selector('[data-rail-project="%s"]' % PID, timeout=25000)
         try:
             page.click('[data-rail-project="%s"]' % PID, timeout=5000)

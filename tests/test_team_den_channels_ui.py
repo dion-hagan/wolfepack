@@ -31,7 +31,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODULE_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-channels.js"
-PHASE2_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-phase2.js"
+CLASSIC_MOUNT_JS = ROOT / "packages" / "wolfeden" / "js" / "classic-channels-mount.js"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -41,7 +41,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 install_test_sandbox()
 
 REQUIRE_LINE = "const api = require(" + json.dumps(str(MODULE_JS)) + ");\n"
-PHASE2_REQUIRE_LINE = "const phase2 = require(" + json.dumps(str(PHASE2_JS)) + ");\n"
+CLASSIC_MOUNT_REQUIRE_LINE = "const classicMount = require(" + json.dumps(str(CLASSIC_MOUNT_JS)) + ");\n"
 
 
 def _script(js_body: str) -> str:
@@ -727,18 +727,18 @@ console.log(JSON.stringify({
             self.assertIn(sel, block, "composer inputs keep the 44px floor")
 
     def test_index_html_wiring_order_and_anchors(self):
-        # The frozen index.html loads layout BEFORE channels BEFORE phase2
-        # (channels resolves its anchors through the layout shell) and keeps
-        # every DOM anchor the mount looks up.
+        # index.html loads channels BEFORE classic-channels-mount.js BEFORE
+        # team-den-new-menu.js (wp-06a.90) and keeps every DOM anchor the mount
+        # looks up.
         index = (ROOT / "packages" / "wolfeden" / "index.html").read_text(encoding="utf-8")
-        layout_i = index.find('<script src="/js/team-den-layout.js">')
         channels_i = index.find('<script src="/js/team-den-channels.js">')
-        phase2_i = index.find('<script src="/js/team-den-phase2.js">')
-        self.assertNotEqual(layout_i, -1, "layout script tag missing")
+        mount_i = index.find('<script src="/js/classic-channels-mount.js">')
+        menu_i = index.find('<script src="/js/team-den-new-menu.js">')
         self.assertNotEqual(channels_i, -1, "channels script tag missing")
-        self.assertNotEqual(phase2_i, -1, "phase2 script tag missing")
-        self.assertLess(layout_i, channels_i, "layout must load before channels")
-        self.assertLess(channels_i, phase2_i, "channels must load before phase2")
+        self.assertNotEqual(mount_i, -1, "classic-channels-mount script tag missing")
+        self.assertNotEqual(menu_i, -1, "new-menu script tag missing")
+        self.assertLess(channels_i, mount_i, "channels must load before classic-channels-mount")
+        self.assertLess(mount_i, menu_i, "classic-channels-mount must load before new-menu")
         for anchor in (
             'id="appSidebar"', 'id="sessionList"', 'id="workspaceBody"',
             'id="sideDrawer"', 'id="threadHeader"', 'class="drawer-tabs"',
@@ -2146,6 +2146,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["postNoChannel"], "bad_request")
 
 
+@unittest.skip("team-den-phase2.js retired in wp-06a.90; Classic mount covered in test_classic_unified_layout.py and test_wp_m2a_6_slack_channels_ui.py")
 class TestTeamDenChannelsMountDom(unittest.TestCase):
     """Hermetic DOM integration for the normal-browser mount (wp-m2a.3).
 
