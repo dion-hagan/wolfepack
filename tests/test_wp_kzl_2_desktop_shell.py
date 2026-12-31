@@ -58,6 +58,8 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
         scripts = data.get("scripts", {})
         self.assertIn("start", scripts)
         self.assertIn("test", scripts)
+        self.assertIn("check", scripts)
+        self.assertIn("src/splash.js", scripts["check"])
         self.assertIn("pack:win", scripts)
         self.assertIn("electron-builder --win nsis --dir", scripts["pack:win"])
 
@@ -97,6 +99,19 @@ class TestWpKzl2DesktopShell(unittest.TestCase):
 
         # Single-instance lock + navigation & popup guards
         self.assertIn("requestSingleInstanceLock()", main_src)
+        self.assertIn("WOLFEDEN_ELECTRON_USER_DATA", main_src)
+        user_data_pos = main_src.index("WOLFEDEN_ELECTRON_USER_DATA")
+        lock_pos = main_src.index("requestSingleInstanceLock()")
+        self.assertLess(
+            user_data_pos,
+            lock_pos,
+            "userData path override must run before requestSingleInstanceLock()",
+        )
+        self.assertIn("WOLFEDEN_SANDBOX", main_src)
+        self.assertIn("WolfeDen (First-Run Sandbox)", main_src)
+        self.assertIn("if (isQuitting || IS_SANDBOX)", main_src)
+        self.assertIn("if (!isQuitting && !IS_SANDBOX)", main_src)
+        self.assertIn("if (IS_SANDBOX)", main_src)
         self.assertIn('"will-navigate"', main_src)
         self.assertIn("setWindowOpenHandler", main_src)
         self.assertIn("isAllowedExternalUrl", main_src)

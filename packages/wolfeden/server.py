@@ -137,7 +137,8 @@ _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam fo
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
-RUNS_DIR = PACKRUN_DIR / "runs"
+_ENV_RUNS_DIR = os.environ.get("WOLFEDEN_RUNS_DIR", "").strip()
+RUNS_DIR = pathlib.Path(_ENV_RUNS_DIR).expanduser().resolve() if _ENV_RUNS_DIR else (PACKRUN_DIR / "runs")
 RUN_WORKER = PACKRUN_DIR / "packrun.ps1"
 INDEX_HTML = HERE / "index.html"
 GUIDE_HTML = HERE / "guide.html"
