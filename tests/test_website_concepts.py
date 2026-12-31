@@ -524,7 +524,8 @@ def test_all_16_concepts_diagrams_simulators_csp_and_link_formatting(
 
         # SVG XML well-formedness, valid viewBox, valid path d, and text bounds
         svgs = re.findall(r"<svg\b[^>]*>.*?</svg>", text, re.S | re.I)
-        total_svgs += len(svgs)
+        diagram_svgs = [s for s in svgs if 'class="github-icon"' not in s]
+        total_svgs += len(diagram_svgs)
         for idx, svg in enumerate(svgs):
             root = ET.fromstring(svg)
             vb = root.attrib.get("viewBox", "")

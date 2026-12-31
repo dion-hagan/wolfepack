@@ -70,7 +70,13 @@ FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
     "the-agent-development-lifecycle-is-the-new-cicd/"
 )
-# External citation / repo links permitted on the v2 editorial landing page (/).
+# Public GitHub repository and release links permitted site-wide (header, footer, /download).
+PUBLIC_GITHUB_URLS = {
+    "https://github.com/dion-hagan/wolfepack",
+    "https://github.com/dion-hagan/wolfepack/releases",
+    "https://github.com/dion-hagan/wolfepack/releases/latest",
+}
+# External citation / repo links required on the v2 editorial landing page (/).
 LANDING_CITATION_URLS = {
     "https://morleymedia.dev",
     "https://grahammorley.dev",
@@ -215,7 +221,7 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
     )
     assert result.base_url == DEFAULT_CANONICAL_BASE
     assert len(result.posts) == EXPECTED_POST_COUNT
-    assert len(result.docs) == 9
+    assert len(result.docs) == 11
     assert len(result.concepts) == 20
     assert len(result.assets) == EXPECTED_ASSET_COUNT
     return out_dir
@@ -234,9 +240,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
         assert manifest["counts"]["posts"] == EXPECTED_POST_COUNT
-        assert manifest["counts"]["docs"] == 9
+        assert manifest["counts"]["docs"] == 11
         assert manifest["counts"]["concepts"] == 20
         assert manifest["counts"]["assets"] == EXPECTED_ASSET_COUNT
+        assert manifest["routes"]["download"] == "/download"
         assert manifest["routes"]["founder"] == FOUNDER_ROUTE
         assert manifest["routes"]["concepts"] == "/docs/concepts"
 
@@ -247,7 +254,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert health["ok"] is True
         assert health["base_url"] == DEFAULT_CANONICAL_BASE
         assert health["posts"] == EXPECTED_POST_COUNT
-        assert health["docs"] == 9
+        assert health["docs"] == 11
 
         # /robots.txt
         st, hdrs, body = _http_get(f"{base}/robots.txt")
@@ -269,7 +276,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         locs = [el.text for el in sm_root.findall("sm:url/sm:loc", ns) if el.text]
 
         expected_routes = (
-            ["/", "/blog", "/docs", "/docs/concepts", FOUNDER_ROUTE]
+            ["/", "/download", "/blog", "/docs", "/docs/concepts", FOUNDER_ROUTE]
             + [p["route"] for p in manifest["posts"]]
             + [d["route"] for d in manifest["docs"]]
             + [c["route"] for c in manifest["concepts"]]
@@ -278,8 +285,9 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 5 + EXPECTED_POST_COUNT + 9 + 20
+        assert len(locs) == 6 + EXPECTED_POST_COUNT + 11 + 20
         assert set(locs) == set(expected_locs)
+        assert f"{DEFAULT_CANONICAL_BASE}/download" in locs
         assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
         assert f"{DEFAULT_CANONICAL_BASE}/docs/concepts" in locs
         assert f"{DEFAULT_CANONICAL_BASE}{POST_14_ROUTE}" in locs
@@ -305,11 +313,11 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == EXPECTED_POST_COUNT + 9 + 20 + 2
+        assert search_idx["count"] == EXPECTED_POST_COUNT + 11 + 20 + 3
         assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == EXPECTED_POST_COUNT
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 11
         assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 20
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 2
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 3
         founder_entries = [e for e in search_idx["entries"] if e["route"] == FOUNDER_ROUTE]
         assert len(founder_entries) == 1
         assert founder_entries[0]["type"] == "page"
@@ -376,8 +384,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 if href.startswith(("#", "mailto:")):
                     continue
                 if href.startswith(("http://", "https://")):
-                    # Allow only explicitly vetted citations: Forbes on /founder,
-                    # and the two kindred reading domains on /.
+                    # Allow only explicitly vetted external links: public GitHub repo/releases
+                    # site-wide, Forbes on /founder, and the kindred reading domains on /.
+                    if href in PUBLIC_GITHUB_URLS:
+                        continue
                     if route == FOUNDER_ROUTE:
                         assert href == FORBES_FOUNDER_ARTICLE_URL, (
                             f"Unexpected external <a href> on {route}: {href}"
@@ -416,7 +426,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                     "/static/wolfeden-"
                 ):
                     assert re.match(
-                        r"^/static/wolfeden-(?:chat|tasks|fleet|ipad|mobile)-(?:dark|light)\.jpg\?v=[0-9a-f]{12}$",
+                        r"^/static/wolfeden-(?:chat|cards|bridge|tasks|fleet)-(?:dark|light)\.jpg\?v=[0-9a-f]{12}$",
                         src,
                     ), f"Malformed cache-busted screenshot src on {route}: {src}"
                     img_path = src.split("?", 1)[0]
@@ -483,9 +493,11 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 assert set(forbes["rel"].split()) == {"noopener", "noreferrer"}, (
                     f'Forbes link must carry rel="noopener noreferrer": {forbes}'
                 )
-                # The Forbes URL is the only external href; no other anchor may be external
+                # The Forbes URL is the only non-GitHub external href on /founder
                 external_hrefs = [
-                    h for h in parser.hrefs if h.startswith(("http://", "https://"))
+                    h
+                    for h in parser.hrefs
+                    if h.startswith(("http://", "https://")) and h not in PUBLIC_GITHUB_URLS
                 ]
                 assert external_hrefs == [FORBES_FOUNDER_ARTICLE_URL], (
                     f"Unexpected external hrefs on /founder: {external_hrefs}"
@@ -993,7 +1005,7 @@ def test_playwright_blog_docs_e2e_full_matrix(
 
                         # Docs index search works too
                         page.goto(f"{base}/docs", wait_until="networkidle")
-                        assert page.locator(".doc-card").count() == 9
+                        assert page.locator(".doc-card").count() == 11
                         page.locator("[data-site-search]").fill("Harness Architecture")
                         page.wait_for_function(
                             "() => document.querySelectorAll('[data-search-results] .search-result-item').length >= 1",

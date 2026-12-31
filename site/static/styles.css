@@ -248,7 +248,7 @@ a:hover {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 15px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -287,7 +287,8 @@ a:hover {
   flex-shrink: 0;
 }
 
-.theme-toggle {
+.theme-toggle,
+.github-link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -298,6 +299,7 @@ a:hover {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
+  text-decoration: none;
   cursor: pointer;
   min-height: 36px;
   white-space: nowrap;
@@ -305,10 +307,24 @@ a:hover {
   transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
 }
 
-.theme-toggle:hover {
+.theme-toggle:hover,
+.github-link:hover {
   border-color: var(--border-strong);
   color: var(--text);
   background: var(--surface-hover);
+}
+
+.github-icon {
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .github-link-label {
+    display: none;
+  }
+  .github-link {
+    padding: 6px 9px;
+  }
 }
 
 .nav-toggle {
@@ -2427,11 +2443,9 @@ details[open] > .toc-summary .toc-chevron {
   color: var(--sage);
 }
 
-/* wp-643.26: hamburger breakpoint raised 1024px -> 1180px. The 7-link desktop
- * nav + brand + theme toggle + CTA need the full 1180px container to stay on one
- * crisp line; below that the nav collapses into the drawer exactly as before.
- * Only these nav rules moved — the 1024px page-grid rules below are untouched. */
-@media (max-width: 1180px) {
+/* Hamburger breakpoint raised to 1260px so the 8-link desktop nav + brand +
+ * GitHub + theme toggle + CTA stay on ONE crisp single line on desktop viewports. */
+@media (max-width: 1260px) {
   .nav-toggle {
     display: inline-flex;
   }
@@ -6945,4 +6959,219 @@ button.term:focus-visible,
 .charter-open-list li {
   margin-bottom: 10px;
   line-height: 1.6;
+}
+
+/* Desktop Showcase Mobile-In-Progress Notice */
+.product-shot-mobile-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  padding: 18px 22px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.product-shot-mobile-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.product-shot-mobile-note-text {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.product-shot-mobile-note-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+/* Download Page (/download) */
+.download-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin-top: 22px;
+}
+
+.download-version-meta {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-top: 12px;
+}
+
+.download-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 8px;
+}
+
+.download-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.download-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.download-card-os {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.24rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.download-card-arch {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.download-card-desc {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.download-card-artifacts {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.download-card-artifacts li {
+  margin-bottom: 4px;
+}
+
+.download-card-artifacts code {
+  color: var(--text);
+}
+
+.download-card-note {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.download-card-actions {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.download-mobile-banner {
+  margin-top: 28px;
+  padding: 20px 24px;
+  border: 1px solid var(--amber-border);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+}
+
+.download-mobile-banner h3 {
+  margin: 4px 0 6px;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--text);
+}
+
+.download-mobile-banner p {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.download-source-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 12px;
+}
+
+.download-source-box {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.download-source-box h3 {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  color: var(--text);
+}
+
+.download-source-box p {
+  margin: 0 0 12px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.download-source-box pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+@media (max-width: 960px) {
+  .download-grid {
+    grid-template-columns: 1fr;
+  }
+  .download-source-grid {
+    grid-template-columns: 1fr;
+  }
 }

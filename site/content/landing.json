@@ -521,19 +521,19 @@
   },
   "preview.kicker": {
     "mode": "text",
-    "value": "Inside WolfeDen // Live Interface"
+    "value": "Inside WolfeDen // Desktop Interface"
   },
   "preview.heading": {
     "mode": "text",
-    "value": "One Sovereign Command Post Across Desktop, iPad, and iPhone"
+    "value": "One Sovereign Desktop Command Post &mdash; Built for Real Multi-Agent Sprints"
   },
   "preview.intro": {
     "mode": "text",
-    "value": "Real screenshots from WolfeDen demo mode. Toggle Dark or Light theme in the header to compare both palettes live."
+    "value": "Live desktop screenshots of WolfeDen demonstrating HTML executive report cards, interactive Tier-3 action cards, cross-project #bridge dispatches, Tasks &amp; Beads, and local GPU usage. Toggle Dark or Light theme in the header to compare both palettes."
   },
   "preview.fig04_label": {
     "mode": "text",
-    "value": "FIG 04 // IPAD &amp; IPHONE"
+    "value": "MOBILE COMPANION // IOS &amp; IPADOS IN PROGRESS"
   },
   "benchmarks.kicker": {
     "mode": "text",
