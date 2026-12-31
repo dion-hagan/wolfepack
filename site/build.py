@@ -3513,6 +3513,31 @@ def _render_blog_index(
     )
 
 
+# Founder Mode Phase 3 (wp-643.41): Markdown quick-edit sources. Every rendered
+# /blog/<slug>, /docs/<slug> and /docs/concepts/<slug> page stamps its article
+# container with data-md-source / data-md-file, and copy-manifest.json gains a
+# sorted "markdown" allow-list mapping each key to its repo-relative .md source
+# for Phase 3 server-side reading & publishing (site/copy_editor.py).
+def _md_key_file_for_post(post: BlogPost) -> tuple[str, str]:
+    return f"blog.{post.slug}", f"docs/wiki/{post.source_file}"
+
+
+def _md_key_file_for_doc(doc: DocPage) -> tuple[str, str]:
+    return f"docs.{doc.slug}", f"docs/wiki/{doc.source_file}"
+
+
+def _md_key_file_for_concept(concept: ConceptPage) -> tuple[str, str]:
+    return f"concepts.{concept.slug}", f"site/concepts/{concept.source_file}"
+
+
+def _md_stamp(md_key: str, md_file: str) -> str:
+    """data-md-source / data-md-file attributes for an article container."""
+    return (
+        f' data-md-source="{html.escape(md_key, quote=True)}"'
+        f' data-md-file="{html.escape(md_file, quote=True)}"'
+    )
+
+
 def _render_blog_post(
     post: BlogPost,
     md_text: str,
@@ -3529,6 +3554,7 @@ def _render_blog_post(
         strip_leading_byline=True,
     )
     toc_html = _render_toc_panel(toc_items, label="On This Page")
+    md_key, md_file = _md_key_file_for_post(post)
 
     nav_parts: list[str] = []
     if prev_post:
@@ -3577,7 +3603,7 @@ def _render_blog_post(
     </section>
     <div class="article-shell">
       <div class="container article-layout">
-        <article class="article-main">
+        <article class="article-main"{_md_stamp(md_key, md_file)}>
           <div class="prose">
             {rendered_html}
           </div>
@@ -3718,6 +3744,7 @@ def _render_doc_page(
         md_text, route_map, skip_first_h1=True
     )
     toc_html = _render_toc_panel(toc_items, label="On This Page")
+    md_key, md_file = _md_key_file_for_doc(doc)
 
     sidebar_items = "\n".join(
         f'<li><a href="{html.escape(d.route, quote=True)}"'
@@ -3789,7 +3816,7 @@ def _render_doc_page(
             <ul>{sidebar_items}</ul>
           </details>
         </aside>
-        <article class="doc-main">
+        <article class="doc-main"{_md_stamp(md_key, md_file)}>
           <div class="prose">
             {rendered_html}
           </div>
@@ -4192,6 +4219,7 @@ def _render_concept_page(
     rendered_html = rendered_html.replace("<p>[[CONCEPT_VISUAL]]</p>", visual_html)
 
     toc_html = _render_toc_panel(toc_items, label="On This Page")
+    md_key, md_file = _md_key_file_for_concept(concept)
 
     # Quick-Jump section pills near the top (all H2 headings)
     h2_items = [item for item in toc_items if item["level"] == 2]
@@ -4347,7 +4375,7 @@ def _render_concept_page(
             {''.join(sidebar_groups_html)}
           </details>
         </aside>
-        <article class="doc-main">
+        <article class="doc-main"{_md_stamp(md_key, md_file)}>
           {glance_html}
           <div class="prose">
             {rendered_html}
@@ -4959,6 +4987,27 @@ def build_site(
     }
     _write_text(out_dir / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
 
+    # Founder Mode Phase 3 (wp-643.41): the Markdown allow-list maps every
+    # stamped data-md-source key (blog./docs./concepts. + slug) to its
+    # repo-relative .md source, kind, route and title so Phase 3 server-side
+    # editing validates against exactly the pages this build emitted.
+    markdown_manifest: dict[str, Any] = {}
+    for post in posts:
+        md_key, md_file = _md_key_file_for_post(post)
+        markdown_manifest[md_key] = {
+            "file": md_file, "kind": "blog", "route": post.route, "title": post.title,
+        }
+    for doc in docs:
+        md_key, md_file = _md_key_file_for_doc(doc)
+        markdown_manifest[md_key] = {
+            "file": md_file, "kind": "doc", "route": doc.route, "title": doc.title,
+        }
+    for concept in concepts:
+        md_key, md_file = _md_key_file_for_concept(concept)
+        markdown_manifest[md_key] = {
+            "file": md_file, "kind": "concept", "route": concept.route, "title": concept.title,
+        }
+
     # Founder Mode Phase 1 (wp-643.39): the copy manifest maps every stamped
     # data-copy-key to its content file, page, key and edit mode so Phase 2 can
     # validate server-side copy edits against exactly the keys this build emitted.
@@ -4970,6 +5019,7 @@ def build_site(
             **founder_copy_manifest,
             **charter_copy_manifest,
         },
+        "markdown": markdown_manifest,
     }
     _write_text(
         out_dir / "copy-manifest.json",
