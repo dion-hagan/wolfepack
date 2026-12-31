@@ -1159,6 +1159,420 @@
     return form;
   }
 
+  // -------------------------------------------------------------------------
+  // Wave 1A: Custom Chat Cards Registry (contributes.chatCards / thread.card)
+  // Additive surface — does NOT alter V1_EXACT_SLOTS / V2_ONLY_SLOTS so
+  // existing createSlotRegistry v1 contracts stay unchanged.
+  // -------------------------------------------------------------------------
+
+  const CHAT_CARDS_SCHEMA = "wolfeden-plugin-chat-cards.v1";
+  const CHAT_CARDS_ROUTE_PATH = "/api/plugins/chat-cards";
+  const CHAT_CARD_ENTRY_PREFIX = "/api/plugins/chat-cards/";
+  const CHAT_CARD_MIN_HEIGHT = 60;
+  const CHAT_CARD_MAX_HEIGHT = 2400;
+  const CHAT_CARD_DEFAULT_MAX_HEIGHT = 480;
+  const CHAT_CARD_BRIDGE_VERSION = "1.0.0";
+  const CHAT_CARD_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+  const CHAT_CARD_ENTRY_URL_RE = /^\/api\/plugins\/chat-cards\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9-]{1,47}\/entry$/;
+  const CHAT_CARD_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+  const RESERVED_CHAT_CARD_FENCES = Object.freeze([
+    "html",
+    "svg",
+    "mermaid",
+    "dispatch-card",
+    "action-card",
+    "decision-card",
+    "json",
+    "markdown",
+    "md",
+    "text",
+    "bash",
+    "sh",
+    "python",
+    "js",
+    "ts",
+    "css",
+    "yaml",
+    "toml",
+    "sql",
+    "diff",
+  ]);
+  const RESERVED_CHAT_CARD_FENCE_SET = new Set(RESERVED_CHAT_CARD_FENCES);
+
+  const _chatCardRegistry = new Map();
+
+  function _validateChatCardEntryUrl(rawUrl, pluginId, cardId) {
+    if (typeof rawUrl !== "string") return null;
+    const url = rawUrl.trim();
+    if (!url || url.indexOf(CHAT_CARD_ENTRY_PREFIX) !== 0) return null;
+    if (CHAT_CARD_CONTROL_RE.test(url)) return null;
+    if (url.indexOf("..") !== -1 || url.indexOf("\\") !== -1) return null;
+    if (url.indexOf("?") !== -1 || url.indexOf("#") !== -1) return null;
+    const lower = url.toLowerCase();
+    if (
+      lower.indexOf("%2e") !== -1 ||
+      lower.indexOf("%2f") !== -1 ||
+      lower.indexOf("%5c") !== -1 ||
+      lower.indexOf("%00") !== -1
+    ) {
+      return null;
+    }
+    if (!CHAT_CARD_ENTRY_URL_RE.test(url)) return null;
+    const expected = CHAT_CARD_ENTRY_PREFIX + pluginId + "/" + cardId + "/entry";
+    return url === expected ? url : null;
+  }
+
+  function _validateChatCardDescriptor(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, reason: "invalid_descriptor" };
+    }
+    const pluginId = validatePluginId(raw.pluginId || raw.plugin_id);
+    if (!pluginId) {
+      return { ok: false, reason: "invalid_plugin_id" };
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!CHAT_CARD_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_card_id" };
+    }
+    const fence = typeof raw.fence === "string" ? raw.fence : "";
+    if (!CHAT_CARD_ID_RE.test(fence)) {
+      return { ok: false, reason: "invalid_fence" };
+    }
+    if (RESERVED_CHAT_CARD_FENCE_SET.has(fence)) {
+      return { ok: false, reason: "reserved_fence" };
+    }
+    if (raw.slot !== undefined && raw.slot !== "thread.card") {
+      return { ok: false, reason: "invalid_slot" };
+    }
+    if (raw.mode !== undefined && raw.mode !== "sandboxed-iframe") {
+      return { ok: false, reason: "invalid_mode" };
+    }
+    const entryUrl = _validateChatCardEntryUrl(raw.entryUrl, pluginId, id);
+    if (!entryUrl) {
+      return { ok: false, reason: "invalid_entry_url" };
+    }
+    let maxHeightPx = CHAT_CARD_DEFAULT_MAX_HEIGHT;
+    if (raw.maxHeightPx !== undefined) {
+      const mh = raw.maxHeightPx;
+      if (typeof mh !== "number" || !Number.isFinite(mh) || Math.floor(mh) !== mh || mh < CHAT_CARD_MIN_HEIGHT || mh > CHAT_CARD_MAX_HEIGHT) {
+        return { ok: false, reason: "invalid_max_height" };
+      }
+      maxHeightPx = mh;
+    }
+    const rawTitle = typeof raw.title === "string" ? raw.title.replace(CHAT_CARD_CONTROL_RE, "").trim() : "";
+    const title = rawTitle ? rawTitle.slice(0, 80) : id;
+    const source = raw.source === "bundled" || raw.source === "user" ? raw.source : "user";
+    return {
+      ok: true,
+      card: Object.freeze({
+        id: id,
+        pluginId: pluginId,
+        pluginName: typeof raw.pluginName === "string" ? raw.pluginName.replace(CHAT_CARD_CONTROL_RE, "").trim().slice(0, 80) : pluginId,
+        pluginVersion: typeof raw.pluginVersion === "string" ? raw.pluginVersion.replace(CHAT_CARD_CONTROL_RE, "").trim().slice(0, 32) : "",
+        source: source,
+        fence: fence,
+        slot: "thread.card",
+        mode: "sandboxed-iframe",
+        title: title,
+        maxHeightPx: maxHeightPx,
+        entryUrl: entryUrl,
+      }),
+    };
+  }
+
+  function registerPluginChatCards(cards, opts) {
+    const options = opts || {};
+    const replace = options.replace !== false;
+    if (replace) {
+      _chatCardRegistry.clear();
+    }
+    const registered = [];
+    const rejected = [];
+    if (!Array.isArray(cards)) {
+      rejected.push({ fence: null, reason: "cards_must_be_array" });
+      return { ok: false, registered: registered, rejected: rejected };
+    }
+    for (let i = 0; i < cards.length; i += 1) {
+      const check = _validateChatCardDescriptor(cards[i]);
+      if (!check.ok) {
+        rejected.push({
+          fence: cards[i] && typeof cards[i].fence === "string" ? cards[i].fence : null,
+          pluginId: cards[i] && typeof cards[i].pluginId === "string" ? cards[i].pluginId : null,
+          reason: check.reason,
+        });
+        continue;
+      }
+      if (_chatCardRegistry.has(check.card.fence)) {
+        rejected.push({
+          fence: check.card.fence,
+          pluginId: check.card.pluginId,
+          reason: "duplicate_fence",
+        });
+        continue;
+      }
+      _chatCardRegistry.set(check.card.fence, check.card);
+      registered.push(check.card);
+    }
+    return { ok: true, registered: registered, rejected: rejected };
+  }
+
+  function getRegisteredChatCards() {
+    return Array.from(_chatCardRegistry.values());
+  }
+
+  function matchChatCardFence(fence) {
+    if (typeof fence !== "string") return null;
+    const key = fence.trim().toLowerCase();
+    if (!key || RESERVED_CHAT_CARD_FENCE_SET.has(key)) return null;
+    return _chatCardRegistry.get(key) || null;
+  }
+
+  function loadPluginChatCards(opts) {
+    const options = opts || {};
+    const fetchImpl = typeof options.fetchImpl === "function"
+      ? options.fetchImpl
+      : (typeof fetch === "function" ? fetch : null);
+    if (!fetchImpl) {
+      return Promise.resolve({
+        ok: false,
+        error: "fetch_unavailable",
+        registered: [],
+        rejected: [],
+        errors: [],
+      });
+    }
+    const url = typeof options.url === "string" && options.url.trim()
+      ? options.url.trim()
+      : CHAT_CARDS_ROUTE_PATH;
+    return Promise.resolve()
+      .then(function () {
+        return fetchImpl(url, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+        });
+      })
+      .then(function (resp) {
+        if (!resp || !resp.ok) {
+          return {
+            ok: false,
+            error: "http_" + (resp ? resp.status : "error"),
+            registered: [],
+            rejected: [],
+            errors: [],
+          };
+        }
+        return resp.json().then(function (data) {
+          if (
+            !data ||
+            typeof data !== "object" ||
+            data.ok !== true ||
+            !Array.isArray(data.cards) ||
+            (data.schema && data.schema !== CHAT_CARDS_SCHEMA)
+          ) {
+            return {
+              ok: false,
+              error: "invalid_payload",
+              registered: [],
+              rejected: [],
+              errors: [],
+            };
+          }
+          const res = registerPluginChatCards(data.cards, { replace: true });
+          return {
+            ok: res.ok,
+            registered: res.registered,
+            rejected: res.rejected,
+            errors: Array.isArray(data.errors) ? data.errors : [],
+          };
+        });
+      })
+      .catch(function (err) {
+        return {
+          ok: false,
+          error: (err && err.message) || "load_failed",
+          registered: [],
+          rejected: [],
+          errors: [],
+        };
+      });
+  }
+
+  function _getChatCardThemeTokens(win) {
+    if (
+      win &&
+      win.WolfeDenThemes &&
+      typeof win.WolfeDenThemes.getReportThemeTokens === "function"
+    ) {
+      try {
+        return win.WolfeDenThemes.getReportThemeTokens() || null;
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function _clampChatCardHeight(rawHeight, maxHeightPx) {
+    const n = Number(rawHeight);
+    if (!Number.isFinite(n)) return null;
+    const cap = Math.max(CHAT_CARD_MIN_HEIGHT, Math.min(CHAT_CARD_MAX_HEIGHT, maxHeightPx || CHAT_CARD_DEFAULT_MAX_HEIGHT));
+    return Math.max(CHAT_CARD_MIN_HEIGHT, Math.min(cap, Math.round(n)));
+  }
+
+  function renderPluginChatCard(fence, payload, opts) {
+    const card = matchChatCardFence(fence);
+    if (!card) return null;
+    const options = opts || {};
+    const doc = options.document || (typeof document !== "undefined" ? document : null);
+    const win = options.window || (typeof window !== "undefined" ? window : null);
+    if (!doc) {
+      throw new Error("renderPluginChatCard requires a DOM document");
+    }
+
+    const wrapper = doc.createElement("div");
+    wrapper.className = "wd-plugin-chat-card";
+    wrapper.setAttribute("data-plugin-id", card.pluginId);
+    wrapper.setAttribute("data-card-id", card.id);
+    wrapper.setAttribute("data-card-fence", card.fence);
+    wrapper.setAttribute("data-card-slot", "thread.card");
+    if (wrapper.style) {
+      wrapper.style.border = "1px solid var(--border)";
+      wrapper.style.borderRadius = "10px";
+      wrapper.style.overflow = "hidden";
+      wrapper.style.background = "var(--surface)";
+    }
+
+    const header = doc.createElement("div");
+    header.className = "wd-plugin-chat-card-header";
+    header.textContent = card.title;
+    if (header.style) {
+      header.style.padding = "6px 10px";
+      header.style.fontSize = "11px";
+      header.style.fontWeight = "600";
+      header.style.color = "var(--muted)";
+      header.style.borderBottom = "1px solid var(--border)";
+    }
+    wrapper.appendChild(header);
+
+    const iframe = doc.createElement("iframe");
+    // Strictly allow-scripts only: NEVER allow-same-origin.
+    iframe.setAttribute("sandbox", IFRAME_SANDBOX);
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("loading", "lazy");
+    iframe.setAttribute("data-plugin-id", card.pluginId);
+    iframe.setAttribute("data-card-fence", card.fence);
+    iframe.setAttribute("title", card.title);
+    if (iframe.style) {
+      iframe.style.width = "100%";
+      iframe.style.border = "0";
+      iframe.style.display = "block";
+      iframe.style.background = "transparent";
+      const initH = options.initialHeight !== undefined
+        ? _clampChatCardHeight(options.initialHeight, card.maxHeightPx)
+        : Math.min(card.maxHeightPx, 200);
+      iframe.style.height = (initH !== null ? initH : Math.min(card.maxHeightPx, 200)) + "px";
+    }
+    if (typeof options.srcdoc === "string") {
+      iframe.srcdoc = options.srcdoc;
+    } else {
+      iframe.setAttribute("src", card.entryUrl);
+    }
+    wrapper.appendChild(iframe);
+
+    function buildInitMessage() {
+      return {
+        type: "wolfeden:chat-card:init",
+        bridgeVersion: CHAT_CARD_BRIDGE_VERSION,
+        protocol: BRIDGE_PROTOCOL,
+        fence: card.fence,
+        payload: payload == null ? "" : payload,
+        theme: _getChatCardThemeTokens(win),
+      };
+    }
+
+    function sendInit() {
+      const cw = iframe.contentWindow;
+      if (!cw || typeof cw.postMessage !== "function") return null;
+      const msg = buildInitMessage();
+      try {
+        // Sandboxed opaque-origin iframe requires targetOrigin "*";
+        // inbound messages are strictly verified by event.source === iframe.contentWindow.
+        cw.postMessage(msg, "*");
+      } catch (_) {}
+      return msg;
+    }
+
+    function onMessage(ev) {
+      if (!ev || !ev.data || typeof ev.data !== "object") return;
+      if (!ev.source || !iframe.contentWindow || ev.source !== iframe.contentWindow) return;
+      const data = ev.data;
+
+      if (data.type === "wolfeden:chat-card:ready") {
+        sendInit();
+        return;
+      }
+
+      if (data.type === "wolfeden:chat-card:resize") {
+        const clamped = _clampChatCardHeight(data.height, card.maxHeightPx);
+        if (clamped !== null && iframe.style) {
+          iframe.style.height = clamped + "px";
+        }
+        return;
+      }
+
+      if (data.jsonrpc === "2.0" && data.protocol === BRIDGE_PROTOCOL) {
+        const method = String(data.method || "").trim();
+        const params = data.params && typeof data.params === "object" ? data.params : {};
+        if (method === "resize") {
+          const clamped = _clampChatCardHeight(params.height, card.maxHeightPx);
+          if (clamped === null) {
+            _bridgeReply(ev.source, data.id, null, { code: -32602, message: "Invalid height" });
+            return;
+          }
+          if (iframe.style) {
+            iframe.style.height = clamped + "px";
+          }
+          _bridgeReply(ev.source, data.id, { height: clamped }, null);
+          return;
+        }
+        if (method === "theme.read") {
+          const active = readActiveThemeTokens(doc);
+          _bridgeReply(
+            ev.source,
+            data.id,
+            {
+              theme: active.theme,
+              tokens: _getChatCardThemeTokens(win) || active.tokens,
+            },
+            null
+          );
+          return;
+        }
+      }
+    }
+
+    if (typeof iframe.addEventListener === "function") {
+      iframe.addEventListener("load", sendInit);
+    }
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("message", onMessage);
+    }
+
+    wrapper._wdChatCardSendInit = sendInit;
+    wrapper._wdChatCardDestroy = function () {
+      if (typeof iframe.removeEventListener === "function") {
+        iframe.removeEventListener("load", sendInit);
+      }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("message", onMessage);
+      }
+    };
+
+    return wrapper;
+  }
+
   return {
     BRIDGE_PROTOCOL: BRIDGE_PROTOCOL,
     IFRAME_SANDBOX: IFRAME_SANDBOX,
@@ -1168,6 +1582,9 @@
     THEME_TOKEN_KEYS: THEME_TOKEN_KEYS,
     DEFAULT_THEME_TOKENS: DEFAULT_THEME_TOKENS,
     BRIDGE_CAPABILITIES: BRIDGE_CAPABILITIES,
+    CHAT_CARDS_SCHEMA: CHAT_CARDS_SCHEMA,
+    CHAT_CARDS_ROUTE_PATH: CHAT_CARDS_ROUTE_PATH,
+    RESERVED_CHAT_CARD_FENCES: RESERVED_CHAT_CARD_FENCES,
     validatePluginId: validatePluginId,
     isSupportedSlot: isSupportedSlot,
     isSafeColorValue: isSafeColorValue,
@@ -1188,5 +1605,10 @@
     buildSettingsFormModel: buildSettingsFormModel,
     renderSettingsSectionHtml: renderSettingsSectionHtml,
     renderSettingsSection: renderSettingsSection,
+    registerPluginChatCards: registerPluginChatCards,
+    loadPluginChatCards: loadPluginChatCards,
+    matchChatCardFence: matchChatCardFence,
+    renderPluginChatCard: renderPluginChatCard,
+    getRegisteredChatCards: getRegisteredChatCards,
   };
 });
