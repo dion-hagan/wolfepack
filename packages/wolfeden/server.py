@@ -353,6 +353,11 @@ def _clean_visible_thread_tags(raw):
 _ACTIVE_CLAUDE_PROCS = {}
 _SHUTDOWN_EVENT = threading.Event()
 _LOOPS_STOP_EVENT = threading.Event()
+
+
+def _is_loops_stopping():
+    """Return True when background loops should cooperatively stop for quiesce/shutdown."""
+    return _LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()
 _BACKEND_ROLE_LOCK = threading.RLock()
 _BACKEND_ROLE = "active"
 _BACKEND_ACTIVATED_ONCE = False
@@ -8909,16 +8914,22 @@ def _clone_harness_entry(entry):
     return out
 
 
-def _list_harness_sessions():
+def _list_harness_sessions(stop_check=None):
+    if stop_check is not None and stop_check():
+        return []
     sessions = []
     seen = set()
     has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     for rdir in _all_runs_dirs():
+        if stop_check is not None and stop_check():
+            return []
         meta_entries = []
         ev_map = {}
         try:
             with os.scandir(rdir) as it:
                 for dir_entry in it:
+                    if stop_check is not None and stop_check():
+                        return []
                     name = dir_entry.name
                     if name.endswith(".meta.json"):
                         try:
@@ -8936,6 +8947,8 @@ def _list_harness_sessions():
         except OSError:
             continue
         for path_key, name, meta_mtime_ns, meta_size in meta_entries:
+            if stop_check is not None and stop_check():
+                return []
             meta_sig = (meta_mtime_ns, meta_size)
             stem_run_id = name[: -len(".meta.json")]
             ev_info = ev_map.get(stem_run_id)
@@ -8985,6 +8998,8 @@ def _list_harness_sessions():
                         _HARNESS_ENTRY_CACHE.pop(next(iter(_HARNESS_ENTRY_CACHE)))
                     _HARNESS_ENTRY_CACHE[path_key] = (sig, branch_val, _clone_harness_entry(entry))
             sessions.append(entry)
+    if stop_check is not None and stop_check():
+        return []
     _flush_harness_disk_index()
     return sessions
 
@@ -9475,7 +9490,9 @@ def _scan_claude_file(path):
     return entry
 
 
-def _list_claude_sessions():
+def _list_claude_sessions(stop_check=None):
+    if stop_check is not None and stop_check():
+        return []
     sessions = []
     if not _has_claude_projects_root():
         return sessions
@@ -9483,6 +9500,8 @@ def _list_claude_sessions():
     candidates = [(mtime, pathlib.Path(path)) for mtime, path, _size in _walk_transcripts() if mtime >= cutoff]
     candidates.sort(key=lambda item: item[0], reverse=True)
     for _mtime, path in candidates[:MAX_CLAUDE_SESSIONS]:
+        if stop_check is not None and stop_check():
+            return []
         entry = _scan_claude_file(path)
         if entry:
             sessions.append(entry)
@@ -10796,9 +10815,30 @@ def _trigger_sessions_refresh_async():
     threading.Thread(target=_worker, name="wolfeden-sessions-refresh", daemon=True).start()
 
 
-def _list_sessions(use_cache=True, copy=True):
+def _list_sessions(use_cache=True, copy=True, stop_check=None):
+    if stop_check is not None:
+        aborted = [False]
+
+        def _check():
+            if aborted[0]:
+                return True
+            if stop_check():
+                aborted[0] = True
+                return True
+            return False
+
+        if _check():
+            return []
+        stop_fn = _check
+    else:
+        stop_fn = None
+
     if not use_cache or _SESSIONS_CACHE_TTL_SECONDS <= 0:
-        return _list_sessions_uncached()
+        return (
+            _list_sessions_uncached(stop_check=stop_fn)
+            if stop_fn is not None
+            else _list_sessions_uncached()
+        )
 
     fresh_ref = None
     stale_ref = None
@@ -10860,7 +10900,15 @@ def _list_sessions(use_cache=True, copy=True):
         if cached_ref is not None:
             return _clone_session_list(cached_ref) if copy else cached_ref
 
-        sessions = _list_sessions_uncached()
+        if stop_fn is not None and stop_fn():
+            return []
+        sessions = (
+            _list_sessions_uncached(stop_check=stop_fn)
+            if stop_fn is not None
+            else _list_sessions_uncached()
+        )
+        if stop_fn is not None and stop_fn():
+            return []
         snap = _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before)
         if not copy:
             return snap if snap is not None else sessions
@@ -10869,12 +10917,20 @@ def _list_sessions(use_cache=True, copy=True):
         _SESSIONS_SCAN_LOCK.release()
 
 
-def _list_sessions_uncached():
-    harness_sessions = _list_harness_sessions()
-    claude_sessions = _list_claude_sessions()
+def _list_sessions_uncached(stop_check=None):
+    if stop_check is not None and stop_check():
+        return []
+    harness_sessions = _list_harness_sessions(stop_check=stop_check) if stop_check is not None else _list_harness_sessions()
+    if stop_check is not None and stop_check():
+        return []
+    claude_sessions = _list_claude_sessions(stop_check=stop_check) if stop_check is not None else _list_claude_sessions()
+    if stop_check is not None and stop_check():
+        return []
     agy_sessions = _agy_store.list_antigravity_sessions(
         include_desktop=_mirror_antigravity_desktop_enabled(),
     )
+    if stop_check is not None and stop_check():
+        return []
 
     def _register_sid(mapping, sid, entry, force=False):
         if not sid:
@@ -11168,6 +11224,8 @@ def _list_sessions_uncached():
                 ):
                     if k_id:
                         name_map[str(k_id)] = disp
+    if stop_check is not None and stop_check():
+        return []
     global _SESSION_NAME_MAP
     _SESSION_NAME_MAP = name_map
     with _ALIAS_MAP_LOCK:
@@ -23760,14 +23818,18 @@ def _schedule_parent_queue_drain(session_key, *, delay_sec=0.0):
 
 def _scan_child_completions_and_drain_once():
     """Detect stale "running" children and terminal children, then drain pending parent callbacks."""
-    if DEMO_MODE:
+    if DEMO_MODE or _is_loops_stopping():
         return
     for rdir in _all_runs_dirs():
+        if _is_loops_stopping():
+            return
         try:
             meta_files = list(rdir.glob("*.meta.json"))
         except OSError:
             continue
         for meta_path in meta_files:
+            if _is_loops_stopping():
+                return
             run_id = meta_path.name[:-len(".meta.json")]
             if not run_id:
                 continue
@@ -23828,17 +23890,25 @@ def _scan_child_completions_and_drain_once():
                         _schedule_headless_bg_guard_check(run_id, cid)
                     except Exception:
                         pass
+    if _is_loops_stopping():
+        return
     try:
         _session_ops.poll_idle_waiters(srv=sys.modules[__name__])
     except Exception:
         pass
+    if _is_loops_stopping():
+        return
     with _PARENT_WAKE_LOCK:
         parent_keys = list(_PARENT_WAKE_QUEUES.keys())
     for pid in parent_keys:
+        if _is_loops_stopping():
+            return
         try:
             _drain_parent_callback_queue(pid)
         except Exception:
             pass
+    if _is_loops_stopping():
+        return
     # M3b: durable child-completion replay - drain the outbox (project-affinity
     # records with fresh own evidence; ONE active drainer per path).
     try:
@@ -23846,11 +23916,12 @@ def _scan_child_completions_and_drain_once():
             state_dir=_projects._resolve_projects_dir(),
             project_provider=_projects.load_projects_state,
             # FRESH (uncached) authority for replay routing + pre-send rechecks.
-            sessions_provider=lambda: _list_sessions(use_cache=False),
+            sessions_provider=lambda: _list_sessions(use_cache=False, stop_check=_is_loops_stopping),
             is_busy=_is_session_busy,
             deliver_fn=_deliver_parent_callback_to_thread,
             meta_finder=_find_harness_files,
             meta_updater=_update_harness_meta_atomic,
+            stop_check=_is_loops_stopping,
         )
     except Exception:
         pass
