@@ -1,0 +1,260 @@
+/* ===========================================================================
+   WolfeDen Batched Multi-Action-Card Decision Submission (wp-06a.95)
+   Styles staged card state, selected option feedback, and the single combined
+   submit bar rendered below turns with 2+ pending action cards.
+
+   Dark defaults + Light triad overrides (:root[data-theme="light"],
+   body.theme-light, body.light) + responsive 44px touch targets.
+   =========================================================================== */
+
+:root {
+  --acb-surface: var(--surface, #231e1a);
+  --acb-surface-2: var(--surface-2, #2c2520);
+  --acb-border: var(--border, #383029);
+  --acb-border-strong: var(--border-strong, #4a3f35);
+  --acb-text: var(--text, #f3ece2);
+  --acb-muted: var(--muted, #b5a99b);
+  --acb-accent: var(--accent, #e89c52);
+  --acb-ok: var(--ok, #6bc48c);
+  --acb-danger: var(--danger, #e47470);
+  --acb-accent-soft: color-mix(in srgb, var(--acb-accent) 16%, transparent);
+  --acb-ok-soft: color-mix(in srgb, var(--acb-ok) 15%, transparent);
+  --acb-danger-soft: color-mix(in srgb, var(--acb-danger) 14%, transparent);
+  --acb-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --acb-surface: var(--surface, #fbf8f3);
+  --acb-surface-2: var(--surface-2, #f1ebe1);
+  --acb-border: var(--border, rgba(24, 20, 16, 0.14));
+  --acb-border-strong: var(--border-strong, rgba(24, 20, 16, 0.24));
+  --acb-text: var(--text, #171310);
+  --acb-muted: var(--muted, #5c5347);
+  --acb-accent: var(--accent, #bf4f12);
+  --acb-ok: var(--ok, #1f7a45);
+  --acb-danger: var(--danger, #b42d28);
+  --acb-accent-soft: color-mix(in srgb, var(--acb-accent) 12%, transparent);
+  --acb-ok-soft: color-mix(in srgb, var(--acb-ok) 12%, transparent);
+  --acb-danger-soft: color-mix(in srgb, var(--acb-danger) 10%, transparent);
+  --acb-shadow: 0 6px 18px rgba(24, 20, 16, 0.08);
+}
+
+/* Staged card border & status cue (keeps controls interactive) */
+.action-card.is-batch-staged {
+  border-color: color-mix(in srgb, var(--acb-accent) 62%, var(--acb-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--acb-accent) 28%, transparent), var(--acb-shadow);
+}
+
+.action-card.is-batch-staged-dismiss {
+  border-style: dashed;
+  border-color: var(--acb-border-strong);
+  box-shadow: none;
+  opacity: 0.88;
+}
+
+.action-card.is-batch-staged .action-card-status {
+  color: var(--acb-ok);
+  font-weight: 600;
+}
+
+.action-card.is-batch-staged-dismiss .action-card-status {
+  color: var(--acb-muted);
+}
+
+/* Chosen option inside a staged card */
+.action-card-opt.is-staged-choice,
+.action-card-check-opt.is-staged-choice {
+  border-color: var(--acb-accent);
+  background: var(--acb-accent-soft);
+  color: var(--acb-text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--acb-accent) 42%, transparent);
+}
+
+.action-card-opt.is-staged-choice::before {
+  content: "\2713";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--acb-accent);
+  color: #1c140e;
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+:root[data-theme="light"] .action-card-opt.is-staged-choice::before,
+body.theme-light .action-card-opt.is-staged-choice::before,
+body.light .action-card-opt.is-staged-choice::before {
+  color: #fffaf5;
+}
+
+/* Single combined batch submit bar */
+.action-card-batch-bar {
+  margin: 12px 0 16px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border: 1px solid var(--acb-border-strong);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--acb-surface) 0%, var(--acb-surface-2) 100%);
+  box-shadow: var(--acb-shadow);
+  color: var(--acb-text);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
+
+.action-card-batch-bar.is-ready {
+  border-color: color-mix(in srgb, var(--acb-ok) 58%, var(--acb-border-strong));
+}
+
+.action-card-batch-bar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.action-card-batch-count {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--acb-text);
+}
+
+.action-card-batch-bar.is-ready .action-card-batch-count {
+  color: var(--acb-ok);
+}
+
+.action-card-batch-status {
+  font-size: 11.5px;
+  color: var(--acb-muted);
+  line-height: 1.35;
+}
+
+.action-card-batch-status:empty {
+  display: none;
+}
+
+.action-card-batch-status.is-error {
+  color: var(--acb-danger);
+  font-weight: 600;
+}
+
+.action-card-batch-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.action-card-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--acb-border-strong);
+  padding: 7px 14px;
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.action-card-batch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.action-card-batch-clear {
+  background: transparent;
+  border-color: var(--acb-border);
+  color: var(--acb-muted);
+}
+
+.action-card-batch-clear:hover:not(:disabled) {
+  background: var(--acb-surface-2);
+  border-color: var(--acb-border-strong);
+  color: var(--acb-text);
+}
+
+.action-card-batch-submit {
+  background: var(--acb-accent-soft);
+  border-color: color-mix(in srgb, var(--acb-accent) 68%, var(--acb-border));
+  color: var(--acb-text);
+}
+
+.action-card-batch-submit:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--acb-accent) 26%, transparent);
+}
+
+.action-card-batch-submit.is-ready {
+  background: var(--acb-ok-soft);
+  border-color: color-mix(in srgb, var(--acb-ok) 68%, var(--acb-border));
+  color: var(--acb-ok);
+}
+
+.action-card-batch-submit.is-ready:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--acb-ok) 24%, transparent);
+}
+
+.action-card-batch-bar :focus-visible {
+  outline: 2px solid var(--acb-accent);
+  outline-offset: 2px;
+}
+
+/* Light triad explicit surface parity */
+:root[data-theme="light"] .action-card-batch-bar,
+body.theme-light .action-card-batch-bar,
+body.light .action-card-batch-bar {
+  background: linear-gradient(180deg, var(--acb-surface) 0%, var(--acb-surface-2) 100%);
+  border-color: var(--acb-border-strong);
+  color: var(--acb-text);
+}
+
+/* Tablet & mobile: stacked wrap + 44px touch targets */
+@media (max-width: 768px) {
+  .action-card-batch-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .action-card-batch-bar-meta {
+    flex: 0 0 auto;
+  }
+
+  .action-card-batch-bar-actions {
+    width: 100%;
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .action-card-batch-btn {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+
+  .action-card.is-batch-staged .action-card-opt {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action-card-batch-btn,
+  .action-card-opt.is-staged-choice,
+  .action-card-check-opt.is-staged-choice {
+    transition: none;
+  }
+}
