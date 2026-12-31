@@ -65,3 +65,18 @@ services:
         scope: RUN_TIME
         type: SECRET
         value: ""
+      # Founder Mode copy editing (wp-643.40). Populate both SECRET values in the
+      # DO Console; never commit real tokens. SITE_EDITOR_TOKEN gates
+      # /api/admin/copy-edit; GITHUB_EDITOR_TOKEN lets the publisher open PRs.
+      # GITHUB_REPO is the "owner/name" the copy publisher targets.
+      - key: SITE_EDITOR_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+      - key: GITHUB_EDITOR_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+      - key: GITHUB_REPO
+        scope: RUN_TIME
+        value: "dion-hagan/wolfepack"

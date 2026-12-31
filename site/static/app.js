@@ -1101,6 +1101,34 @@
     });
   }
 
+  // Founder Mode Phase 2 (wp-643.40): lazy copy-editor trigger — normal visitors
+  // never load /static/copy-editor.js. Activates only via ?edit=1 (sticky for the
+  // session), Ctrl/Cmd+Shift+E, or the __wolfepackEnableCopyEditor() bookmarklet.
+  function initCopyEditorLoader() {
+    var loaded = false;
+    function load() {
+      if (loaded) return;
+      loaded = true;
+      try { window.sessionStorage.setItem("wolfepack-copy-editor", "1"); } catch (_err) {}
+      var script = document.createElement("script");
+      script.src = "/static/copy-editor.js";
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+    window.__wolfepackEnableCopyEditor = load;
+    try {
+      if (window.sessionStorage.getItem("wolfepack-copy-editor") === "1") { load(); return; }
+    } catch (_err) {}
+    if (/[?&]edit=1(&|$)/.test(window.location.search)) load();
+    document.addEventListener("keydown", function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey &&
+          ev.key && ev.key.toLowerCase() === "e") {
+        ev.preventDefault();
+        load();
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initMobileNav();
@@ -1113,5 +1141,6 @@
     initSiteSearch();
     initFounderPawTooltip();
     initCommitTicker();
+    initCopyEditorLoader();
   });
 })();
