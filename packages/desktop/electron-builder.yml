@@ -60,4 +60,6 @@ nsis:
 
 publish:
   provider: github
+  owner: dion-hagan
+  repo: wolfepack
   releaseType: draft
