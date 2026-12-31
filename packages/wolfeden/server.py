@@ -144,6 +144,8 @@ import plugin_personas as _plugin_personas  # noqa: E402  # wp-3qi.14: GET /api/
 import plugin_compute_providers as _plugin_compute_providers  # noqa: E402  # wp-3qi.15: GET /api/plugins/compute-providers
 import plugin_guide_extensions as _plugin_guide_extensions  # noqa: E402  # wp-3qi.15: GET /api/plugins/guide-extensions
 import plugin_companion_cards as _plugin_companion_cards  # noqa: E402  # wp-3qi.15: GET /api/plugins/companion-cards*
+import plugin_jobs as _plugin_jobs  # noqa: E402  # wp-3qi.18: GET /api/plugins/jobs
+import onboarding_deps as _onboarding_deps  # noqa: E402  # wp-gwn.4: GET/POST/PATCH /api/onboarding/dependencies*
 import job_runner as _job_runner  # noqa: E402  # wp-4y0.75: Core SQLite WAL async job runner
 import job_routes as _job_routes  # noqa: E402  # wp-4y0.75: GET/POST /api/jobs* & SSE stream
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
@@ -25416,6 +25418,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _plugin_companion_cards.handle_get_plugin_companion_cards(self, path):
             return
+        if _plugin_jobs.handle_get_plugin_jobs(self, path):
+            return
+        if _onboarding_deps.handle_get_onboarding_deps(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if _job_routes.handle_get_jobs(self, path, query, parts=parts, srv=sys.modules[__name__]):
             return
         if path == "/pair" and len(parts) == 1:
@@ -27555,6 +27561,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             path, parts, query = self._route()
             if _onboarding.handle_patch_onboarding(self, path, parts, srv=sys.modules[__name__]):
                 return
+            if _onboarding_deps.handle_post_onboarding_deps(self, path, parts, srv=sys.modules[__name__]):
+                return
             if _remote_nodes_routes.handle_patch_remote_nodes(self, path, parts, srv=sys.modules[__name__]):  # wp-1j5.12
                 return
             if _queue_triage_routes.handle_patch_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):  # wp-06a.43
@@ -28606,6 +28614,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _remote_nodes_routes.handle_post_remote_nodes(self, path, parts, query, srv=sys.modules[__name__]):  # wp-1j5.12
             return
         if _job_routes.handle_post_jobs(self, path, parts=parts, srv=sys.modules[__name__]):
+            return
+        if _onboarding_deps.handle_post_onboarding_deps(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:

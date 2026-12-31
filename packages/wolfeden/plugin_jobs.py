@@ -84,7 +84,9 @@ __all__ = [
     "default_bridge",
     "default_plugin_host",
     "set_default_plugin_host",
+    "default_health_fn",
     "default_rpc_invoker",
+    "wire_default_plugin_jobs",
     "make_job_key",
     "discover_plugin_jobs",
     "handle_get_plugin_jobs",
@@ -535,6 +537,24 @@ def set_default_plugin_host(host: Any) -> None:
         _default_host = host
 
 
+def default_health_fn(plugin_id: str) -> str:
+    """Query :func:`default_plugin_host` for *plugin_id*'s health state.
+
+    Matches :meth:`plugin_host.PluginHost.health` (returns a ``PluginHealth``
+    with ``.state``). Fails open to :data:`HEALTH_OK` when the host or plugin
+    lookup is unavailable, mirroring :meth:`PluginJobBridge.plugin_health`.
+    """
+    try:
+        health = default_plugin_host().health(plugin_id)
+    except Exception:  # noqa: BLE001 - fail open when host/plugin lookup is unavailable
+        return HEALTH_OK
+    state = getattr(health, "state", None)
+    if state is None and isinstance(health, dict):
+        state = health.get("state")
+    text = str(state or "").strip()
+    return text or HEALTH_OK
+
+
 def default_rpc_invoker(
     plugin_id: str,
     method: str,
@@ -868,8 +888,22 @@ def default_bridge() -> PluginJobBridge:
     if _default_bridge is None:
         with _default_bridge_lock:
             if _default_bridge is None:
-                _default_bridge = PluginJobBridge(discovery=discover_plugin_jobs())
+                _default_bridge = PluginJobBridge(
+                    discovery=discover_plugin_jobs(),
+                    health_fn=default_health_fn,
+                )
     return _default_bridge
+
+
+def wire_default_plugin_jobs(runner: Any = None) -> PluginJobBridge:
+    """Idempotently attach :func:`default_bridge` to *runner* (or default runner)."""
+    bridge = default_bridge()
+    target = runner if runner is not None else job_runner.get_default_job_runner()
+    try:
+        bridge.attach(target, overwrite=False)
+    except job_runner.JobConflict:
+        pass
+    return bridge
 
 
 def handle_get_plugin_jobs(
