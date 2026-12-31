@@ -12,17 +12,24 @@ Delegated from ``server.py`` (Monolith Freeze safe):
   30d sliding / 90d-cap refresh tokens with replay detection. Exempt from H9 /
   LAN Hub gate (4 KB body cap, DEMO_MODE 403).
 - ``GET  /api/mobile/me`` — Authenticated mobile device self-check.
+- ``POST /api/mobile/me/revoke`` — Self-service device unlink (Read-only OR
+  Operator); requires ``{"confirm": true}``, clears notification prefs, and
+  immediately invalidates session + refresh tokens.
 - ``GET  /api/mobile/devices`` — Human/CEO only; inventory + last 20 audit events.
 - ``GET  /api/mobile/devices/audit`` — Human/CEO only; filtered audit log tail.
 - ``POST /api/mobile/devices/<device_id>/scope`` — Human/CEO only; 24h Operator
   opt-in or immediate downgrade back to Read-only.
 - ``POST /api/mobile/devices/<device_id>/revoke`` — Human/CEO only; requires
   exact case-sensitive ``confirm_label``.
+- ``POST /api/mobile/devices/revoke-all`` — Human/CEO only emergency kill
+  switch; requires exact case-sensitive ``confirm_text == "REVOKE ALL DEVICES"``.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import sys
 from typing import Any
 
 import lan_devices as _lan_devices
@@ -32,6 +39,7 @@ import mobile_companion as _mobile_companion
 MAX_PAIR_ACCEPT_BODY_BYTES = 4096
 MAX_REFRESH_BODY_BYTES = 4096
 MOBILE_DEVICE_TOKEN_HEADER = "X-WolfeDen-Device-Token"
+REVOKE_ALL_CONFIRM_TEXT = "REVOKE ALL DEVICES"
 
 __all__ = [
     "authenticate_and_authorize_mobile_request",
@@ -104,6 +112,8 @@ def authenticate_and_authorize_mobile_request(
     method: str,
     path: str,
     parts: list[str],
+    *,
+    srv: Any = None,
 ) -> bool | None:
     """Authenticate and authorize incoming mobile device bearer requests.
 
@@ -157,6 +167,55 @@ def authenticate_and_authorize_mobile_request(
                 "effective_scopes": eff_scopes,
                 "operator_expires_at": claims.get("operator_expires_at"),
                 "tier3_grantable": False,
+            },
+        )
+        return False
+
+    # Self-service device unlink (App Store Guideline 5.1.1(v)):
+    # allowed for ANY authenticated mobile device (Read-only OR Operator).
+    if m == "POST" and path == "/api/mobile/me/revoke" and len(parts) == 4:
+        srv_mod = srv
+        if srv_mod is None:
+            srv_mod = sys.modules.get(type(handler).__module__) or sys.modules.get("server")
+        if _demo_refusal(handler, srv_mod, drain_body=True):
+            return False
+        payload, err = _read_bounded_json(handler, MAX_REFRESH_BODY_BYTES)
+        if err or payload is None:
+            return False
+        if payload.get("confirm") is not True:
+            handler._json(
+                400,
+                {
+                    "ok": False,
+                    "error": "confirm_required",
+                    "code": "confirm_required",
+                    "message": 'Request body must include {"confirm": true} to unlink this device.',
+                },
+            )
+            return False
+        res = reg.self_revoke_device(dev_id)
+        if not res.get("ok"):
+            status_code = 404 if res.get("code") == "device_not_found" else 400
+            handler._json(
+                status_code,
+                {
+                    "ok": False,
+                    "error": res.get("error") or "revoke_failed",
+                    "code": res.get("code") or "revoke_failed",
+                },
+            )
+            return False
+        try:
+            _mobile_companion.get_notification_prefs_store().clear(dev_id)
+        except Exception:
+            pass
+        handler._json(
+            200,
+            {
+                "ok": True,
+                "revoked": True,
+                "device_id": dev_id,
+                "revoked_by": "self",
             },
         )
         return False
@@ -603,6 +662,67 @@ def handle_post_mobile_devices(
             confirm=payload.get("confirm", False),
         )
         handler._json(status, body)
+        return True
+
+    if path == "/api/mobile/me/revoke" and len(parts) == 4:
+        if _demo_refusal(handler, srv, drain_body=True):
+            return True
+        _drain_if_mutating(handler, "POST")
+        handler._json(
+            401,
+            {
+                "ok": False,
+                "error": "mobile_device_required",
+                "code": "mobile_device_required",
+                "message": "Self-service device unlink requires an authenticated mobile device token.",
+            },
+        )
+        return True
+
+    if path == "/api/mobile/devices/revoke-all" and len(parts) == 4:
+        if _demo_refusal(handler, srv, drain_body=True):
+            return True
+        caller = _require_human(
+            handler,
+            "Emergency revocation of all mobile devices is restricted to Human/CEO",
+            drain_body=True,
+        )
+        if caller is None:
+            return True
+        payload, err = _read_bounded_json(handler, MAX_REFRESH_BODY_BYTES)
+        if err or payload is None:
+            return True
+        confirm_text = payload.get("confirm_text")
+        if not isinstance(confirm_text, str) or not hmac.compare_digest(
+            confirm_text.encode("utf-8"), REVOKE_ALL_CONFIRM_TEXT.encode("utf-8")
+        ):
+            handler._json(
+                400,
+                {
+                    "ok": False,
+                    "error": "confirm_required",
+                    "code": "confirm_required",
+                    "message": f'Type "{REVOKE_ALL_CONFIRM_TEXT}" exactly (case-sensitive) to revoke all devices.',
+                },
+            )
+            return True
+        reg = _lan_devices.get_registry()
+        reason = str(payload.get("reason") or "emergency_revoke_all").strip() or "emergency_revoke_all"
+        res = reg.revoke_all_devices(actor="human", reason=reason)
+        try:
+            _mobile_companion.get_notification_prefs_store().clear_devices(
+                res.get("revoked_device_ids") or []
+            )
+        except Exception:
+            pass
+        handler._json(
+            200,
+            {
+                "ok": True,
+                "revoked_count": res["revoked_count"],
+                "revoked_device_ids": res["revoked_device_ids"],
+            },
+        )
         return True
 
     if (

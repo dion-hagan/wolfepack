@@ -521,6 +521,97 @@ body {
   color: var(--muted);
 }
 
+/* Device & Privacy sheet (wp-kzl.5) */
+.mc-privacy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.mc-privacy-summary {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.mc-privacy-summary-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.mc-privacy-device-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.mc-privacy-device-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mc-privacy-device-label {
+  font-size: 15px;
+  color: var(--text);
+}
+
+.mc-privacy-confirm {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ctx-danger-border);
+  background: var(--ctx-danger-bg);
+}
+
+.mc-privacy-confirm-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ctx-danger-fg);
+}
+
+.mc-privacy-status {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ctx-ok-border);
+}
+
+.mc-privacy-status-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.mc-privacy-status-desc {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.mc-privacy-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ctx-danger-fg);
+}
+
+.mc-btn-danger {
+  border-color: var(--ctx-danger-border);
+  background: var(--ctx-danger-bg);
+  color: var(--ctx-danger-fg);
+}
+
+.mc-btn-danger:hover {
+  border-color: var(--ctx-danger-fg);
+}
+
+.mc-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* Focus visibility */
 :focus-visible {
   outline: 2px solid var(--accent);
