@@ -1,6 +1,6 @@
 {
   "name": "wolfeden-desktop",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Thin Electron desktop shell for WolfeDen (delegates supervision to howl den serve)",
   "private": true,
   "license": "MIT",
