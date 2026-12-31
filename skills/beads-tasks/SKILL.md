@@ -239,12 +239,27 @@ The show page never rewrites a bead's id, title, or `Bead: <id>` conventions; it
 read-mostly and only mutates the description checkbox boxes (or status via Close /
 Reopen) as above.
 
-## Bead Attachments & Progression Story (`scripts/bead-attach.py`)
+## Bead Document Attachments (Mandatory) & Progression Story (`scripts/bead-attach.py`)
 
-Every bead can carry deliverables (mockups, design specs, audit reports, device
-screenshots, diffs, diagrams) in a per-project sidecar store, and the show page's
-timeline (`wolfeden.story[]`) interleaves them with status, notes and PR/CI events in
-progression-stage order. Attach and list them zero-token from any session:
+Every Bead MUST carry its important `.html` and `.md` context documents (reports, design
+docs, specs, audits, mockups, retros, and major updates) in the per-project sidecar
+store so opening the Bead in `#beadShowView` lists every deliverable in its
+**Attachment Gallery** and **Progression Story** (`wolfeden.story[]`, interleaved with
+status, notes, and PR/CI events) with one-click **full-screen preview**.
+
+### What belongs attached vs. excluded
+
+- **Attach (required):** important `.html` and `.md` deliverables — reports, design
+  docs, specs, audits, mockups, retros, and major updates — plus curated HTML cards
+  tagged `html report`, `html update`, `html spec`, `html summary`, `html mockup`,
+  `html design`, or `html audit`. Screenshots, diffs, and diagrams are also supported.
+- **Exclude:** routine status cards, Pulse checkpoint cards, and plain untagged
+  ` ```html ` rollups or routine summaries.
+- **Delegation rule:** Alphas and Betas include this attachment requirement in every
+  Beta, Pup, and reviewer assignment and resume brief (Pups report doc paths clearly
+  in their completion summary; Alphas/Betas run `bead-attach.py`).
+
+### Attach, list, and zero-token backfill
 
 ```bash
 # List a bead's attachments (id, kind, stage, title, mime, size, storage mode)
@@ -256,8 +271,18 @@ python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --file mockups/la
 # Attach file bytes or inline text as a durable snapshot
 python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --inline-file shot.png --kind screenshot --stage verification
 python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --content '<!doctype html>...' --kind design --title 'Spec v2' --dedupe
+
+# Zero-token discovery & backfill of referenced .html/.md docs (always --dry-run first)
+python <wolfepack-path>/scripts/bead-attach.py --scan-refs --dry-run
+python <wolfepack-path>/scripts/bead-attach.py --scan-refs --bead wp-ew5.3
 ```
 
+- **Pointer vs. snapshot:** `--file` stores a live workspace **pointer** (fence-checked
+  server-side on every read; deleting the attachment never touches the file on disk).
+  `--inline-file` and `--content` store a durable **snapshot** (base64/text bytes,
+  deduplicated with `--dedupe` on sha256 match).
+- **`--scan-refs` backfill:** use `--scan-refs` for zero-token discovery/backfill of
+  referenced docs; always preview with `--dry-run` before attaching.
 - Env (CLI flags override): `WOLFEDEN_URL`, `WOLFEDEN_THREAD_TOKEN` (Bearer — never
   printed), `WOLFEDEN_PROJECT_ID`, `WOLFEDEN_THREAD_ID`.
 - `--kind`: `mockup|design|report|screenshot|diff|diagram|other` (server default `doc`);
@@ -270,10 +295,19 @@ python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --content '<!doct
   `Content-Security-Policy: sandbox`), `DELETE /api/beads/<id>/attachments/<att_id>`
   (never touches a pointer's workspace file).
 
+### Viewing attached docs full-screen (`#beadShowView`)
+
+Open any Bead (`#bead=<bead-id>` or click a card/row in the Tasks cockpit) to inspect
+its **Attachment Gallery** and **Progression Story** timeline inside `#beadShowView`,
+where HTML/SVG reports, specs, mockups, and Markdown docs open in one-click full-screen
+preview.
+
 **Curated deliverable auto-capture.** Fenced blocks tagged `html mockup`,
-`html design` or `html audit` (case-insensitive) in thread output are captured onto
-the bead as sha256-deduped `text/html` snapshots by
+`html design` or `html audit` (case-insensitive) in thread output are currently
+auto-captured onto the bead as sha256-deduped `text/html` snapshots by
 `beads_attachments.capture_curated_deliverables_from_text` (kinds mockup/design/report,
-`source.origin="auto_capture"`). Plain ` ```html ` status rollups, Pulse cards and
-routine summaries are **never** captured — the tag is the explicit curation signal
-(the same tags the Visual Output Inbox uses; see `skills/wolfeden-cards-and-fleet/SKILL.md`).
+`source.origin="auto_capture"`). Attach other curated deliverables (`html report`,
+`html update`, `html spec`, `html summary`, and `.md` docs) explicitly with
+`scripts/bead-attach.py`. Plain ` ```html ` status rollups, Pulse cards and routine
+summaries are **never** auto-captured — the curation rule keeps the Visual Output Inbox
+and the Bead story high-signal (see `skills/wolfeden-cards-and-fleet/SKILL.md`).

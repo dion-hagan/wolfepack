@@ -192,15 +192,23 @@ WolfeDen's **Visual Output Inbox** curates HTML and SVG cards by default so the 
 
 ### Bead deliverable auto-capture (`wp-ew5.3`)
 
-The `html mockup` / `html design` / `html audit` fence tags above double as the
-**curated deliverable** signal for Beads: `beads_attachments.capture_curated_deliverables_from_text()`
-captures exactly those tagged blocks from thread output onto the bead's progression
-story as sha256-deduped `text/html` snapshots (kinds mockup/design/report,
-`source.origin="auto_capture"`; re-scans and repeated turns never duplicate), and
-`scripts/bead-attach.py` is the explicit attach/list CLI (see
-`skills/beads-tasks/SKILL.md`). Untagged plain ` ```html ` status rollups, Pulse cards
-and routine summaries are **never** auto-captured — inbox curation and the bead story
-stay high-signal.
+Curated HTML deliverable cards (`html report`, `html update`, `html spec`,
+`html summary`, `html mockup`, `html design`, and `html audit`) belong attached to
+their owning Bead so `#beadShowView` provides one-click full-screen preview.
+
+- **Auto-capture:** `beads_attachments.capture_curated_deliverables_from_text()`
+  currently captures `html mockup` / `html design` / `html audit` fenced blocks from
+  thread output onto the bead's progression story as sha256-deduped `text/html`
+  snapshots (kinds mockup/design/report, `source.origin="auto_capture"`; re-scans and
+  repeated turns never duplicate).
+- **Explicit attach & backfill:** attach `html report`, `html update`, `html spec`,
+  `html summary`, and important `.md`/`.html` docs using
+  `python <wolfepack-path>/scripts/bead-attach.py` (pointer via `--file`, snapshot via
+  `--inline-file`/`--content`, or zero-token backfill via `--scan-refs` with
+  `--dry-run` first; see `skills/beads-tasks/SKILL.md`).
+- **Excluded:** routine status rollups, plain untagged ` ```html ` status cards, and
+  Pulse cards are **never** auto-captured and stay excluded from Bead attachments —
+  keeping both the Visual Output Inbox and the Bead story high-signal.
 
 ## 4. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 

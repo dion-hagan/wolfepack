@@ -75,6 +75,7 @@ That fans out skills and these rules to Claude Code (`~/.claude/rules/wolfepack-
 - **Zero orphaned Beads:** attach every non-epic Bead to an Initiative (`issue_type="epic"`, label `initiative`) via `--parent`, `bd dep add <bead-id> <epic-id> --type parent-child`, or `PATCH /api/beads/<id>`. Keep Initiative status synced with children.
 - **Lifecycle & health:** move cleanly through `open -> in_progress -> blocked -> closed`; encode dependencies with `bd dep add`; check `GET /api/cockpit/health`. Full guide: `skills/beads-tasks/SKILL.md`.
 - **Drain & audit before going idle (Alphas):** check unread inbox (`GET /api/projects/<slug-or-id>/bridge/inbox?status=unread`), `bd ready --json`, and Initiative hygiene. Use **3:1 P1:P2** fair drain (P0 preempts), review untouched P2s `>48h`, keep active non-blocked P1s `<=8`/project, avoid unmounted assignees, and reuse idle named Betas via `/clear` with `cwd`.
+- **Bead Document Attachments:** attach every important `.html`/`.md` doc (reports, designs, specs, audits, mockups, retros, updates) to its Bead via `python <wolfepack-path>/scripts/bead-attach.py` (or `--scan-refs` backfill) so `#beadShowView` offers one-click full-screen preview. Curated tags (`html report`, `html update`, `html spec`, `html summary`, `html mockup`, `html design`, `html audit`) belong attached; exclude routine status/Pulse cards. Include this in every Beta/Pup/reviewer brief and resume.
 
 ## 10. WolfeDen Cards, Global TZ Default, Fleet Guardrails, Janitor & File Preview
 
