@@ -310,6 +310,9 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     for required in (
         "Dion Hagan",
         "Hi, I&rsquo;m <strong>Dion Hagan</strong>",
+        "Computer Science at Harvard",
+        "Harvard CS",
+        "Founder, WolfePack &middot; Harvard CS &middot; Ex-Airbnb CI/CD &amp; DLC",
         "Why I Built the <em>Agent Development Lifecycle</em>",
         "taught me one",
         "When I spearheaded the",
@@ -369,12 +372,14 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     search_index = json.loads((built_dist / "search-index.json").read_text(encoding="utf-8"))
     founder_idx = next(e for e in search_index["entries"] if e["route"] == FOUNDER_ROUTE)
     founder_idx_blob = json.dumps(founder_idx, ensure_ascii=False)
-    for term in ("Dion Hagan", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
+    for term in ("Dion Hagan", "Harvard", "Computer Science at Harvard", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
         assert term in founder_idx_blob, f"Missing {term!r} in search-index.json /founder entry"
     assert "Dion Hagan's" not in founder_idx_blob
     assert "Hi, I'm Dion Hagan" in founder_idx["summary"]
+    assert "Computer Science at Harvard" in founder_idx["summary"]
     assert "my eight years" in founder_idx["summary"]
-    assert "I spent eight years" in founder_idx["body"]
+    assert "I studied Computer Science at Harvard" in founder_idx["body"]
+    assert "I spent eight years" not in founder_idx["body"]
 
     # The single external Forbes link opens safely in a new tab
     forbes_at = founder_html.index(FORBES_FOUNDER_ARTICLE_URL)
@@ -570,16 +575,81 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
     assert "63 RTX 5090 runs" in landing_html
     assert "ex-industry builders, indie hackers, and local pioneers" in landing_html
 
-    # wp-643.31: WolfePack-owned voice on /, toned-down Morley framing
+    # wp-643.35: zero occurrences of "manifesto" on / and in nav/footer across all pages
+    assert "manifesto" not in landing_html.lower(), (
+        "Landing page must contain zero occurrences of 'manifesto'"
+    )
+    for html_file in built_dist.rglob("*.html"):
+        page_text = html_file.read_text(encoding="utf-8")
+        if '<header class="site-header"' in page_text:
+            header_chunk = page_text[
+                page_text.index('<header class="site-header"') : page_text.index("</header>")
+            ]
+            assert "manifesto" not in header_chunk.lower(), (
+                f"Header nav still contains 'manifesto' in {html_file}"
+            )
+        if '<footer class="site-footer"' in page_text:
+            footer_chunk = page_text[
+                page_text.index('<footer class="site-footer"') : page_text.index("</footer>")
+            ]
+            assert "manifesto" not in footer_chunk.lower(), (
+                f"Footer nav still contains 'manifesto' in {html_file}"
+            )
+
+    # wp-643.35: What / Why / How populist structure + electricity metaphor + preserved voice
     for required_copy in (
-        "The Local-First Thesis",
-        "Four Principles We Build By",
-        "01 // The Local-First Thesis",
-        "Kindred Reading",
-        "02 // Four Principles We Build By",
+        "01 // What WolfePack Is",
+        "02 // Why Local-First Matters",
+        "03 // How WolfePack Works",
         "04 // From Local Harness to Agent OS",
+        "05 // Updated Architecture &amp; Beta Nuances",
+        "06 // Proof Over Hype",
+        "07 // Join the Sovereign Builder Community",
+        "Kindred Reading",
+        "Would you still pay a utility company for electricity if you had solar panels, batteries, and a generator sitting in your garage?",
+        "Run everyday work on your own power",
+        "Rent the grid for heavy surges",
+        "Never let three utilities outlaw home solar",
+        "Which Best Describes You?",
     ):
         assert required_copy in landing_html, f"Missing expected / copy: {required_copy!r}"
+
+    # wp-643.35: dotted-amber .term tooltips (shell container + all 7 terms)
+    assert '<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>' in landing_html
+    expected_terms = (
+        "sovereignty",
+        "frontier cloud",
+        "open-weight",
+        "tokens",
+        "harness",
+        "Agent OS",
+        "local silicon",
+    )
+    found_terms = set(re.findall(r'<button[^>]*class="term"[^>]*data-term="([^"]+)"', landing_html))
+    for term in expected_terms:
+        assert term in found_terms, f"Missing .term tooltip button for {term!r}"
+    for term_href in re.findall(r'<button[^>]*class="term"[^>]*data-href="([^"]+)"', landing_html):
+        target_file = built_dist / term_href.lstrip("/") / "index.html"
+        assert target_file.is_file(), f"Broken .term data-href target: {term_href}"
+
+    # wp-643.35: interactive #user-stories tabs (4 accessible tabs + 4 panels)
+    assert 'id="user-stories"' in landing_html
+    assert 'role="tablist"' in landing_html
+    story_tabs = re.findall(r'<button[^>]*role="tab"[^>]*id="([^"]+)"', landing_html)
+    story_panels = re.findall(r'<div[^>]*role="tabpanel"[^>]*id="([^"]+)"', landing_html)
+    assert len(story_tabs) == 4, f"Expected 4 user-story tabs, got {story_tabs}"
+    assert len(story_panels) == 4, f"Expected 4 user-story panels, got {story_panels}"
+    for persona_copy in (
+        "Never used AI",
+        "Dabbled with ChatGPT or Claude",
+        "Running a simple agent setup",
+        "Building my own AI harness",
+        "Where you are today",
+        "What you can do with WolfePack",
+        "Your first 5 minutes",
+    ):
+        assert persona_copy in landing_html, f"Missing user-story copy: {persona_copy!r}"
+
     for old_framing in (
         "Synthesizing Graham",
         "Who Graham Morley Is",
@@ -1451,7 +1521,7 @@ def test_commit_ticker_webhook_auth_dedupe_privacy_and_monotonic_seed(
     higher_dist.mkdir()
     (higher_dist / "index.html").write_text("<html></html>", encoding="utf-8")
     (higher_dist / "ticker-seed.json").write_text(
-        json.dumps({"count": base_count + 50, "since_iso": "2026-12-17T04:17:32Z", "last_ship_at": "2026-12-31T00:00:00Z"}),
+        json.dumps({"count": base_count + 50, "since_iso": "2026-12-17T04:17:32Z", "last_ship_at": "2099-01-01T00:00:00Z"}),
         encoding="utf-8",
     )
     srv_high, base_high, _ = _start_server(higher_dist, db_path)
@@ -1460,7 +1530,7 @@ def test_commit_ticker_webhook_auth_dedupe_privacy_and_monotonic_seed(
         assert st == 200
         data_high = json.loads(raw.decode("utf-8"))
         assert data_high["count"] == base_count + 50
-        assert data_high["last_ship_at"] == "2026-12-31T00:00:00Z"
+        assert data_high["last_ship_at"] == "2099-01-01T00:00:00Z"
     finally:
         srv_high.shutdown()
         srv_high.server_close()
