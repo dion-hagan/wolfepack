@@ -699,6 +699,14 @@ def _prepend_alpha_standing_rule(prompt, tier):
     return _ALPHA_STANDING_RULE_NOTICE + "\n\n" + text
 
 
+_INTERACTIVE_ACTION_CARD_DIRECTIVE = (
+    "Interactive cards: whenever asking the human to pick options, approve a plan, or decide, emit a fenced ```action-card JSON block; "
+    'NEVER emit plain-text "Reply with 1, 2, or 3" menus.\n'
+    'Minimal schema: {"id":"...","title":"...","options":[{"label":"...","value":"..."}]} '
+    '(add "tier":"tier3" for secrets/money/destructive/human-only gates).'
+)
+
+
 def _build_project_seat_preamble(proj, alpha_obj):
     """Frame the Project Lead Alpha Seat for one project-scoped Alpha thread.
 
@@ -740,6 +748,7 @@ def _build_project_seat_preamble(proj, alpha_obj):
         "This seat is scoped strictly to this project: coordinate only this project's threads, "
         "Pups and memory, and never leak memory, threads or context across projects."
     )
+    lines.append(_INTERACTIVE_ACTION_CARD_DIRECTIVE)
     return "\n".join(lines).replace("@", "(at)")
 
 
@@ -1266,6 +1275,7 @@ def _build_den_lead_seat_preamble(den_lead, alpha_obj):
         "Never spawn headless native subagents (invoke_subagent) or raw CLIs for one-off auditors, researchers, or reviewers; "
         "launch tracked read-only children via POST http://127.0.0.1:4100/api/runs/launch with parent_id=$WOLFEDEN_THREAD_ID, "
         "permission_mode='plan', tier='pup', omitting project_id (or 'den').",
+        _INTERACTIVE_ACTION_CARD_DIRECTIVE,
     ]
     return "\n".join(lines).replace("@", "(at)")
 
