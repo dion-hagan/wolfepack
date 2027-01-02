@@ -307,16 +307,35 @@ class TestBrowserBrokerAT2StreamingAndTakeover(_HermeticBrokerTestCase):
                 self.broker.execute_action(sid, "navigate", {"url": bad_url}, thread_id="thr_1")
             self.assertEqual(ctx.exception.code, "url_scheme_forbidden")
 
-        # Password redaction in a11y_snapshot & extract_text
+        # Password redaction in a11y_snapshot & extract_text (F2 auto-pauses after each on password DOM)
         drv.set_field_meta("#pw", field_type="password", value="Hunter2Secret!")
         snap = self.broker.execute_action(sid, "a11y_snapshot", {}, thread_id="thr_1")
-        txt = self.broker.execute_action(sid, "extract_text", {}, thread_id="thr_1")
+        self.assertTrue(snap.get("auto_paused"))
         self.assertNotIn("Hunter2Secret!", json.dumps(snap))
         self.assertIn("[REDACTED_SECRET]", json.dumps(snap))
+
+        sess_txt = self.broker.start_session(
+            "prof_sec",
+            initial_url="https://shop.example.test/",
+            thread_id="thr_1",
+        )
+        sid_txt = sess_txt["session_id"]
+        drv_txt = self.created_drivers[-1]
+        drv_txt.set_field_meta("#pw", field_type="password", value="Hunter2Secret!")
+        txt = self.broker.execute_action(sid_txt, "extract_text", {}, thread_id="thr_1")
+        self.assertTrue(txt.get("auto_paused"))
         self.assertNotIn("Hunter2Secret!", txt["text"])
         self.assertIn("[REDACTED_SECRET]", txt["text"])
+        self.broker.cancel_session(sid_txt)
 
-        # Policy hook pause_approval blocks further agent calls
+        # Policy hook pause_approval blocks further agent calls (use clean non-auth session)
+        sess_hook = self.broker.start_session(
+            "prof_sec",
+            initial_url="https://shop.example.test/",
+            thread_id="thr_1",
+        )
+        sid_hook = sess_hook["session_id"]
+
         def _hook(_sess: dict, action: str, params: dict) -> dict:
             if action == "click" and params.get("selector") == "#buy-now":
                 return {"decision": "pause_approval", "reason": "checkout", "approval_id": "apr_1"}
@@ -324,13 +343,14 @@ class TestBrowserBrokerAT2StreamingAndTakeover(_HermeticBrokerTestCase):
 
         self.broker.set_policy_hook(_hook)
         with self.assertRaises(bb.BrowserConflictError) as ctx:
-            self.broker.execute_action(sid, "click", {"selector": "#buy-now"}, thread_id="thr_1")
+            self.broker.execute_action(sid_hook, "click", {"selector": "#buy-now"}, thread_id="thr_1")
         self.assertEqual(ctx.exception.code, "browser_approval_pending")
-        self.assertEqual(self.broker.get_session(sid)["state"], bb.STATE_PAUSED_APPROVAL)
+        self.assertEqual(self.broker.get_session(sid_hook)["state"], bb.STATE_PAUSED_APPROVAL)
 
         with self.assertRaises(bb.BrowserConflictError) as ctx:
-            self.broker.execute_action(sid, "scroll", {"dy": 100}, thread_id="thr_1")
+            self.broker.execute_action(sid_hook, "scroll", {"dy": 100}, thread_id="thr_1")
         self.assertEqual(ctx.exception.code, "browser_approval_pending")
+        self.broker.cancel_session(sid_hook)
 
 
 class TestBrowserBrokerAT3LifecycleAndLimits(_HermeticBrokerTestCase):
@@ -440,6 +460,19 @@ class _MockStoreHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/secret-field":
+            body = (
+                b"<html><title>Account Field</title><body>"
+                b"<button id='blur-btn' type='button' style='position:fixed;left:20px;top:12px;width:120px;height:32px'>Public note</button>"
+                b"<a id='done-link' href='/check' style='position:fixed;left:20px;top:60px;width:120px;height:28px'>Continue</a>"
+                b"<input id='pw' type='password' value='TopSecret999!' style='position:fixed;left:20px;top:110px' autofocus />"
+                b"</body></html>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -501,12 +534,46 @@ class TestPlaywrightChromiumSmoke(unittest.TestCase):
                 txt = broker.execute_action(s2["session_id"], "extract_text")
                 self.assertIn("STATUS:IN", txt["text"])
 
-                # Sensitive field redaction & resume guard
-                broker.execute_action(s2["session_id"], "navigate", {"url": f"{base_url}/password"})
-                pw_txt = broker.execute_action(s2["session_id"], "extract_text")
+                # Stage 2 Tier-3 guard intercepts /password account-security navigation
+                with self.assertRaises(bb.BrowserConflictError) as pw_ctx:
+                    broker.execute_action(s2["session_id"], "navigate", {"url": f"{base_url}/password"})
+                self.assertEqual(pw_ctx.exception.code, "browser_approval_pending")
+                broker.cancel_session(s2["session_id"])
+
+                # Session 3: sensitive password input triggers T4 auto-pause, blocks resume while focused, & never leaks value
+                s3 = broker.start_session("pw_smoke", initial_url=f"{base_url}/check")
+                nav_secret = broker.execute_action(s3["session_id"], "navigate", {"url": f"{base_url}/secret-field"})
+                self.assertEqual(nav_secret.get("state"), bb.STATE_HUMAN_TAKEOVER)
+                self.assertEqual(broker.get_session(s3["session_id"])["state"], bb.STATE_HUMAN_TAKEOVER)
+                self.assertNotIn("TopSecret999!", json.dumps(nav_secret))
+                # Resume refuses while autofocused password field still holds focus
+                with self.assertRaises(bb.BrowserConflictError) as foc_ctx:
+                    broker.resume_agent(s3["session_id"], actor_tier="human")
+                self.assertEqual(foc_ctx.exception.code, "browser_sensitive_field_focused")
+                # Blur focus via human click on non-sensitive button:
+                # F1 still refuses resume while the password/auth page remains active.
+                broker.forward_human_input(s3["session_id"], {"type": "click", "x": 40, "y": 28})
+                with self.assertRaises(bb.BrowserConflictError) as auth_ctx:
+                    broker.resume_agent(s3["session_id"], actor_tier="human")
+                self.assertEqual(auth_ctx.exception.code, "browser_auth_page_active")
+
+                # Human navigates away by clicking the link to /check; resume now succeeds
+                broker.forward_human_input(s3["session_id"], {"type": "click", "x": 40, "y": 68})
+                import time as _time
+                deadline = _time.monotonic() + 5.0
+                sess_obj = broker._sessions[s3["session_id"]]
+                while _time.monotonic() < deadline:
+                    sigs = sess_obj.driver.get_page_signals()
+                    if "/check" in str(sigs.get("url") or ""):
+                        break
+                    _time.sleep(0.05)
+
+                broker.resume_agent(s3["session_id"], actor_tier="human")
+                pw_txt = broker.execute_action(s3["session_id"], "extract_text")
+                self.assertIn("STATUS:IN", pw_txt["text"])
                 self.assertNotIn("TopSecret999!", pw_txt["text"])
 
-                broker.cancel_session(s2["session_id"])
+                broker.cancel_session(s3["session_id"])
                 profile_data_dir = tmp_path / "profiles" / "pw_smoke" / "user-data"
                 leftover = bb._find_chromium_pids_for_profile(profile_data_dir)
                 self.assertEqual(leftover, [])

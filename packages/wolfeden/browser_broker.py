@@ -28,6 +28,12 @@ from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+try:
+    from . import browser_policy, browser_scrubber
+except ImportError:  # pragma: no cover - flat sys.path import used by standalone tests
+    import browser_policy  # type: ignore[no-redef]
+    import browser_scrubber  # type: ignore[no-redef]
+
 
 # ---------------------------------------------------------------------------
 # Public constants & exceptions
@@ -603,6 +609,10 @@ class InMemoryFakeDriver:
         self._cookies: dict[str, str] = {}
         self._storage: dict[str, str] = {}
         self._inputs: dict[str, dict[str, str]] = {}
+        self._page_title_override: str | None = None
+        self._page_text_override: str | None = None
+        self._page_a11y_override: list[dict[str, Any]] | None = None
+        self._egress_checker: Callable[[str], tuple[bool, str, str]] | None = None
         self._on_frame: Callable[[bytes, int, int], None] | None = None
         self.width: int = DEFAULT_VIEWPORT_WIDTH
         self.height: int = DEFAULT_VIEWPORT_HEIGHT
@@ -666,6 +676,43 @@ class InMemoryFakeDriver:
     def set_field_meta(self, selector: str, *, field_type: str = "text", value: str = "") -> None:
         with self._lock:
             self._inputs[str(selector)] = {"type": field_type, "value": value}
+
+    def set_page_content(
+        self,
+        *,
+        title: str | None = None,
+        text: str | None = None,
+        a11y: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Test helper to inject simulated DOM/a11y content for security tests."""
+        with self._lock:
+            self._page_title_override = title
+            self._page_text_override = text
+            self._page_a11y_override = list(a11y) if a11y is not None else None
+
+    def set_egress_checker(self, checker: Callable[[str], tuple[bool, str, str]] | None) -> None:
+        with self._lock:
+            self._egress_checker = checker
+
+    def get_page_signals(self) -> dict[str, Any]:
+        with self._lock:
+            title = self._page_title_override if self._page_title_override is not None else self.title
+            parts: list[str] = []
+            if self._page_text_override is not None:
+                parts.append(self._page_text_override)
+            nodes: list[dict[str, Any]] = []
+            if self._page_a11y_override is not None:
+                nodes.extend(dict(n) for n in self._page_a11y_override if isinstance(n, dict))
+            for sel, meta in self._inputs.items():
+                ftype = meta.get("type", "text").lower()
+                if ftype in ("password", "one-time-code"):
+                    nodes.append({"role": "textbox", "selector": sel, "type": ftype, "value": _REDACTED_SECRET})
+            return {
+                "url": self.url,
+                "title": title,
+                "text": "\n".join(parts),
+                "a11y": nodes,
+            }
 
     # BrowserDriver protocol
     def start(
@@ -737,6 +784,15 @@ class InMemoryFakeDriver:
                 return {"ok": True, "action": action, "ms": ms}
             if action == "a11y_snapshot":
                 nodes: list[dict[str, Any]] = []
+                if self._page_a11y_override is not None:
+                    for raw_node in self._page_a11y_override:
+                        node = dict(raw_node)
+                        ntype = str(node.get("type") or "").strip().lower()
+                        nac = str(node.get("autocomplete") or "").strip().lower()
+                        if ntype in ("password", "one-time-code") or nac in ("current-password", "new-password", "one-time-code") or nac.startswith("cc-"):
+                            if "value" in node:
+                                node["value"] = _REDACTED_SECRET
+                        nodes.append(node)
                 for sel, meta in self._inputs.items():
                     ftype = meta.get("type", "text").lower()
                     val = _REDACTED_SECRET if ftype in ("password", "one-time-code") else meta.get("value", "")
@@ -745,12 +801,15 @@ class InMemoryFakeDriver:
                     "ok": True,
                     "action": action,
                     "url": self.url,
-                    "title": self.title,
+                    "title": self._page_title_override if self._page_title_override is not None else self.title,
                     "signed_in": bool(self._cookies),
                     "nodes": nodes,
                 }
             if action == "extract_text":
-                parts = [f"{self.title} ({_url_origin_path(self.url)})"]
+                effective_title = self._page_title_override if self._page_title_override is not None else self.title
+                parts = [f"{effective_title} ({_url_origin_path(self.url)})"]
+                if self._page_text_override is not None:
+                    parts.append(self._page_text_override)
                 for sel, meta in self._inputs.items():
                     ftype = meta.get("type", "text").lower()
                     val = _REDACTED_SECRET if ftype in ("password", "one-time-code") else meta.get("value", "")
@@ -759,7 +818,7 @@ class InMemoryFakeDriver:
                     "ok": True,
                     "action": action,
                     "url": self.url,
-                    "title": self.title,
+                    "title": effective_title,
                     "text": "\n".join(parts),
                 }
             raise BrowserValidationError("unsupported_action", f"Unsupported action: {action}")
@@ -891,6 +950,55 @@ class PlaywrightBrowserDriver:
         self._closed: bool = False
         self._viewport_width: int = DEFAULT_VIEWPORT_WIDTH
         self._viewport_height: int = DEFAULT_VIEWPORT_HEIGHT
+        self._egress_checker: Callable[[str], tuple[bool, str, str]] | None = None
+        self._blocked_routes: list[dict[str, str]] = []
+
+    def set_egress_checker(self, checker: Callable[[str], tuple[bool, str, str]] | None) -> None:
+        with self._state_lock:
+            self._egress_checker = checker
+
+    def _record_blocked_route(self, req_url: str, code: str, reason: str) -> None:
+        with self._state_lock:
+            self._blocked_routes.append(
+                {
+                    "url": browser_scrubber.scrub_url(req_url),
+                    "code": str(code or "blockedbyclient"),
+                    "reason": browser_scrubber.scrub_text(str(reason or "")),
+                }
+            )
+            if len(self._blocked_routes) > 100:
+                del self._blocked_routes[:-100]
+
+    def _handle_route(self, route: Any) -> None:
+        req_url = ""
+        try:
+            req_url = str(route.request.url or "")
+        except Exception:
+            self._record_blocked_route("", "route_request_error", "Failed to read request URL")
+            route.abort("blockedbyclient")
+            return
+        with self._state_lock:
+            checker = self._egress_checker
+        if checker is None:
+            # Fail closed: never allow requests without an explicit allowlist-enforcing checker.
+            self._record_blocked_route(
+                req_url,
+                "egress_checker_missing",
+                "No egress policy checker configured; failing closed",
+            )
+            route.abort("blockedbyclient")
+            return
+        try:
+            ok, code, msg = checker(req_url)
+        except Exception:
+            ok = False
+            code = "egress_checker_error"
+            msg = "Egress policy checker raised; failing closed"
+        if ok:
+            route.continue_()
+        else:
+            self._record_blocked_route(req_url, code, msg)
+            route.abort("blockedbyclient")
 
     def start(
         self,
@@ -976,6 +1084,15 @@ class PlaywrightBrowserDriver:
         with self._state_lock:
             return self._browser_pid
 
+    def get_page_signals(self) -> dict[str, Any]:
+        if self._closed or self._stop_event.is_set():
+            return {"url": self._url, "title": self._title, "text": "", "a11y": []}
+        try:
+            return self._submit("page_signals", timeout=5.0)
+        except BrowserError:
+            url, title = self.get_url_and_title()
+            return {"url": url, "title": title, "text": "", "a11y": []}
+
     def close(self, timeout_s: float = 2.0) -> None:
         self._closed = True
         self._stop_event.set()
@@ -1026,6 +1143,8 @@ class PlaywrightBrowserDriver:
             headless=headless,
             viewport={"width": self._viewport_width, "height": self._viewport_height},
         )
+        # Network-layer egress firewall: block SSRF & non-allowlisted domains for all frames/subresources.
+        context.route("**/*", self._handle_route)
         page = context.pages[0] if context.pages else context.new_page()
         pids = _find_chromium_pids_for_profile(self._user_data_dir)
         with self._state_lock:
@@ -1090,6 +1209,22 @@ class PlaywrightBrowserDriver:
                         self._capture_and_emit(page, force=True)
                     elif cmd.kind == "is_sensitive":
                         cmd.result = bool(page.evaluate(_SENSITIVE_CHECK_JS))
+                    elif cmd.kind == "page_signals":
+                        url, title = self._refresh_meta(page)
+                        try:
+                            text = str(page.evaluate(_EXTRACT_TEXT_JS) or "")
+                        except Exception:
+                            text = ""
+                        try:
+                            nodes = page.evaluate(_A11Y_FALLBACK_JS)
+                        except Exception:
+                            nodes = []
+                        cmd.result = {
+                            "url": url,
+                            "title": title,
+                            "text": text,
+                            "a11y": nodes,
+                        }
                     elif cmd.kind == "capture_frame":
                         cmd.result = self._capture_and_emit(page, force=True)
                     elif cmd.kind == "popout":
@@ -1276,6 +1411,11 @@ class _BrowserSession:
     allowed_domains: list[str] = field(default_factory=list)
     capability_scopes: list[str] = field(default_factory=list)
     denied_scopes: list[str] = field(default_factory=list)
+    sso_domains: list[str] = field(default_factory=list)
+    pending_action_card: dict[str, Any] | None = None
+    pending_action: dict[str, Any] | None = None
+    approved_action_once: dict[str, Any] | None = None
+    subscriber_tiers: dict[int, str] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -1287,10 +1427,11 @@ class _BrowserSession:
             "requested_scopes": list(self.requested_scopes),
             "state": self.state,
             "owner": self.owner,
-            "url": self.url,
-            "title": self.title,
+            "url": browser_scrubber.scrub_url(self.url),
+            "title": browser_scrubber.scrub_text(self.title),
             "pending_reason": self.pending_reason,
             "pending_approval_id": self.pending_approval_id,
+            "pending_action_card": self.pending_action_card,
             "popout_visible": self.popout_visible,
             "started_at": self.started_at,
             "last_activity_at": self.last_activity_at,
@@ -1311,17 +1452,25 @@ class BrowserBroker:
         *,
         driver_factory: Callable[[], BrowserDriver] | None = None,
         max_concurrent_sessions: int = MAX_CONCURRENT_SESSIONS,
+        policy_engine: browser_policy.BrowserPolicyEngine | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._audit_lock = threading.RLock()
         self._driver_factory: Callable[[], BrowserDriver] = driver_factory or PlaywrightBrowserDriver
         self._max_concurrent_sessions = max(1, int(max_concurrent_sessions))
         self._sessions: dict[str, _BrowserSession] = {}
+        self._policy_engine: browser_policy.BrowserPolicyEngine = (
+            policy_engine if policy_engine is not None else browser_policy.BrowserPolicyEngine()
+        )
         self._policy_hook: PolicyHook | None = None
 
     def set_policy_hook(self, hook: PolicyHook | None) -> None:
         with self._lock:
             self._policy_hook = hook
+
+    def set_policy_engine(self, engine: browser_policy.BrowserPolicyEngine) -> None:
+        with self._lock:
+            self._policy_engine = engine
 
     # ------------------------------------------------------------------
     # Zone C Profile registry (atomic writes, zero secret fields)
@@ -1407,6 +1556,7 @@ class BrowserBroker:
         allowed_domains: list[str] | None = None,
         capability_scopes: list[str] | None = None,
         denied_scopes: list[str] | None = None,
+        sso_domains: list[str] | None = None,
         profile_id: str | None = None,
     ) -> dict[str, Any]:
         clean_label = str(label or "").strip()
@@ -1433,6 +1583,8 @@ class BrowserBroker:
                 "created_at": now_iso,
                 "last_used_at": "",
             }
+            if sso_domains is not None:
+                rec["sso_domains"] = _normalize_string_list(sso_domains, lower=True)
             registry[pid] = rec
             self._save_registry_unlocked(registry)
             public = self._public_profile(rec, has_active_session=False)
@@ -1525,6 +1677,8 @@ class BrowserBroker:
             for k, v in clean_extra.items():
                 if k not in entry:
                     entry[k] = v
+        # Second-pass defense-in-depth scrub guaranteeing zero credentials/keystrokes hit disk.
+        entry = browser_scrubber.scrub_audit_entry(entry)
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
         path = get_audit_path()
         with self._audit_lock:
@@ -1567,8 +1721,19 @@ class BrowserBroker:
     # ------------------------------------------------------------------
 
     def _broadcast_unlocked(self, sess: _BrowserSession, event: dict[str, Any]) -> None:
+        is_frame = event.get("type") == "frame"
+        suppress_non_human = is_frame and sess.state == STATE_HUMAN_TAKEOVER
+        payload = event
+        if not is_frame and isinstance(event, dict) and ("url" in event or "title" in event):
+            payload = dict(event)
+            if isinstance(payload.get("url"), str):
+                payload["url"] = browser_scrubber.scrub_url(payload["url"])
+            if isinstance(payload.get("title"), str):
+                payload["title"] = browser_scrubber.scrub_text(payload["title"])
         for q in list(sess.subscribers):
-            _put_bounded(q, event)
+            if suppress_non_human and sess.subscriber_tiers.get(id(q), "human") != "human":
+                continue
+            _put_bounded(q, payload)
 
     def _on_driver_frame(
         self,
@@ -1604,14 +1769,16 @@ class BrowserBroker:
                 },
             )
 
-    def subscribe_stream(self, session_id: str) -> "queue.Queue[dict[str, Any]]":
+    def subscribe_stream(self, session_id: str, *, actor_tier: str = "human") -> "queue.Queue[dict[str, Any]]":
+        tier_norm = str(actor_tier or "human").strip().lower()
         with self._lock:
             sess = self._require_session_unlocked(session_id)
             if len(sess.subscribers) >= MAX_SUBSCRIBERS_PER_SESSION:
                 raise BrowserConflictError("too_many_subscribers", "Maximum stream subscribers reached")
             q: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
             sess.subscribers.append(q)
-            if sess.latest_frame is not None:
+            sess.subscriber_tiers[id(q)] = tier_norm
+            if sess.latest_frame is not None and (tier_norm == "human" or sess.state != STATE_HUMAN_TAKEOVER):
                 _put_bounded(
                     q,
                     {
@@ -1627,14 +1794,19 @@ class BrowserBroker:
             sess = self._sessions.get(session_id)
             if sess is None:
                 return
+            sess.subscriber_tiers.pop(id(q), None)
             try:
                 sess.subscribers.remove(q)
             except ValueError:
                 pass
 
-    def get_latest_frame(self, session_id: str) -> dict[str, Any] | None:
+    def get_latest_frame(self, session_id: str, *, actor_tier: str = "human") -> dict[str, Any] | None:
+        tier_norm = str(actor_tier or "").strip().lower()
         with self._lock:
             sess = self._require_session_unlocked(session_id)
+            # Zero agent-bound screenshots during HUMAN_TAKEOVER.
+            if sess.state == STATE_HUMAN_TAKEOVER and tier_norm != "human":
+                return None
             return dict(sess.latest_frame) if sess.latest_frame is not None else None
 
     # ------------------------------------------------------------------
@@ -1678,12 +1850,50 @@ class BrowserBroker:
                     "browser_lane_full",
                     f"Browser lane is at capacity ({self._max_concurrent_sessions} active sessions)",
                 )
-            session_id = f"brw_{uuid.uuid4().hex[:8]}"
+            allowed_domains = list(rec.get("allowed_domains") or [])
+            capability_scopes = list(rec.get("capability_scopes") or [])
+            denied_scopes = list(rec.get("denied_scopes") or [])
+            sso_domains = list(rec.get("sso_domains") or [])
+            policy_engine = self._policy_engine
             resolved_project_id = str(project_id or rec.get("project_id", "")).strip()
+
+            if safe_url != "about:blank":
+                eg_ok, eg_code, eg_msg = policy_engine.check_egress(
+                    safe_url,
+                    allowed_domains=allowed_domains,
+                    sso_domains=sso_domains,
+                )
+                if not eg_ok:
+                    self._write_audit(
+                        session_id="",
+                        profile_id=pid,
+                        project_id=resolved_project_id,
+                        actor_tier=actor_tier,
+                        actor_handle=actor_handle,
+                        state=STATE_IDLE,
+                        event="session_start_denied",
+                        extra={
+                            "url_origin_path": browser_scrubber.scrub_url(safe_url),
+                            "policy_decision": "deny",
+                            "reason": eg_code,
+                        },
+                    )
+                    raise BrowserPermissionError(eg_code, eg_msg)
+
+            session_id = f"brw_{uuid.uuid4().hex[:8]}"
             now_iso = _utc_now_iso()
             initial_state = STATE_HUMAN_TAKEOVER if start_in_human_takeover else STATE_AGENT_CONTROL
             initial_owner = "human" if start_in_human_takeover else "agent"
             driver = self._driver_factory()
+            set_checker = getattr(driver, "set_egress_checker", None)
+            if callable(set_checker):
+                set_checker(
+                    lambda target, _eng=policy_engine, _ad=allowed_domains, _sd=sso_domains: _eng.check_egress(
+                        target,
+                        allowed_domains=_ad,
+                        sso_domains=_sd,
+                    )
+                )
 
             sess = _BrowserSession(
                 session_id=session_id,
@@ -1699,9 +1909,10 @@ class BrowserBroker:
                 last_activity_at=now_iso,
                 driver=driver,
                 pending_reason="login" if start_in_human_takeover else "",
-                allowed_domains=list(rec.get("allowed_domains") or []),
-                capability_scopes=list(rec.get("capability_scopes") or []),
-                denied_scopes=list(rec.get("denied_scopes") or []),
+                allowed_domains=allowed_domains,
+                capability_scopes=capability_scopes,
+                denied_scopes=denied_scopes,
+                sso_domains=sso_domains,
             )
             self._sessions[session_id] = sess
 
@@ -1739,8 +1950,8 @@ class BrowserBroker:
                     "state": sess.state,
                     "owner": sess.owner,
                     "pending_reason": sess.pending_reason,
-                    "url": sess.url,
-                    "title": sess.title,
+                    "url": browser_scrubber.scrub_url(sess.url),
+                    "title": browser_scrubber.scrub_text(sess.title),
                     "ts_utc": sess.last_activity_at,
                 },
             )
@@ -1813,7 +2024,13 @@ class BrowserBroker:
             state = sess.state
             driver = sess.driver
             hook = self._policy_hook
+            policy_engine = self._policy_engine
             session_snapshot = sess.to_public_dict()
+            session_snapshot["allowed_domains"] = list(sess.allowed_domains)
+            session_snapshot["capability_scopes"] = list(sess.capability_scopes)
+            session_snapshot["denied_scopes"] = list(sess.denied_scopes)
+            session_snapshot["sso_domains"] = list(sess.sso_domains)
+            approved_once = sess.approved_action_once
 
         if _is_forbidden_action(action_norm):
             self._write_audit(
@@ -1844,81 +2061,139 @@ class BrowserBroker:
         if action_norm == "navigate":
             _validate_navigation_url(str(params_dict.get("url", "")))
 
+        approval_consumed = False
+        decision: Any = None
         if hook is not None:
             decision = hook(session_snapshot, action_norm, params_dict)
-            if isinstance(decision, dict):
-                kind = str(decision.get("decision") or "allow").lower()
-                if kind == "takeover":
-                    self.request_takeover(
-                        session_id,
-                        reason=str(decision.get("reason") or "policy_takeover"),
-                        actor_tier=actor_tier,
-                        actor_handle=actor_handle,
-                    )
-                    raise BrowserConflictError(
-                        "browser_human_control_active",
-                        str(decision.get("message") or "Policy triggered human takeover"),
-                    )
-                if kind == "pause_approval":
-                    with self._lock:
-                        sess = self._require_session_unlocked(session_id)
-                        if sess.state == STATE_AGENT_CONTROL:
-                            sess.state = STATE_PAUSED_APPROVAL
-                            sess.pending_reason = str(decision.get("reason") or "tier3_approval")
-                            sess.pending_approval_id = str(decision.get("approval_id") or "")
-                            sess.last_activity_at = _utc_now_iso()
-                            self._broadcast_unlocked(
-                                sess,
-                                {
-                                    "type": "state_changed",
-                                    "session_id": session_id,
-                                    "state": sess.state,
-                                    "owner": sess.owner,
-                                    "pending_reason": sess.pending_reason,
-                                    "pending_approval_id": sess.pending_approval_id,
-                                    "ts_utc": sess.last_activity_at,
-                                },
-                            )
-                    self._write_audit(
-                        session_id=session_id,
-                        profile_id=profile_id,
-                        project_id=project_id,
-                        actor_tier=actor_tier,
-                        actor_handle=actor_handle,
-                        state=STATE_PAUSED_APPROVAL,
-                        event="approval_requested",
-                        extra={
+        else:
+            decision = policy_engine.evaluate_action(session_snapshot, action_norm, params_dict)
+
+        # Consume a matching one-time human Tier-3 approval ONLY for pause_approval decisions.
+        if (
+            isinstance(decision, dict)
+            and str(decision.get("decision") or "").lower() == "pause_approval"
+            and isinstance(approved_once, dict)
+            and approved_once.get("action") == action_norm
+            and json.dumps(approved_once.get("params") or {}, sort_keys=True)
+            == json.dumps(params_dict, sort_keys=True)
+        ):
+            with self._lock:
+                sess = self._sessions.get(session_id)
+                if sess is not None and sess.approved_action_once is not None:
+                    sess.approved_action_once = None
+                    approval_consumed = True
+                    decision = {"decision": "allow", "tier": 3}
+
+        if isinstance(decision, dict):
+            kind = str(decision.get("decision") or "allow").lower()
+            if kind == "takeover":
+                self.request_takeover(
+                    session_id,
+                    reason=str(decision.get("reason") or "policy_takeover"),
+                    actor_tier=actor_tier,
+                    actor_handle=actor_handle,
+                )
+                raise BrowserConflictError(
+                    "browser_human_control_active",
+                    str(decision.get("message") or "Policy triggered human takeover"),
+                    extra={"pending_reason": str(decision.get("reason") or "policy_takeover")},
+                )
+            if kind == "pause_approval":
+                action_card = decision.get("action_card") if isinstance(decision.get("action_card"), dict) else None
+                approval_id = str(decision.get("approval_id") or "")
+                reason = str(decision.get("reason") or "tier3_approval")
+                with self._lock:
+                    sess = self._require_session_unlocked(session_id)
+                    if sess.state == STATE_AGENT_CONTROL:
+                        sess.state = STATE_PAUSED_APPROVAL
+                        sess.pending_reason = reason
+                        sess.pending_approval_id = approval_id
+                        sess.pending_action_card = action_card
+                        sess.pending_action = {
                             "action": action_norm,
-                            "policy_decision": "pause_approval",
-                            "tier": 3,
-                            "reason": str(decision.get("reason") or "tier3_approval"),
-                        },
-                    )
-                    raise BrowserConflictError(
-                        "browser_approval_pending",
-                        str(decision.get("message") or "Action requires Tier-3 human approval"),
-                    )
-                if kind == "deny":
-                    self._write_audit(
-                        session_id=session_id,
-                        profile_id=profile_id,
-                        project_id=project_id,
-                        actor_tier=actor_tier,
-                        actor_handle=actor_handle,
-                        state=state,
-                        event="action_denied",
-                        extra={
-                            "action": action_norm,
-                            "policy_decision": "deny",
-                            "reason": str(decision.get("code") or "policy_denied"),
-                        },
-                    )
-                    raise BrowserPermissionError(
-                        str(decision.get("code") or "policy_denied"),
-                        str(decision.get("message") or "Action denied by policy"),
-                    )
+                            "params": dict(params_dict),
+                        }
+                        sess.last_activity_at = _utc_now_iso()
+                        self._broadcast_unlocked(
+                            sess,
+                            {
+                                "type": "state_changed",
+                                "session_id": session_id,
+                                "state": sess.state,
+                                "owner": sess.owner,
+                                "pending_reason": sess.pending_reason,
+                                "pending_approval_id": sess.pending_approval_id,
+                                "pending_action_card": sess.pending_action_card,
+                                "ts_utc": sess.last_activity_at,
+                            },
+                        )
+                self._write_audit(
+                    session_id=session_id,
+                    profile_id=profile_id,
+                    project_id=project_id,
+                    actor_tier=actor_tier,
+                    actor_handle=actor_handle,
+                    state=STATE_PAUSED_APPROVAL,
+                    event="approval_requested",
+                    extra={
+                        "action": action_norm,
+                        "policy_decision": "pause_approval",
+                        "tier": 3,
+                        "reason": reason,
+                        "approval_id": approval_id,
+                    },
+                )
+                extra: dict[str, Any] = {
+                    "approval_id": approval_id,
+                    "tier": "tier3",
+                    "reason": reason,
+                }
+                if action_card is not None:
+                    extra["action_card"] = action_card
+                raise BrowserConflictError(
+                    "browser_approval_pending",
+                    str(decision.get("message") or "Action requires Tier-3 human approval"),
+                    extra=extra,
+                )
+            if kind == "deny":
+                self._write_audit(
+                    session_id=session_id,
+                    profile_id=profile_id,
+                    project_id=project_id,
+                    actor_tier=actor_tier,
+                    actor_handle=actor_handle,
+                    state=state,
+                    event="action_denied",
+                    extra={
+                        "action": action_norm,
+                        "policy_decision": "deny",
+                        "reason": str(decision.get("code") or "policy_denied"),
+                    },
+                )
+                raise BrowserPermissionError(
+                    str(decision.get("code") or "policy_denied"),
+                    str(decision.get("message") or "Action denied by policy"),
+                )
 
         result = driver.execute_action(action_norm, params_dict)
+        if not isinstance(result, dict):
+            result = {"ok": True, "action": action_norm}
+
+        # Scrub agent-facing text/DOM/URL outputs before returning (T2 zero leakage).
+        if action_norm == "extract_text":
+            if isinstance(result.get("text"), str):
+                result["text"] = browser_scrubber.scrub_text(result["text"])
+            if isinstance(result.get("title"), str):
+                result["title"] = browser_scrubber.scrub_text(result["title"])
+            if isinstance(result.get("url"), str):
+                result["url"] = browser_scrubber.scrub_url(result["url"])
+        elif action_norm == "a11y_snapshot":
+            result = browser_scrubber.scrub_dict(result)
+            if isinstance(result.get("url"), str):
+                result["url"] = browser_scrubber.scrub_url(result["url"])
+        elif action_norm == "navigate" and isinstance(result.get("url"), str):
+            result["url"] = browser_scrubber.scrub_url(result["url"])
+
         url, title = driver.get_url_and_title()
         now_iso = _utc_now_iso()
 
@@ -1935,8 +2210,8 @@ class BrowserBroker:
                         "type": "action_executed",
                         "session_id": session_id,
                         "action": action_norm,
-                        "url": url,
-                        "title": title,
+                        "url": browser_scrubber.scrub_url(url),
+                        "title": browser_scrubber.scrub_text(title),
                         "ts_utc": now_iso,
                     },
                 )
@@ -1956,9 +2231,69 @@ class BrowserBroker:
                 "target_summary": _sanitize_action_params_summary(action_norm, params_dict),
                 "url_origin_path": _url_origin_path(url),
                 "policy_decision": "allow",
-                "tier": 1,
+                "tier": 3 if approval_consumed else 1,
+                "approval_consumed": True if approval_consumed else False,
             },
         )
+
+        # Post-action inspection: re-verify egress/allowlist after EVERY executed action
+        # (catches SPA redirects triggered by type/select/scroll/wait/etc.) and auto-pause
+        # into HUMAN_TAKEOVER if Login/MFA/CAPTCHA/Turnstile is detected.
+        if current_state == STATE_AGENT_CONTROL:
+            get_signals = getattr(driver, "get_page_signals", None)
+            if callable(get_signals):
+                signals = get_signals() or {}
+            else:
+                signals = {"url": url, "title": title, "text": "", "a11y": None}
+            post_decision = policy_engine.evaluate_post_navigation(
+                session_snapshot,
+                str(signals.get("url") or url),
+                title=str(signals.get("title") or title),
+                text=str(signals.get("text") or ""),
+                a11y=signals.get("a11y"),
+            )
+            post_kind = str(post_decision.get("decision") or "allow").lower()
+            if post_kind == "deny":
+                self._write_audit(
+                    session_id=session_id,
+                    profile_id=profile_id,
+                    project_id=project_id,
+                    actor_tier="system",
+                    actor_handle="",
+                    state=current_state,
+                    event="redirect_denied",
+                    extra={
+                        "url_origin_path": browser_scrubber.scrub_url(str(signals.get("url") or url)),
+                        "policy_decision": "deny",
+                        "reason": str(post_decision.get("code") or "policy_denied"),
+                    },
+                )
+                try:
+                    driver.execute_action("navigate", {"url": "about:blank"})
+                except Exception:
+                    pass
+                with self._lock:
+                    sess = self._sessions.get(session_id)
+                    if sess is not None and sess.state != STATE_STOPPED:
+                        sess.url = "about:blank"
+                        sess.title = ""
+                raise BrowserPermissionError(
+                    str(post_decision.get("code") or "policy_denied"),
+                    str(post_decision.get("message") or "Redirect blocked by security policy"),
+                )
+            if post_kind == "takeover":
+                reason = str(post_decision.get("reason") or "login")
+                self._transition_to_takeover(
+                    session_id,
+                    reason=reason,
+                    actor_tier="system",
+                    event_name="auto_pause_takeover",
+                )
+                result = dict(result)
+                result["auto_paused"] = True
+                result["state"] = STATE_HUMAN_TAKEOVER
+                result["pending_reason"] = reason
+
         return dict(result)
 
     def _transition_to_takeover(
@@ -1990,8 +2325,8 @@ class BrowserBroker:
                     "state": sess.state,
                     "owner": sess.owner,
                     "pending_reason": sess.pending_reason,
-                    "url": sess.url,
-                    "title": sess.title,
+                    "url": browser_scrubber.scrub_url(sess.url),
+                    "title": browser_scrubber.scrub_text(sess.title),
                     "ts_utc": now_iso,
                 },
             )
@@ -2024,6 +2359,162 @@ class BrowserBroker:
             touch_activity=True,
             event_name="takeover_requested",
         )
+
+    def resolve_pending_approval(
+        self,
+        session_id: str,
+        approval_id: str,
+        *,
+        decision: str = "approve",
+        actor_tier: str = "human",
+        actor_handle: str = "",
+        auto_pick: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve a Tier-3 PAUSED_APPROVAL gate (strictly human-only, never auto-picked)."""
+        tier_norm = str(actor_tier or "").strip().lower()
+        dec_norm = str(decision or "").strip().lower()
+        appr_norm = str(approval_id or "").strip()
+
+        if auto_pick is True or tier_norm != "human":
+            with self._lock:
+                sess_opt = self._sessions.get(str(session_id or ""))
+                prof_id = sess_opt.profile_id if sess_opt is not None else ""
+                proj_id = sess_opt.project_id if sess_opt is not None else ""
+                cur_state = sess_opt.state if sess_opt is not None else ""
+            self._write_audit(
+                session_id=session_id,
+                profile_id=prof_id,
+                project_id=proj_id,
+                actor_tier=actor_tier,
+                actor_handle=actor_handle,
+                state=cur_state,
+                event="approval_denied_autopick",
+                extra={
+                    "approval_id": appr_norm,
+                    "policy_decision": "deny",
+                    "reason": "tier3_autopick_forbidden",
+                    "tier": 3,
+                },
+            )
+            raise BrowserPermissionError(
+                "tier3_autopick_forbidden",
+                "Tier-3 browser approvals require explicit human sign-off",
+            )
+
+        if dec_norm not in ("approve", "takeover", "deny"):
+            raise BrowserValidationError(
+                "invalid_approval_decision",
+                "decision must be 'approve', 'takeover', or 'deny'",
+            )
+
+        driver_to_close: BrowserDriver | None = None
+        with self._lock:
+            sess = self._require_session_unlocked(session_id)
+            if sess.state == STATE_STOPPED:
+                raise BrowserConflictError("browser_session_stopped", "Browser session is stopped")
+            if sess.state != STATE_PAUSED_APPROVAL:
+                raise BrowserConflictError(
+                    "no_pending_approval",
+                    f"Session is not awaiting approval (state={sess.state})",
+                )
+            if not appr_norm or appr_norm != sess.pending_approval_id:
+                raise BrowserConflictError(
+                    "approval_id_mismatch",
+                    "Provided approval_id does not match the active pending approval",
+                )
+
+            now_iso = _utc_now_iso()
+            if dec_norm == "approve":
+                if sess.pending_action is not None:
+                    sess.approved_action_once = {
+                        "action": sess.pending_action["action"],
+                        "params": dict(sess.pending_action.get("params") or {}),
+                    }
+                sess.state = STATE_AGENT_CONTROL
+                sess.owner = "agent"
+                sess.pending_reason = ""
+                sess.pending_approval_id = ""
+                sess.pending_action_card = None
+                sess.pending_action = None
+                sess.last_activity_at = now_iso
+                event_name = "approval_granted"
+                broadcast_evt = {
+                    "type": "state_changed",
+                    "session_id": session_id,
+                    "state": sess.state,
+                    "owner": sess.owner,
+                    "pending_reason": "",
+                    "pending_approval_id": "",
+                    "pending_action_card": None,
+                    "ts_utc": now_iso,
+                }
+            elif dec_norm == "takeover":
+                sess.approved_action_once = None
+                sess.state = STATE_HUMAN_TAKEOVER
+                sess.owner = "human"
+                sess.pending_reason = "human_takeover_from_approval"
+                sess.pending_approval_id = ""
+                sess.pending_action_card = None
+                sess.pending_action = None
+                sess.last_activity_at = now_iso
+                event_name = "approval_takeover"
+                broadcast_evt = {
+                    "type": "state_changed",
+                    "session_id": session_id,
+                    "state": sess.state,
+                    "owner": sess.owner,
+                    "pending_reason": sess.pending_reason,
+                    "pending_approval_id": "",
+                    "pending_action_card": None,
+                    "ts_utc": now_iso,
+                }
+            else:
+                sess.approved_action_once = None
+                sess.state = STATE_STOPPED
+                sess.owner = "none"
+                sess.pending_reason = "approval_denied"
+                sess.pending_approval_id = ""
+                sess.pending_action_card = None
+                sess.pending_action = None
+                sess.stopped_at = now_iso
+                sess.last_activity_at = now_iso
+                driver_to_close = sess.driver
+                event_name = "approval_denied"
+                broadcast_evt = {
+                    "type": "session_stopped",
+                    "session_id": session_id,
+                    "state": STATE_STOPPED,
+                    "reason": "approval_denied",
+                    "ts_utc": now_iso,
+                }
+
+            snap = sess.to_public_dict()
+            self._broadcast_unlocked(sess, broadcast_evt)
+            if dec_norm == "deny":
+                sess.subscribers.clear()
+                sess.subscriber_tiers.clear()
+
+        if driver_to_close is not None:
+            try:
+                driver_to_close.close(timeout_s=2.0)
+            except Exception:
+                pass
+
+        self._write_audit(
+            session_id=session_id,
+            profile_id=snap["profile_id"],
+            project_id=snap["project_id"],
+            actor_tier="human",
+            actor_handle=actor_handle,
+            state=snap["state"],
+            event=event_name,
+            extra={
+                "approval_id": appr_norm,
+                "decision": dec_norm,
+                "tier": 3,
+            },
+        )
+        return snap
 
     def resume_agent(
         self,
@@ -2060,14 +2551,76 @@ class BrowserBroker:
                 "Cannot resume agent while a password, OTP, or payment field is focused",
             )
 
+        url, title = driver.get_url_and_title()
+        get_signals = getattr(driver, "get_page_signals", None)
+        if callable(get_signals):
+            try:
+                signals = get_signals() or {}
+            except Exception:
+                signals = {}
+            sig_url = str(signals.get("url") or url)
+            sig_title = str(signals.get("title") or title)
+            sig_text = str(signals.get("text") or "")
+            sig_a11y = signals.get("a11y")
+        else:
+            sig_url = url
+            sig_title = title
+            sig_text = ""
+            sig_a11y = None
+            extract_fn = getattr(driver, "extract_text", None)
+            if callable(extract_fn):
+                try:
+                    raw_txt = extract_fn()
+                    sig_text = str(raw_txt.get("text") if isinstance(raw_txt, dict) else (raw_txt or ""))
+                except Exception:
+                    sig_text = ""
+            a11y_fn = getattr(driver, "a11y_snapshot", None)
+            if callable(a11y_fn):
+                try:
+                    raw_a11y = a11y_fn()
+                    sig_a11y = raw_a11y.get("nodes") if isinstance(raw_a11y, dict) else raw_a11y
+                except Exception:
+                    sig_a11y = None
+
+        auth_kind = browser_policy.detect_auth_or_captcha(
+            sig_url,
+            title=sig_title,
+            text=sig_text,
+            a11y=sig_a11y,
+        )
+        if auth_kind is not None:
+            self._write_audit(
+                session_id=session_id,
+                profile_id=profile_id,
+                project_id=project_id,
+                actor_tier=actor_tier,
+                actor_handle=actor_handle,
+                state=current_state,
+                event="resume_blocked",
+                extra={
+                    "reason": "browser_auth_page_active",
+                    "auth_kind": auth_kind,
+                },
+            )
+            raise BrowserConflictError(
+                "browser_auth_page_active",
+                "Cannot resume agent while a login, MFA, or CAPTCHA page is still active",
+                extra={"auth_kind": auth_kind},
+            )
+
         with self._lock:
             sess = self._require_session_unlocked(session_id)
             if sess.state == STATE_STOPPED:
                 raise BrowserConflictError("browser_session_stopped", "Browser session is stopped")
+            if sig_url:
+                sess.url = sig_url
+                sess.title = sig_title
             sess.state = STATE_AGENT_CONTROL
             sess.owner = "agent"
             sess.pending_reason = ""
             sess.pending_approval_id = ""
+            sess.pending_action_card = None
+            sess.pending_action = None
             sess.last_activity_at = _utc_now_iso()
             snap = sess.to_public_dict()
             self._broadcast_unlocked(
@@ -2078,8 +2631,8 @@ class BrowserBroker:
                     "state": sess.state,
                     "owner": sess.owner,
                     "pending_reason": "",
-                    "url": sess.url,
-                    "title": sess.title,
+                    "url": browser_scrubber.scrub_url(sess.url),
+                    "title": browser_scrubber.scrub_text(sess.title),
                     "ts_utc": sess.last_activity_at,
                 },
             )
@@ -2187,8 +2740,8 @@ class BrowserBroker:
                     "state": sess.state,
                     "owner": sess.owner,
                     "popout_visible": sess.popout_visible,
-                    "url": sess.url,
-                    "title": sess.title,
+                    "url": browser_scrubber.scrub_url(sess.url),
+                    "title": browser_scrubber.scrub_text(sess.title),
                     "ts_utc": now_iso,
                 },
             )
@@ -2239,6 +2792,10 @@ class BrowserBroker:
                 },
             )
             sess.subscribers.clear()
+            sess.subscriber_tiers.clear()
+            sess.pending_action_card = None
+            sess.pending_action = None
+            sess.approved_action_once = None
 
         if driver_to_close is not None:
             try:
