@@ -17,6 +17,13 @@
   window.__wolfepackCopyEditorLoaded = true;
 
   var TOKEN_KEY = "wolfepack-editor-token";
+  var ACCENT_KEY = "wolfepack-founder-accent";
+  var FOUNDER_ACCENTS = [
+    { id: "emerald", label: "Emerald (live default)", swatch: "#34d399", lightSwatch: "#0e7a52" },
+    { id: "copper", label: "Copper preview", swatch: "#e8863e", lightSwatch: "#bf4f12" },
+    { id: "cobalt", label: "Cobalt preview", swatch: "#5ba8ff", lightSwatch: "#1b5fd1" },
+    { id: "violet", label: "Violet preview", swatch: "#b185ff", lightSwatch: "#6b38d4" }
+  ];
   var STATUS_URL = "/api/admin/copy-edit/status";
   var PUBLISH_URL = "/api/admin/copy-edit";
   var MD_URL = "/api/admin/copy-edit/markdown";
@@ -46,6 +53,8 @@
     tokenRow: null,
     tokenInput: null,
     tokenError: null,
+    accentBtns: [],
+    accentTag: null,
     modal: null,
     toast: null,
     toastTimer: 0,
@@ -65,7 +74,10 @@
   function css(el, props) {
     for (var k in props) {
       if (Object.prototype.hasOwnProperty.call(props, k)) {
-        el.style.setProperty(k, props[k]);
+        var prop = k.indexOf("-") === -1
+          ? k.replace(/[A-Z]/g, function (m) { return "-" + m.toLowerCase(); })
+          : k;
+        el.style.setProperty(prop, props[k]);
       }
     }
     return el;
@@ -105,18 +117,148 @@
   function accentButton(label, onClick) {
     var b = button(label, onClick);
     css(b, {
-      background: "var(--accent, #e8863e)",
-      color: "var(--accent-ink, #140c06)",
-      border: "1px solid var(--accent, #e8863e)",
+      background: "var(--accent, #34d399)",
+      color: "var(--accent-ink, #061b14)",
+      border: "1px solid var(--accent, #34d399)",
       fontWeight: "600"
     });
     b.addEventListener("mouseenter", function () {
-      b.style.background = "var(--accent-strong, #f2a163)";
+      b.style.background = "var(--accent-strong, #5ee3b3)";
     });
     b.addEventListener("mouseleave", function () {
-      b.style.background = "var(--accent, #e8863e)";
+      b.style.background = "var(--accent, #34d399)";
     });
     return b;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Founder Mode 4-accent preview switcher (wp-643.47)                 */
+  /* ------------------------------------------------------------------ */
+
+  function activeFounderAccent() {
+    var attr = document.documentElement.getAttribute("data-accent");
+    if (attr === "copper" || attr === "cobalt" || attr === "violet") return attr;
+    return "emerald";
+  }
+
+  function updateAccentButtons() {
+    var active = activeFounderAccent();
+    var isLight = document.documentElement.getAttribute("data-theme") === "light";
+    state.accentBtns.forEach(function (entry) {
+      var selected = entry.id === active;
+      var color = isLight ? entry.lightSwatch : entry.swatch;
+      entry.btn.setAttribute("aria-pressed", selected ? "true" : "false");
+      css(entry.btn, {
+        background: color,
+        opacity: selected ? "1" : "0.72",
+        transform: selected ? "scale(1.08)" : "scale(1)",
+        boxShadow: selected
+          ? "0 0 0 2px var(--bg-elevated, #12100e), 0 0 0 3.5px " + color
+          : "none"
+      });
+    });
+    if (state.accentTag) {
+      state.accentTag.textContent = active === "emerald" ? "live" : active;
+      state.accentTag.title = active === "emerald"
+        ? "Emerald is the live default accent for all visitors"
+        : "Local preview only (" + active + "); regular visitors still see Emerald";
+    }
+  }
+
+  function setFounderAccent(id) {
+    if (id === "copper" || id === "cobalt" || id === "violet") {
+      document.documentElement.setAttribute("data-accent", id);
+      try {
+        window.localStorage.setItem(ACCENT_KEY, id);
+      } catch (_err) {
+        /* ignore storage errors */
+      }
+    } else {
+      document.documentElement.removeAttribute("data-accent");
+      try {
+        window.localStorage.removeItem(ACCENT_KEY);
+      } catch (_err) {
+        /* ignore storage errors */
+      }
+    }
+    updateAccentButtons();
+  }
+
+  function buildAccentSwitcher() {
+    var group = make("div");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Founder accent preview (Emerald is live default)");
+    css(group, {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "6px",
+      padding: "3px 8px",
+      borderRadius: "999px",
+      border: "1px solid var(--border-strong, rgba(245, 239, 230, 0.20))",
+      background: "var(--surface, #191613)"
+    });
+
+    state.accentBtns = [];
+    FOUNDER_ACCENTS.forEach(function (item) {
+      var b = make("button");
+      b.type = "button";
+      b.setAttribute("data-accent-choice", item.id);
+      b.setAttribute("aria-label", item.label);
+      b.title = item.label;
+      css(b, {
+        width: "18px",
+        height: "18px",
+        minWidth: "18px",
+        minHeight: "18px",
+        padding: "0",
+        margin: "0",
+        borderRadius: "999px",
+        border: "1px solid rgba(255, 255, 255, 0.22)",
+        background: item.swatch,
+        cursor: "pointer",
+        flexShrink: "0",
+        transition: "transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease"
+      });
+      b.addEventListener("click", function () {
+        setFounderAccent(item.id);
+      });
+      group.appendChild(b);
+      state.accentBtns.push({
+        id: item.id,
+        btn: b,
+        swatch: item.swatch,
+        lightSwatch: item.lightSwatch
+      });
+    });
+
+    var tag = make("span", "live");
+    css(tag, {
+      fontSize: "11px",
+      fontWeight: "600",
+      letterSpacing: "0.04em",
+      textTransform: "uppercase",
+      color: "var(--text-soft, #cdc4b7)",
+      paddingLeft: "2px",
+      whiteSpace: "nowrap"
+    });
+    group.appendChild(tag);
+    state.accentTag = tag;
+
+    updateAccentButtons();
+    if (typeof MutationObserver === "function") {
+      try {
+        var obs = new MutationObserver(function () {
+          updateAccentButtons();
+        });
+        obs.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme", "data-accent"]
+        });
+      } catch (_err) {
+        /* ignore observer errors */
+      }
+    }
+    return group;
   }
 
   /* ------------------------------------------------------------------ */
@@ -159,12 +301,12 @@
     var outline = "none";
     var background = "";
     if (b === state.editing) {
-      outline = "2px solid var(--accent, #e8863e)";
+      outline = "2px solid var(--accent, #34d399)";
     } else if (isDirty(b)) {
-      outline = "1px dashed var(--accent-strong, var(--accent, #e8863e))";
-      background = "var(--accent-soft, rgba(232, 134, 62, 0.08))";
+      outline = "1px dashed var(--accent-strong, var(--accent, #34d399))";
+      background = "var(--accent-soft, rgba(52, 211, 153, 0.09))";
     } else if (b.hover) {
-      outline = "1px dashed var(--accent, #e8863e)";
+      outline = "1px dashed var(--accent, #34d399)";
     }
     css(el, {
       outline: outline,
@@ -197,7 +339,7 @@
       lineHeight: "1",
       padding: "3px 7px",
       borderRadius: "999px",
-      border: "1px solid var(--accent, #e8863e)",
+      border: "1px solid var(--accent, #34d399)",
       background: "var(--bg-elevated, #12100e)",
       color: "var(--text, #f4eee5)",
       cursor: "pointer"
@@ -337,7 +479,7 @@
       css(state.countEl, {
         color: dirty === 0
           ? "var(--text-soft, #cdc4b7)"
-          : "var(--accent, #e8863e)",
+          : "var(--accent, #34d399)",
         fontWeight: "600"
       });
     }
@@ -352,12 +494,12 @@
     state.publishMode = mode === "main" ? "main" : "pr";
     if (state.prBtn) {
       css(state.prBtn, state.publishMode === "pr"
-        ? { background: "var(--accent, #e8863e)", color: "var(--accent-ink, #140c06)", fontWeight: "600" }
+        ? { background: "var(--accent, #34d399)", color: "var(--accent-ink, #061b14)", fontWeight: "600" }
         : { background: "var(--surface, #191613)", color: "var(--text-soft, #cdc4b7)", fontWeight: "400" });
     }
     if (state.mainBtn) {
       css(state.mainBtn, state.publishMode === "main"
-        ? { background: "var(--accent, #e8863e)", color: "var(--accent-ink, #140c06)", fontWeight: "600" }
+        ? { background: "var(--accent, #34d399)", color: "var(--accent-ink, #061b14)", fontWeight: "600" }
         : { background: "var(--surface, #191613)", color: "var(--text-soft, #cdc4b7)", fontWeight: "400" });
     }
   }
@@ -391,11 +533,12 @@
     var badge = make("span", "✎ Founder Mode");
     css(badge, {
       fontWeight: "700",
-      color: "var(--accent, #e8863e)",
+      color: "var(--accent, #34d399)",
       padding: "2px 6px",
       whiteSpace: "nowrap"
     });
     pill.appendChild(badge);
+    pill.appendChild(buildAccentSwitcher());
 
     // Phase 3 (wp-643.41): Markdown quick-edit entry for pages stamped with
     // data-md-source; present even when the page has no [data-copy-key] blocks.
@@ -618,7 +761,7 @@
         a.rel = "noopener noreferrer";
       }
       css(a, {
-        color: "var(--accent, #e8863e)",
+        color: "var(--accent, #34d399)",
         fontWeight: "600",
         whiteSpace: "nowrap",
         cursor: "pointer"
@@ -763,7 +906,7 @@
       css(keyLabel, {
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
         fontSize: "12px",
-        color: "var(--accent, #e8863e)",
+        color: "var(--accent, #34d399)",
         fontWeight: "700"
       });
       var modeBadge = make("span", b.mode);
@@ -853,7 +996,7 @@
 
   function mdToggleStyles(active) {
     return active
-      ? { background: "var(--accent, #e8863e)", color: "var(--accent-ink, #140c06)", fontWeight: "600" }
+      ? { background: "var(--accent, #34d399)", color: "var(--accent-ink, #061b14)", fontWeight: "600" }
       : { background: "var(--surface, #191613)", color: "var(--text-soft, #cdc4b7)", fontWeight: "400" };
   }
 
@@ -992,7 +1135,7 @@
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: "11px",
       fontWeight: "700",
-      color: "var(--accent, #e8863e)",
+      color: "var(--accent, #34d399)",
       border: "1px solid var(--border, rgba(245, 239, 230, 0.10))",
       background: "var(--surface-inset, #100e0c)",
       padding: "2px 6px",
@@ -1393,7 +1536,7 @@
     md.countEl.textContent = lines + " lines · " + chars + " chars";
     md.dirtyEl.textContent = dirty ? "● unsaved changes" : "no changes";
     css(md.dirtyEl, {
-      color: dirty ? "var(--accent, #e8863e)" : "var(--text-soft, #cdc4b7)",
+      color: dirty ? "var(--accent, #34d399)" : "var(--text-soft, #cdc4b7)",
       fontWeight: dirty ? "600" : "400"
     });
     if (md.publishBtn) css(md.publishBtn, { opacity: dirty ? "1" : "0.55" });
