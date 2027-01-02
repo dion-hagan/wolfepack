@@ -801,10 +801,69 @@ def test_landing_federation_populist_datacenter_section(
         "home batteries",
         "farmland",
         "water tables",
-        "planet-cooker",
+        "climate-warming",
         "hyperscaler",
     ):
         assert env_term in fed_lower, f"Missing environmental thesis term: {env_term!r}"
+
+    # Zero Degrees heading & clickable +3°C climate footnote (wp-643.48)
+    assert "Zero Degrees" in fed_html
+    assert 'href="#fn-zero-degrees"' in fed_html
+    assert 'id="fnref-zero-degrees"' in fed_html
+    assert 'id="fn-zero-degrees"' in fed_html
+    assert 'href="#fnref-zero-degrees"' in fed_html
+    assert "+3&deg;C" in fed_html or "+3°C" in fed_html
+    assert "3 degrees celsius" in fed_lower
+    assert 'data-copy-key="landing.federation.heading"' in fed_html
+    assert 'data-copy-key="landing.federation.footnote"' in fed_html
+
+    # Confirm Human mode panel on / carries matching Zero Degrees copy with unique IDs
+    human_start = landing_html.index('id="home-mode-human"')
+    human_end = landing_html.index('class="hm-human-footer"', human_start)
+    human_html = landing_html[human_start:human_end]
+    assert "Zero Degrees" in human_html
+    assert 'href="#fn-zero-degrees-human"' in human_html
+    assert 'id="fnref-zero-degrees-human"' in human_html
+    assert 'id="fn-zero-degrees-human"' in human_html
+    assert 'href="#fnref-zero-degrees-human"' in human_html
+    assert "+3°C" in human_html
+    assert "3 degrees celsius" in human_html.lower()
+
+    # Zero duplicate HTML IDs across / (including Nerd and Human panels)
+    landing_ids = re.findall(r'\bid="([^"]+)"', landing_html)
+    seen_ids: set[str] = set()
+    dup_ids: list[str] = []
+    for element_id in landing_ids:
+        if element_id in seen_ids:
+            dup_ids.append(element_id)
+        seen_ids.add(element_id)
+    assert dup_ids == [], f"Duplicate HTML IDs found on /: {dup_ids}"
+
+    # Standalone /manifesto carries matching Zero Degrees heading and footnote
+    manifesto_html = (built_dist / "manifesto" / "index.html").read_text(encoding="utf-8")
+    assert "Zero Degrees" in manifesto_html
+    assert 'href="#fn-zero-degrees"' in manifesto_html
+    assert 'id="fnref-zero-degrees"' in manifesto_html
+    assert 'id="fn-zero-degrees"' in manifesto_html
+    assert 'href="#fnref-zero-degrees"' in manifesto_html
+    assert "+3°C" in manifesto_html
+    assert "3 degrees celsius" in manifesto_html.lower()
+
+    # Zero remaining "planet-cooker" copy across JSON sources and built pages
+    for label, text in (
+        ("landing.json", (SITE_DIR / "content" / "landing.json").read_text(encoding="utf-8")),
+        ("manifesto.json", (SITE_DIR / "content" / "manifesto.json").read_text(encoding="utf-8")),
+        ("/", landing_html),
+        ("/manifesto", manifesto_html),
+    ):
+        assert "planet-cooker" not in text.lower(), f"Stale 'planet-cooker' found in {label}"
+
+    # Founder Mode manifest registers both federation.heading and federation.footnote as inline
+    copy_manifest = json.loads((built_dist / "copy-manifest.json").read_text(encoding="utf-8"))
+    for key in ("landing.federation.heading", "landing.federation.footnote"):
+        assert key in copy_manifest["keys"], f"{key} missing from copy-manifest.json"
+        assert copy_manifest["keys"][key]["mode"] == "inline"
+        assert copy_manifest["keys"][key]["page"] == "landing"
 
     # Honest roadmap framing: Today (local + private LAN PackWire) vs Next (not live/GA yet)
     assert "Available Today" in fed_html

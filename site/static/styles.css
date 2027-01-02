@@ -5816,6 +5816,129 @@ table.ledger-table td.col-os {
   color: var(--text);
 }
 
+.fn-ref {
+  font-size: 0.56em;
+  line-height: 0;
+  vertical-align: super;
+  margin-left: 0.22em;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.fn-ref a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55em;
+  height: 1.55em;
+  padding: 0 0.28em;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  text-decoration: none;
+  scroll-margin-top: 96px;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.fn-ref a:hover,
+.fn-ref a:focus-visible {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  outline: none;
+}
+
+.fn-ref a:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-line);
+}
+
+.section-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 22px 0 0;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  border-left: 2px solid var(--accent-line);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface-inset);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--muted);
+  scroll-margin-top: 96px;
+  transition: background 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.section-footnote:target {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  border-top-color: var(--accent-line);
+  box-shadow: 0 0 0 1px var(--accent-line);
+  color: var(--text-soft);
+}
+
+.fn-num {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5em;
+  height: 1.5em;
+  margin-top: 0.14em;
+  padding: 0 0.25em;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.fn-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: inherit;
+}
+
+.fn-body strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.fn-back {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  margin-top: -0.1em;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  line-height: 1;
+  text-decoration: none;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.fn-back:hover,
+.fn-back:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  outline: none;
+}
+
 [data-theme="light"] .federation-pillar-num {
   color: var(--amber);
 }
