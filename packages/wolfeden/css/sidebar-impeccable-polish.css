@@ -164,3 +164,22 @@
     min-width: 44px;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * 6. Canonical WolfePack Brand Mark (wp-643.50, Option B)
+ * ------------------------------------------------------------------------- */
+#appSidebar .brand .brand-logo-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
+}
+
+#appSidebar .brand .hearth-dot {
+  display: none;
+}
+
+#appSidebar .brand-sub {
+  padding-left: 31px;
+}
