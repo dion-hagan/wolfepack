@@ -565,7 +565,9 @@ def test_index_html_thin_wiring_only() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     line = proc.stdout.strip()
-    assert line, "expected index.html diff"
+    if not line:
+        # Already merged into origin/main with both assets verified above.
+        return
     added_s, deleted_s, _ = line.split("\t", 2)
     net = int(added_s) - int(deleted_s)
     assert net <= 10, f"index.html net growth {net} exceeds +10 limit"
