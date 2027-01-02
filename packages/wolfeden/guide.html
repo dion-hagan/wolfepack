@@ -2820,7 +2820,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="page-head">
         <div class="page-head-row">
           <span class="eyebrow">Feature 11 &middot; Extensions &amp; Customization</span>
-          <span class="tag tag-violet">19 Contracts &middot; 14 Slots</span>
+          <span class="tag tag-violet">20 Contracts &middot; 15 Slots</span>
         </div>
         <h1>Plugins: Customize Everything Without Touching Core</h1>
         <p class="sec-summary">Add themes, widgets, slash commands, personas, schedules, notifiers, compute nodes and companion cards as self-contained packs in their own folder&mdash;never by editing a tracked core file&mdash;then share them upstream through the 3-Gate Export Scrubber with zero merge conflicts.</p>
@@ -2890,7 +2890,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <tbody>
               <tr><td><strong>L0 Declarative</strong></td><td>Themes, <span class="term" tabindex="0" data-term="saved-views">saved views</span>, personas, guide extensions</td><td>Pure JSON/CSS validated at load&mdash;zero subprocess overhead</td><td>Contrast-checked; near-zero conflict risk</td></tr>
               <tr><td><strong>L1 Skills &amp; Hooks</strong></td><td>Namespaced skills, declarative cron schedules, notifiers</td><td>Registry-mediated (sync-skills, scheduler)</td><td>Gate-0 security hooks stay immutable</td></tr>
-              <tr><td><strong>L2 Sandboxed UI Slots</strong></td><td>The 14 named slots (pills, tabs, widgets, cards)</td><td>Iframes with <code>sandbox="allow-scripts"</code>, strict CSP; <code>ui.bridge@1</code> postMessage JSON-RPC</td><td>No <code>window.parent</code>, no <code>localStorage</code>; exclusive-slot clashes get a human binding choice</td></tr>
+              <tr><td><strong>L2 Sandboxed UI Slots</strong></td><td>The 15 named slots (pills, tabs, widgets, cards, dock)</td><td>Iframes with <code>sandbox="allow-scripts"</code>, strict CSP; <code>ui.bridge@1</code> postMessage JSON-RPC</td><td>No <code>window.parent</code>, no <code>localStorage</code>; exclusive-slot clashes get a human binding choice</td></tr>
               <tr><td><strong>L3 Subprocess RPC &amp; Routes</strong></td><td>Your own endpoints under <code>/api/plugins/&lt;id&gt;/*</code>, read-only typed event bus</td><td>Isolated worker per plugin (Job Object / process group), stdio JSON-RPC 2.0</td><td>A crashing plugin cannot cascade into core; reserved route prefixes can never be shadowed</td></tr>
               <tr><td><strong>L4 Scoped Core Patches</strong></td><td>Anchored semantic patches when no slot exists</td><td>Content-addressed Zone C overlay cache, remapped by <code>core-symbol-moves.json</code></td><td>Zero tracked core edits; banned on security paths; <strong>3-release TTL</strong>; Tier-3 approval</td></tr>
             </tbody>
@@ -2899,13 +2899,13 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       </div>
 
       <div class="feat-block">
-        <h2 class="feat-block-head"><span class="part-num">4</span> Contract Catalog: All 19 Registered Contracts</h2>
+        <h2 class="feat-block-head"><span class="part-num">4</span> Contract Catalog: All 20 Registered Contracts</h2>
         <p>Every <code>plugin.json</code> declares the contract versions it uses; preflight compares them against the core registry (<code>core-contracts.json</code>, core version 1.3.0) before executing a single line of plugin code.</p>
         <div class="table-wrap">
           <table class="param-table">
             <thead><tr><th>Contract</th><th>Ver</th><th>Layer</th><th>Live surface / endpoint</th><th>Reference example</th></tr></thead>
             <tbody>
-              <tr><td><code>ui.slots</code></td><td>1.0.0</td><td>L2</td><td>The 14 named slots below (<code>js/plugin-slots.js</code>, shell modules)</td><td><code>local.hue-alerts</code> &mdash; <code>header.status</code> pill</td></tr>
+              <tr><td><code>ui.slots</code></td><td>1.1.0</td><td>L2</td><td>The 15 named slots below (<code>js/plugin-slots.js</code>, shell modules)</td><td><code>local.hue-alerts</code> &mdash; <code>header.status</code> pill</td></tr>
               <tr><td><code>ui.bridge</code></td><td>1.0.0</td><td>L2</td><td>Origin-locked iframe &harr; shell channel</td><td><code>local.hue-alerts</code></td></tr>
               <tr><td><code>ui.themes</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/themes</code></td><td><code>local.wolfepack-dev-theme</code> &mdash; reference pair (graduated to Core default)</td></tr>
               <tr><td><code>http.plugin_router</code></td><td>1.0.0</td><td>L3</td><td><code>/api/plugins/&lt;id&gt;/*</code> fenced routes</td><td><code>local.hue-alerts</code> &mdash; <code>/status</code>, <code>/trigger</code></td></tr>
@@ -2924,6 +2924,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td><code>ui.guide_extensions</code></td><td>1.0.0</td><td>L0</td><td><code>GET /api/plugins/guide-extensions</code> + <code>guide.section</code></td><td><code>community.wolfepack.guide-extensions</code></td></tr>
               <tr><td><code>ui.companion_cards</code></td><td>1.0.0</td><td>L2</td><td><code>GET /api/plugins/companion-cards</code> + tray/mobile slots</td><td><code>community.wolfepack.companion-cards</code></td></tr>
               <tr><td><code>jobs.async</code></td><td>1.0.0</td><td>L3</td><td><code>GET /api/plugins/jobs</code> + <code>contributes.jobs</code> + <code>standby_degraded</code> quarantine</td><td><code>community.wolfepack.async-jobs</code></td></tr>
+              <tr><td><code>browser.session</code></td><td>1.0.0</td><td>L3</td><td><code>/api/browser/profiles*</code> &amp; <code>/api/browser/sessions*</code> (HTTP, SSE, WS) + Tier-3 human takeover</td><td><code>workspace.dock</code> host</td></tr>
             </tbody>
           </table>
         </div>
@@ -2961,7 +2962,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       </div>
 
       <div class="feat-block">
-        <h2 class="feat-block-head"><span class="part-num">5</span> Slot Catalog: All 14 Registered UI Slots</h2>
+        <h2 class="feat-block-head"><span class="part-num">5</span> Slot Catalog: All 15 Registered UI Slots</h2>
         <p>Shared slots take any number of contributions; <strong>exclusive</strong> slots allow exactly one owner&mdash;a clash quarantines the competitor and raises a plain-English <strong>Bind Slot</strong> choice instead of silently winning. Plugins can never shadow the reserved core prefixes (<code>/api/beads</code>, <code>/api/permissions</code>, <code>/api/updates</code>, <code>/api/pulse</code>, <code>/api/channels</code>).</p>
         <div class="table-wrap">
           <table class="param-table">
@@ -2981,6 +2982,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td><code>onboarding.steps</code></td><td>Shared</td><td>First-run onboarding steps</td></tr>
               <tr><td><code>desktop.trayItem</code></td><td>Shared</td><td>Desktop tray items</td></tr>
               <tr><td><code>mobile.card</code></td><td>Shared</td><td>Mobile Companion cards</td></tr>
+              <tr><td><code>workspace.dock</code></td><td><strong>Exclusive (1 owner)</strong></td><td>Right-side workspace dock (live browser session panel)</td></tr>
             </tbody>
           </table>
         </div>

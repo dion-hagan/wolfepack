@@ -151,6 +151,7 @@ import onboarding_shift1 as _onboarding_shift1  # noqa: E402  # wp-gwn.2: GET/PO
 import avatar_jobs as _avatar_jobs  # noqa: E402  # wp-4y0.76: boot-time PFP job handler registration
 import job_runner as _job_runner  # noqa: E402  # wp-4y0.75: Core SQLite WAL async job runner
 import job_routes as _job_routes  # noqa: E402  # wp-4y0.75: GET/POST /api/jobs* & SSE stream
+import browser_routes as _browser_routes  # noqa: E402  # wp-3xg.1: /api/browser/* HTTP/SSE/WS routes
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -186,6 +187,14 @@ def _reset_task_recovery_state():
 def _reset_queue_triage_state():
     _queue_triage._reset_queue_triage_state()
     _composer_queue_drain._reset_drain_state()
+
+
+def _reset_browser_broker_state():
+    try:
+        import browser_broker as _bb
+        _bb._reset_browser_broker_state()
+    except ImportError:
+        pass
 
 
 def _reset_pulse_state():
@@ -25455,6 +25464,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _job_routes.handle_get_jobs(self, path, query, parts=parts, srv=sys.modules[__name__]):
             return
+        if _browser_routes.handle_get_browser(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if path == "/pair" and len(parts) == 1:
             if DEMO_MODE:
                 self._json(403, {"ok": False, "error": "LAN pairing is disabled in demo mode"})
@@ -28369,6 +28380,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _avatar_routes.handle_delete_avatar(self, path, parts, query, srv=sys.modules[__name__]):
                 return
+            if _browser_routes.handle_delete_browser(self, path, parts, query, srv=sys.modules[__name__]):
+                return
             if (
                 len(parts) >= 4
                 and parts[:2] == ["api", "beads"]
@@ -28645,6 +28658,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _remote_nodes_routes.handle_post_remote_nodes(self, path, parts, query, srv=sys.modules[__name__]):  # wp-1j5.12
             return
         if _job_routes.handle_post_jobs(self, path, parts=parts, srv=sys.modules[__name__]):
+            return
+        if _browser_routes.handle_post_browser(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _onboarding_deps.handle_post_onboarding_deps(self, path, parts, srv=sys.modules[__name__]):
             return

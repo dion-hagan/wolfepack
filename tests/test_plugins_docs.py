@@ -93,9 +93,9 @@ def test_sidebar_plugins_group_position_and_links() -> None:
 # --- Catalog coverage ---------------------------------------------------------
 
 
-def test_all_19_contracts_documented_with_versions() -> None:
+def test_all_20_contracts_documented_with_versions() -> None:
     contracts = _contracts()["contracts"]
-    assert len(contracts) == 19, "core-contracts.json registry drifted from the documented count"
+    assert len(contracts) == 20, "core-contracts.json registry drifted from the documented count"
     overview = _read(OVERVIEW_PATH)
     for name, version in contracts.items():
         pattern = rf"`{re.escape(name)}`\s*\|\s*{re.escape(version)}"
@@ -104,9 +104,9 @@ def test_all_19_contracts_documented_with_versions() -> None:
         )
 
 
-def test_all_14_ui_slots_documented() -> None:
+def test_all_15_ui_slots_documented() -> None:
     slots = _contracts()["v1UiSlots"]
-    assert len(slots) == 14, "v1UiSlots registry drifted from the documented count"
+    assert len(slots) == 15, "v1UiSlots registry drifted from the documented count"
     overview = _read(OVERVIEW_PATH)
     for name, meta in slots.items():
         assert name in overview, f"UI slot {name!r} is not documented in Plugins-Overview.md"
@@ -191,7 +191,7 @@ def test_guide_html_registers_plugins_page() -> None:
     assert "Search all 13 pages" not in guide
     assert "1 / 13" not in guide
     # The guide page carries the full contract catalog.
-    assert "19 Contracts" in guide
+    assert "20 Contracts" in guide
     for name in _contracts()["contracts"]:
         assert name in guide, f"contract {name!r} missing from the guide plugins page"
     for name in _contracts()["v1UiSlots"]:

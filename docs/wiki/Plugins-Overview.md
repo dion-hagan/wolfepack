@@ -54,7 +54,7 @@ Not every idea needs a backend worker. Aim at the lowest-risk layer that fits:
 | --- | --- | --- | --- |
 | **L0 — Declarative** | Themes, saved views, personas, guide extensions | Pure JSON/CSS validated at load — **zero subprocess overhead, zero code execution** | Contrast-checked; ~0% conflict risk |
 | **L1 — Skills & Hooks** | `<plugin_id>:<name>` skills, declarative cron schedules, non-security lifecycle hooks, notifiers | Registry-mediated (`sync-skills.py`, scheduler) | Gate-0 security hooks stay immutable at Priority 0 |
-| **L2 — Sandboxed UI Slots** | The 14 named slots below | Iframes with `sandbox="allow-scripts"` (never `allow-same-origin`), strict CSP, injected theme CSS vars; `postMessage` JSON-RPC over `ui.bridge@1` | `window.parent` and `localStorage` blocked; exclusive-slot clashes resolved by a human via `slot-bindings.json` — no silent last-write-wins |
+| **L2 — Sandboxed UI Slots** | The 15 named slots below | Iframes with `sandbox="allow-scripts"` (never `allow-same-origin`), strict CSP, injected theme CSS vars; `postMessage` JSON-RPC over `ui.bridge@1` | `window.parent` and `localStorage` blocked; exclusive-slot clashes resolved by a human via `slot-bindings.json` — no silent last-write-wins |
 | **L3 — Subprocess RPC & Plugin Routes** | Your own endpoints under `/api/plugins/<id>/...`, read-only typed event bus | Isolated worker per plugin: newline-delimited JSON-RPC 2.0 over stdio, Windows Job Object / POSIX process group, RSS + timeout ceilings | No in-process Python in v1 — a crashing plugin cannot cascade into core; reserved core route prefixes can never be shadowed |
 | **L4 — Scoped Core Patches** | Anchored semantic patches when no slot exists | Composed into a content-addressed Zone C overlay cache; remapped by `core-symbol-moves.json` when core extracts modules | **Zero tracked core edits.** Hard-banned on `hooks/`, `permissions.py`, `update.py`, `pulse.py`. Tier-3 human approval; **3-release TTL** nudges graduation into a real slot |
 
@@ -102,13 +102,13 @@ The transaction record persists in `~/.wolfepack/local/update-tx.json`, so even 
 
 ---
 
-## Contract Catalog: All 19 Registered Contracts
+## Contract Catalog: All 20 Registered Contracts
 
 Every plugin declares the contract versions it uses in `plugin.json`; preflight compares them against the core registry in `packages/wolfeden/core-contracts.json` (core contract version **1.3.0**). Additive changes bump the minor version; breaking changes bump major with a ≥2-minor-release deprecation window.
 
 | Contract | Version | Layer | Runtime kind | Live surface / endpoint | Reference implementation & example |
 | --- | --- | --- | --- | --- | --- |
-| `ui.slots` | 1.0.0 | L2 | Sandboxed iframe, strict CSP | The 14 named slots below (`js/plugin-slots.js`, `js/four-page-shell.js`, `js/visual-inbox.js`, `js/beads-fullpage.js`) | `plugins/local.hue-alerts/plugin.json` — `header.status` pill |
+| `ui.slots` | 1.1.0 | L2 | Sandboxed iframe, strict CSP | The 15 named slots below (`js/plugin-slots.js`, `js/four-page-shell.js`, `js/visual-inbox.js`, `js/beads-fullpage.js`) | `plugins/local.hue-alerts/plugin.json` — `header.status` pill |
 | `ui.bridge` | 1.0.0 | L2 | `postMessage` JSON-RPC | iframe ⇄ shell channel (origin-locked) | `plugins/local.hue-alerts/plugin.json` |
 | `ui.themes` | 1.0.0 | L0 | Declarative JSON/CSS tokens | `GET /api/plugins/themes` (`plugin_themes.py`) | `plugins/local.wolfepack-dev-theme/plugin.json` — dark + light pair |
 | `http.plugin_router` | 1.0.0 | L3 | Fenced HTTP/SSE routes | `/api/plugins/<id>/*` (`plugin_router.py`) | `plugins/local.hue-alerts/plugin.json` — `/status`, `/trigger`, `/presets` |
@@ -127,6 +127,7 @@ Every plugin declares the contract versions it uses in `plugin.json`; preflight 
 | `ui.guide_extensions` | 1.0.0 | L0 | Declarative guide / glossary / FAQ / onboarding sections | `GET /api/plugins/guide-extensions` + `guide.section` / `onboarding.steps` slots (`plugin_guide_extensions.py`) | `plugins/examples/community.wolfepack.guide-extensions/` (`plugin_guide_extensions.py`) |
 | `ui.companion_cards` | 1.0.0 | L2 | Declarative tray & mobile cards | `GET /api/plugins/companion-cards` + `desktop.trayItem` / `mobile.card` slots (`plugin_companion_cards.py`) | `plugins/examples/community.wolfepack.companion-cards/` (`plugin_companion_cards.py`) |
 | `jobs.async` | 1.0.0 | L3 | Subprocess RPC (`contributes.jobs`), Core-owned queue | `GET /api/plugins/jobs` (`plugin_jobs.py`), `plugin:<id>:<job_id>` kinds, `standby_degraded` quarantine | `plugins/examples/community.wolfepack.async-jobs/` — `export-digest`, `cache-prune` |
+| `browser.session` | 1.0.0 | L3 | Core-brokered browser runtime & live stream | `/api/browser/profiles*`, `/api/browser/sessions*` (HTTP, SSE, RFC 6455 WS; `browser_routes.py`) | `workspace.dock` exclusive dock host with Tier-3 human takeover |
 
 > **Templates & living examples.** All **12 reference examples** ship under `plugins/examples/` (the `community.wolfepack.<slug>/` pattern, covering every contract and UI slot without being auto-loaded on boot), alongside the two bundled first-party plugins: `plugins/local.wolfepack-dev-theme/` (pure L0 declarative — one manifest, zero code) and `plugins/local.hue-alerts/` (full-stack L1–L3 — worker runtime, fenced routes, slot pill, skill). Copy any example into `~/.wolfepack/plugins/` to try it live.
 
@@ -161,7 +162,7 @@ See the canonical cross-provider checklist in `skills/core-vs-plugin/SKILL.md` (
 
 ---
 
-## Slot Catalog: All 14 Registered UI Slots
+## Slot Catalog: All 15 Registered UI Slots
 
 Declared in `core-contracts.json` (`v1UiSlots`). **Exclusive** slots allow exactly one owner; a clash quarantines the competitor and raises a `BLOCKED` gate condition with a one-click **Bind Slot** choice recorded in Zone C `slot-bindings.json`.
 
@@ -181,6 +182,7 @@ Declared in `core-contracts.json` (`v1UiSlots`). **Exclusive** slots allow exact
 | `onboarding.steps` | Shared | `js/plugin-slots.js` | First-run onboarding steps |
 | `desktop.trayItem` | Shared | `js/plugin-slots.js` | Desktop tray items |
 | `mobile.card` | Shared | `js/plugin-slots.js` | Mobile Companion cards |
+| `workspace.dock` | **Exclusive (1 owner)** | `js/four-page-shell.js` | Right-side workspace dock (e.g. live browser session panel) |
 
 ---
 
