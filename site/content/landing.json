@@ -5,7 +5,7 @@
   },
   "hero.deck": {
     "mode": "inline",
-    "value": "{{term:Frontier cloud}} labs want you renting intelligence by the {{term:token}} inside walled browser boxes &mdash; and lobbying to lock local {{term:open-weight}} models out of everyday hands. Independent builders are going the other way: running {{term:sovereign}}, provider-agnostic agent systems on hardware nobody can revoke."
+    "value": "Like climate change, AI isn&rsquo;t something any of us can simply wish away &mdash; it&rsquo;s a shared reality we all have to face head-on. {{term:Frontier cloud}} labs want you renting intelligence by the {{term:token}} inside walled browser boxes and lobbying to lock local {{term:open-weight}} models out of everyday hands. Independent builders are choosing a grounded answer: running {{term:sovereign}}, provider-agnostic agent systems on hardware nobody can revoke."
   },
   "hero.meta.overview_key": {
     "mode": "text",

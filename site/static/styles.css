@@ -309,15 +309,21 @@ a:hover {
 .brand-mark {
   width: 28px;
   height: 28px;
-  border-radius: 5px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-radius: 20.3%;
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-mono);
-  font-weight: 800;
-  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.brand-mark-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: inherit;
 }
 
 .brand-text {
@@ -4732,7 +4738,7 @@ html[data-theme="light"] .founder-portrait-media:not([data-user-selected="true"]
   margin: 0 0 22px;
   font-weight: 700;
   color: var(--text);
-  max-width: 820px;
+  max-width: 860px;
 }
 
 .ed-hero h1 em {
@@ -6162,16 +6168,14 @@ table.ledger-table td.col-os {
 .manifesto-brand-mark {
   width: 28px;
   height: 28px;
-  border-radius: 5px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-radius: 20.3%;
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-mono);
-  font-weight: 800;
-  font-size: 14px;
-  line-height: 1;
+  flex-shrink: 0;
 }
 
 .manifesto-brand-name {
@@ -6702,7 +6706,6 @@ html[data-home-mode="human"] body.has-home-mode .site-header .container {
   body.has-home-mode .brand-mark {
     width: 26px;
     height: 26px;
-    font-size: 13px;
   }
 }
 

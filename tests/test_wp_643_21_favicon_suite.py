@@ -61,8 +61,8 @@ class TestFaviconSuite(unittest.TestCase):
         self.assertTrue(root.tag.endswith("svg"))
         self.assertEqual(root.attrib.get("viewBox"), "0 0 64 64")
         lowered = raw.lower()
-        self.assertIn("#181512", lowered)
-        self.assertIn("#e89c52", lowered)
+        for hex_color in ("#34d399", "#10a372", "#061b14", "#0d3829", "#ffffff"):
+            self.assertIn(hex_color, lowered)
 
     def test_apple_touch_icon_png_valid_180x180(self) -> None:
         png_path = STATIC_DIR / "apple-touch-icon.png"
