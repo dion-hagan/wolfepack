@@ -12,6 +12,7 @@ Routes
 ``POST   /api/sessions/<thread_id>/queue``            enqueue a composer message
 ``PATCH  /api/sessions/<thread_id>/queue/<item_id>``  edit prompt / toggle delivery_mode
 ``POST   /api/sessions/<thread_id>/queue/batch-claim`` claim a batch
+``POST   /api/sessions/<thread_id>/queue/reorder``     persist unified order + hold/resume
 ``POST   /api/sessions/<thread_id>/queue/<item_id>/defer``  defer / undefer
 ``DELETE /api/sessions/<thread_id>/queue/<item_id>``  cancel / dismiss an item
 
@@ -202,6 +203,8 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
         action = "transfer"
     elif _queue_prefix_ok(parts) and len(parts) == 5 and str(parts[4]) == "drain":
         action = "drain"
+    elif _queue_prefix_ok(parts) and len(parts) == 5 and str(parts[4]) == "reorder":
+        action = "reorder"
     elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "defer":
         action = "defer"
     elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "confirm":
@@ -267,6 +270,15 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
             )
         elif action == "drain":
             payload = _composer_queue_drain.drain_thread_composer_queue(thread_id, srv=srv)
+        elif action == "reorder":
+            payload = _queue_triage.reorder_queue(
+                thread_id,
+                body.get("item_ids"),
+                resume_ids=body.get("resume_ids"),
+                hold_ids=body.get("hold_ids"),
+                srv=srv,
+                outbox_records=_fetch_outbox_records(),
+            )
         elif action == "confirm":
             item_id = urllib.parse.unquote(str(parts[4]))
             payload = _queue_triage.confirm_delivered(

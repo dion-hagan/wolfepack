@@ -23507,6 +23507,15 @@ def _drain_parent_callback_queue(parent_id):
     pid = str(parent_id or "").strip()
     if not pid:
         return {"drained": 0, "queued": 0}
+    srv = sys.modules[__name__]
+    if _queue_triage.is_interrupt_reserved(pid, srv=srv):
+        return {"drained": 0, "queued": 0, "reason": "interrupt_reserved"}
+    next_item = _queue_triage.peek_next_drain_candidate(pid, srv=srv)
+    if next_item is not None and next_item.get("kind") == "composer" and not _is_session_busy(pid):
+        c_res = _composer_queue_drain.drain_thread_composer_queue(pid, srv=srv)
+        with _PARENT_WAKE_LOCK:
+            q_len = len(_PARENT_WAKE_QUEUES.get(pid) or ())
+        return {"drained": 0, "queued": q_len, "reason": "human_first", "composer_drained": c_res.get("drained", 0)}
     with _PARENT_WAKE_LOCK:
         q = _PARENT_WAKE_QUEUES.get(pid)
         if q is None or not q:
@@ -23516,7 +23525,7 @@ def _drain_parent_callback_queue(parent_id):
             return {"drained": 0, "queued": len(q), "reason": "already_draining"}
         if _is_session_busy(pid):
             return {"drained": 0, "queued": len(q), "reason": "parent_busy"}
-        raw_batch = _callback_batching.pop_ready_callback_batch(q, _queue_triage.select_next_ready_callback)
+        raw_batch = _queue_triage.pop_ready_callback_batch_before_human(pid, q)
         if not raw_batch:
             return {"drained": 0, "queued": len(q), "reason": "all_deferred"}
         for raw_it in raw_batch:
