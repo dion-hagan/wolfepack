@@ -26,6 +26,7 @@ errors when this folder is used as the bundled dir.
 | `community.wolfepack.guide-extensions` | `community.wolfepack.guide-extensions` | `ui.guide_extensions` | declarative | Guide section (file-backed and inline) plus an onboarding step |
 | `community.wolfepack.companion-cards` | `community.wolfepack.companion-cards` | `ui.companion_cards`, `ui.bridge` | subprocess_rpc | Desktop tray items (`open_path` and `rpc` kinds) and a mobile companion card |
 | `community.wolfepack.ui-slots-and-routes` | `community.wolfepack.ui-slots-and-routes` | `ui.slots`, `ui.bridge`, `http.plugin_router`, `events.schema`, `skills.manifest`, `hooks.runtime`, `backend.sdk` | subprocess_rpc | Raw uiSlot claims, fenced plugin routes, a namespaced skill, a hook stub and the worker protocol |
+| `community.wolfepack.browser-workspace` | `community.wolfepack.browser-workspace` | `ui.slots`, `browser.session` | subprocess_rpc | Exclusive `workspace.dock` panel paired with the Core-brokered `browser.session` contract |
 
 Runtime kinds: **subprocess_rpc** examples ship a stdlib-only
 `backend/worker.py` that speaks newline-delimited JSON-RPC 2.0 over stdio and
@@ -68,7 +69,8 @@ Every `v1UiSlots` entry in `core-contracts.json` is demonstrated:
   (cockpit-widgets), `composer.action` + `command.palette` (composer-actions,
   via uiSlots and action placement), `mobile.card` (companion-cards),
   `compute.provider` (compute-provider), `guide.section` + `onboarding.steps`
-  (guide-extensions), `desktop.trayItem` (companion-cards tray items).
+  (guide-extensions), `desktop.trayItem` (companion-cards tray items),
+  `workspace.dock` (browser-workspace, **exclusive**, max 1 owner).
 
 ## Ground rules for examples
 

@@ -31,7 +31,7 @@ WAVE3_CONTRACTS = {
 
 # Surfaces + versions that existed before Wave 3 and must survive untouched.
 LEGACY_CONTRACT_SURFACES = {
-    "ui.slots": "1.0.0",
+    "ui.slots": "1.1.0",
     "ui.bridge": "1.0.0",
     "ui.themes": "1.0.0",
     "http.plugin_router": "1.0.0",

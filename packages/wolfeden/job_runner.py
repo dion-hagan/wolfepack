@@ -80,7 +80,13 @@ ACTIVE_JOB_STATUSES: frozenset[str] = frozenset(("queued", "running"))
 
 #: Concurrency cap per lane. ``gpu`` and ``media`` are serial; ``default`` is the
 #: lane unnamed jobs land in.
-DEFAULT_LANE_LIMITS: dict[str, int] = {"gpu": 1, "media": 1, "io": 4, "default": 4}
+DEFAULT_LANE_LIMITS: dict[str, int] = {
+    "gpu": 1,
+    "media": 1,
+    "browser": 2,
+    "io": 4,
+    "default": 4,
+}
 #: Cap applied to a lane name nobody configured.
 DEFAULT_LANE_LIMIT: int = 2
 
