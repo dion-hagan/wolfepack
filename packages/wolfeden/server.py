@@ -17812,7 +17812,9 @@ def _normalize_harness_event(obj):
         raw_env = (parsed_info or {}).get("raw_envelope")
         parsed_refs = (parsed_info or {}).get("refs") or ((stored_meta or {}).get("refs") if stored_meta else None) or []
 
-        if sender_raw == "user" and not is_inter and not stored_meta:
+        sender_raw_lc = sender_raw.lower()
+        is_human_raw = sender_raw_lc in ("user", "human", "")
+        if is_human_raw and not is_inter and not stored_meta:
             item = {"kind": "user", "sender": "You", "sender_type": "user",
                     "explicit_human": True, "text": raw_text, "timestamp": ts}
             if clean_dm:
@@ -17837,7 +17839,7 @@ def _normalize_harness_event(obj):
             if clean_dm:
                 item["decision_meta"] = clean_dm
             items.append(_shift_prompt_vis.annotate_user_item(item))
-        elif sender_raw == "user" and (is_inter or stored_meta):
+        elif is_human_raw and (is_inter or stored_meta):
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta)
             eff_type = (
                 (parsed_info or {}).get("sender_type")
@@ -23246,6 +23248,9 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
     if _is_session_busy(parent_id, meta):
         raise RuntimeError("parent session is busy")
     warm_on = bool((cfg or {}).get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+    clean_explicit_meta = _sanitize_sender_meta(sender_meta)
+    is_human_sender = str(sender or "").strip().lower() in ("", "human", "user") and not clean_explicit_meta
+    eff_sender = "user" if is_human_sender else sender
     if source == "harness":
         model = str(meta.get("model") or "")
         if not _is_valid_run_model(model):
@@ -23302,18 +23307,21 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             use_new_sid = True
             session_id = str(uuid.uuid4())
         _update_harness_meta_atomic(meta_path, {
-            "last_turn_sender": sender,
-            "triggered_by_callback": (sender in ("beta_callback", "council_summary", "mention_consult")),
+            "last_turn_sender": eff_sender,
+            "triggered_by_callback": (eff_sender in ("beta_callback", "council_summary", "mention_consult")),
             "notify_armed": False,
         }, run_id=key)
-        cb_parsed = _parse_inter_agent_envelope(display_to_record)
-        cb_sender_meta = _merge_sender_meta(sender_meta, (cb_parsed or {}).get("sender_meta"))
-        if not cb_sender_meta:
-            cb_kind = sender if sender in _ALLOWED_INTER_AGENT_KINDS else "beta_callback"
-            cb_sender_meta = _sanitize_sender_meta({
-                "name": "Beta Callback" if cb_kind == "beta_callback" else (_resolve_agent_sender_label(sender) or sender),
-                "kind": cb_kind,
-            })
+        if is_human_sender:
+            cb_sender_meta = None
+        else:
+            cb_parsed = _parse_inter_agent_envelope(display_to_record)
+            cb_sender_meta = _merge_sender_meta(clean_explicit_meta, (cb_parsed or {}).get("sender_meta"))
+            if not cb_sender_meta:
+                cb_kind = eff_sender if eff_sender in _ALLOWED_INTER_AGENT_KINDS else "beta_callback"
+                cb_sender_meta = _sanitize_sender_meta({
+                    "name": "Beta Callback" if cb_kind == "beta_callback" else (_resolve_agent_sender_label(eff_sender) or eff_sender),
+                    "kind": cb_kind,
+                })
         if route.get("transport") == "agy_cli":
             existing_agy_cid = None if pend else meta.get("agy_conversation_id")
             _spawn_agy_turn_serialized(
@@ -23325,7 +23333,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 permission_mode=effective_mode,
                 display_text=display_to_record,
                 existing_conversation_id=existing_agy_cid,
-                sender=sender,
+                sender=eff_sender,
                 sender_meta=cb_sender_meta,
             )
             if pend:
@@ -23349,7 +23357,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 permission_mode=effective_mode,
                 display_text=display_to_record,
                 existing_thread_id=existing_codex_thread,
-                sender=sender,
+                sender=eff_sender,
                 sender_meta=cb_sender_meta,
             )
             if pend:
@@ -23372,7 +23380,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                     display_text=display_to_record,
                     auto_close_after_turn=(not warm_on),
                     clear_pending_compaction=bool(pend),
-                    sender=sender,
+                    sender=eff_sender,
                     sender_meta=cb_sender_meta,
                 )
                 return True, ""
@@ -23392,7 +23400,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 effort=effort,
                 role=str(meta.get("role") or ""),
                 parent_session_id="",
-                sender=sender,
+                sender=eff_sender,
                 sender_meta=cb_sender_meta,
             )
         except OSError:
@@ -23436,7 +23444,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                     effort=effort,
                     permission_mode=permission_mode,
                     label=str(meta.get("label") or ""),
-                    sender=sender,
+                    sender=eff_sender,
                 )
                 return True, ""
             except OSError:
