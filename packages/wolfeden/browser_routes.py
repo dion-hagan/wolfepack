@@ -808,6 +808,43 @@ def handle_post_browser(
         if len(segs) == 5 and segs[2] == "sessions":
             session_id, verb = segs[3], segs[4]
 
+            if verb == "approve":
+                if not caller["is_human"]:
+                    drain = getattr(handler, "_drain_unread_body", None)
+                    if callable(drain):
+                        drain()
+                    _send_json_error(
+                        handler,
+                        403,
+                        "tier3_autopick_forbidden",
+                        "Tier-3 browser approvals require explicit human sign-off",
+                    )
+                    return True
+                payload = _read_body(handler, body)
+                if payload is None:
+                    _send_json_error(handler, 400, "invalid_json", "invalid JSON body")
+                    return True
+                if bool(payload.get("auto_pick", False)):
+                    _send_json_error(
+                        handler,
+                        403,
+                        "tier3_autopick_forbidden",
+                        "Tier-3 browser approvals cannot be auto-picked",
+                    )
+                    return True
+                approval_id = str(payload.get("approval_id") or "")
+                decision = str(payload.get("decision") or "approve")
+                res = br.resolve_pending_approval(
+                    session_id,
+                    approval_id,
+                    decision=decision,
+                    actor_tier="human",
+                    actor_handle=caller["handle"],
+                    auto_pick=False,
+                )
+                handler._json(200, _wrap_obj(res, "session"))
+                return True
+
             if verb in ("input", "resume", "popout"):
                 if not _require_human(handler, caller, "Browser %s requires Human owner (Tier-3)" % verb):
                     drain = getattr(handler, "_drain_unread_body", None)
