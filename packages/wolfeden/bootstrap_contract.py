@@ -166,6 +166,11 @@ CHECKLIST_DEN_CARDS = (
     "Surface CEO-level decisions via #den with stable card/commitment IDs; "
     "reconcile duplicates."
 )
+CHECKLIST_INTERACTIVE_CARDS = (
+    'When asking to pick/approve, emit ```action-card JSON '
+    '({"id":"...","title":"...","options":[{"label":"...","value":"..."}]}; '
+    '"tier":"tier3" for human gates) - never plain-text "Reply with 1, 2, or 3" menus.'
+)
 CHECKLIST_BETA_TEAM = (
     "Manage team Beads; staff Pups within fleet limits; report as a status "
     "table."
@@ -202,6 +207,7 @@ CRITICAL_CHECKLIST_ITEMS = {
     "oversight": CHECKLIST_OVERSIGHT,
     "delegation": CHECKLIST_DELEGATION,
     "den_cards": CHECKLIST_DEN_CARDS,
+    "interactive_cards": CHECKLIST_INTERACTIVE_CARDS,
     "beta_team": CHECKLIST_BETA_TEAM,
     "pup_scope": CHECKLIST_PUP_SCOPE,
     "reviewer_readonly": CHECKLIST_REVIEWER_READONLY,
@@ -217,8 +223,8 @@ CORE_CHECKLIST_KEYS = ("source_index", "init_rules", "bead_refs", "live_steps")
 #: :func:`critical_checklist`). An unknown or empty role falls back to
 #: :data:`DEFAULT_CHECKLIST_KEYS`.
 ROLE_CRITICAL_CHECKLISTS = {
-    "alpha": CORE_CHECKLIST_KEYS + ("delegation", "oversight", "den_cards", "previews", "headless_no_bg"),
-    "den_lead": CORE_CHECKLIST_KEYS + ("oversight", "den_cards", "previews", "headless_no_bg"),
+    "alpha": CORE_CHECKLIST_KEYS + ("delegation", "oversight", "den_cards", "interactive_cards", "previews", "headless_no_bg"),
+    "den_lead": CORE_CHECKLIST_KEYS + ("oversight", "den_cards", "interactive_cards", "previews", "headless_no_bg"),
     "beta": CORE_CHECKLIST_KEYS + ("oversight", "beta_team", "previews", "headless_no_bg"),
     "pup": CORE_CHECKLIST_KEYS + ("pup_scope",),
     "reviewer": CORE_CHECKLIST_KEYS + ("reviewer_readonly",),
