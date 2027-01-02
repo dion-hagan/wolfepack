@@ -832,3 +832,52 @@ body.light #tdHeaderHealthPill[data-tone="danger"] {
 @media (prefers-reduced-motion: reduce) {
   #tdHeaderHealthPill { transition: none; }
 }
+
+/* --- Chat internal hash links (wp-mow) ---
+   Same-tab pills for markdown internal links ([Open Inbox](#inbox),
+   [View Report](#inbox/<id>), [Open Bead](#bead=<id>),
+   [Command Center](#command)), rendered by js/chat-hash-links.js.
+   Dark + light safe. */
+.md .md-hash-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 0.92em;
+  line-height: 1.5;
+  color: var(--w2-sage, #58c285);
+  background: rgba(88, 194, 133, 0.10);
+  border: 1px solid rgba(88, 194, 133, 0.30);
+  border-radius: 7px;
+  padding: 1px 8px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.md .md-hash-link:hover {
+  background: rgba(88, 194, 133, 0.18);
+  border-color: rgba(88, 194, 133, 0.52);
+  color: #7ed6a3;
+  text-decoration: none;
+}
+.md .md-hash-link:focus-visible {
+  outline: 2px solid rgba(88, 194, 133, 0.60);
+  outline-offset: 1px;
+}
+:root[data-theme="light"] .md .md-hash-link,
+html[data-theme="light"] .md .md-hash-link,
+body.theme-light .md .md-hash-link,
+body.light .md .md-hash-link {
+  color: #177240;
+  background: rgba(23, 114, 64, 0.09);
+  border-color: rgba(23, 114, 64, 0.38);
+}
+:root[data-theme="light"] .md .md-hash-link:hover,
+html[data-theme="light"] .md .md-hash-link:hover,
+body.theme-light .md .md-hash-link:hover,
+body.light .md .md-hash-link:hover {
+  background: rgba(23, 114, 64, 0.16);
+  border-color: rgba(23, 114, 64, 0.58);
+  color: #0f5c33;
+}
+/* --- End chat internal hash links (wp-mow) --- */

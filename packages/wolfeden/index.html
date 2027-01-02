@@ -25272,6 +25272,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
 <script src="/js/performance-activity-tree.js"></script>
 <script src="/js/artifacts-saved-ui.js"></script>
 <script src="/js/visual-inbox.js"></script>
+<script src="/js/chat-hash-links.js"></script>
 <script src="/js/bead-attachments.js"></script>
 <script src="/js/beads-blockers.js"></script>
 <script src="/js/beads-timeline.js"></script>
@@ -27669,6 +27670,18 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         + '><span class="md-file-link-ico" aria-hidden="true">' + _FILE_LINK_ICON_SVG + '</span>'
         + '<span class="md-file-link-label">' + label + "</span></a>"
       );
+      return "\u0000L" + idx + "\u0000";
+    });
+    // Internal hash links (wp-mow): #inbox/<id>, #bead=<id> and view hashes
+    // become same-tab pills; unsafe hashes stay literal markdown text.
+    s = s.replace(/\[([^\]]+)\]\((#[^\s)]+)\)/g, function (match, label, hrefEsc) {
+      const hashApi = window.WolfeDenChatHashLinks;
+      const hashHtml = (hashApi && typeof hashApi.renderChatHashLinkHtml === "function")
+        ? hashApi.renderChatHashLinkHtml(label, hrefEsc, esc)
+        : null;
+      if (!hashHtml) return match;
+      const idx = linkTokens.length;
+      linkTokens.push(hashHtml);
       return "\u0000L" + idx + "\u0000";
     });
     s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+?)([.,;:!?)]*)(?=[\s<]|$)/g, function (_, lead, url, trail) {
