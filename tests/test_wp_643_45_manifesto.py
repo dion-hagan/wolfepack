@@ -116,8 +116,10 @@ class _PageInspector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
+        self._exhibit_depth = 0
         self._in_title = False
         self.text_chunks: list[str] = []
+        self.non_exhibit_text_chunks: list[str] = []
         self.title_chunks: list[str] = []
         self.meta_tags: list[dict[str, str]] = []
         self.links: list[str] = []
@@ -126,8 +128,13 @@ class _PageInspector(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
+        classes = attr_map.get("class", "").split()
         if t in ("script", "style"):
             self._skip_depth += 1
+        elif t == "figure" and "tweet-exhibit" in classes:
+            self._exhibit_depth += 1
+        elif self._exhibit_depth > 0 and t == "figure":
+            self._exhibit_depth += 1
         elif t == "title":
             self._in_title = True
         elif t == "meta":
@@ -141,6 +148,8 @@ class _PageInspector(HTMLParser):
         t = tag.lower()
         if t in ("script", "style") and self._skip_depth > 0:
             self._skip_depth -= 1
+        elif t == "figure" and self._exhibit_depth > 0:
+            self._exhibit_depth -= 1
         elif t == "title":
             self._in_title = False
 
@@ -150,10 +159,16 @@ class _PageInspector(HTMLParser):
         if self._in_title:
             self.title_chunks.append(data)
         self.text_chunks.append(data)
+        if self._exhibit_depth == 0:
+            self.non_exhibit_text_chunks.append(data)
 
     @property
     def visible_text(self) -> str:
         return " ".join(self.text_chunks)
+
+    @property
+    def non_exhibit_text(self) -> str:
+        return " ".join(self.non_exhibit_text_chunks)
 
     @property
     def title(self) -> str:
@@ -237,8 +252,14 @@ def test_manifesto_meta_and_minimal_stealth_chrome(built_dist: pathlib.Path) -> 
     assert robots_metas == ["noindex, nofollow"]
     assert parser.canonical_links == [], "Unlisted preview should omit canonical link"
 
-    # Only in-page skip link and Zero Degrees footnote anchors allowed; zero links to site pages or GitHub.
-    assert parser.links == ["#main-content", "#fn-zero-degrees", "#fnref-zero-degrees"]
+    # Only in-page skip link and Zero Degrees / @mgrczyk footnote anchors allowed; zero links to site pages or GitHub.
+    assert parser.links == [
+        "#main-content",
+        "#fn-zero-degrees",
+        "#fnref-zero-degrees",
+        "#fn-mgrczyk",
+        "#fnref-mgrczyk",
+    ]
     for href in parser.links:
         lower = href.lower()
         assert "github.com" not in lower
@@ -279,8 +300,20 @@ def test_manifesto_zero_banned_jargon(built_dist: pathlib.Path) -> None:
     assert meta_descriptions, "Expected description/social meta tags"
 
     combined_text = "\n".join([parser.title, *meta_descriptions, parser.visible_text])
-    hits = find_jargon_hits(combined_text)
-    assert hits == [], f"Banned jargon found on /manifesto: {hits}"
+    non_exhibit_combined = "\n".join([parser.title, *meta_descriptions, parser.non_exhibit_text])
+
+    # "Claude" is allowed strictly inside the verbatim .tweet-exhibit primary-source quote.
+    exhibit_only_terms = {"claude"}
+    full_page_hits = [t for t in find_jargon_hits(combined_text) if t not in exhibit_only_terms]
+    outside_exhibit_hits = [t for t in find_jargon_hits(non_exhibit_combined) if t in exhibit_only_terms]
+    assert full_page_hits == [], f"Banned jargon found on /manifesto: {full_page_hits}"
+    assert outside_exhibit_hits == [], (
+        f"Quote-only terms leaked outside .tweet-exhibit on /manifesto: {outside_exhibit_hits}"
+    )
+
+    # Confirm CEO-approved plain-human terms (wp-643.51) are clearly present.
+    for required_term in ("AI", "OpenAI", "Anthropic", "Google", "future of work"):
+        assert required_term in combined_text, f"Missing expected plain-human term {required_term!r}"
 
 
 def test_manifesto_server_x_robots_header(built_dist: pathlib.Path, tmp_path: pathlib.Path) -> None:
@@ -298,7 +331,7 @@ def test_manifesto_server_x_robots_header(built_dist: pathlib.Path, tmp_path: pa
             status, headers, body = _http_get(f"{base}{route}")
             assert status == 200, f"{route} returned {status}"
             assert headers.get("x-robots-tag") == "noindex, nofollow", f"{route} missing X-Robots-Tag"
-            assert b"Don\xe2\x80\x99t Hand the Keys to Three Companies." in body
+            assert b"Don\xe2\x80\x99t Hand the Future of Work to Three AI Companies." in body
 
         # Confirm other routes are untouched (no X-Robots-Tag added to /).
         status, headers, _ = _http_get(f"{base}/")

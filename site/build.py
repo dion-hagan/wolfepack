@@ -2200,6 +2200,67 @@ def _render_home_mode_toast() -> str:
   </div>"""
 
 
+def _render_tweet_exhibit(
+    *,
+    kicker: str,
+    author: str,
+    handle: str,
+    quote_html: str,
+    meta_html: str,
+    status_label: str,
+    footnote_html: str,
+    fn_num: int,
+    fn_id: str,
+    fnref_id: str,
+    aria_label: str = "Archived post by Michael (@mgrczyk) on X.com",
+    fn_aria_label: str = "Footnote {num}: About Michael Graczyk (@mgrczyk)",
+    indent: str = "        ",
+) -> str:
+    """Render an archival primary-source tweet exhibit figure and linked footnote."""
+    esc = lambda value: html.escape(str(value), quote=True)
+    esc_text = lambda value: html.escape(str(value))
+    avatar_initial = esc_text(author.strip()[:1].upper() or "M")
+    fn_label = fn_aria_label.format(num=fn_num)
+    verified_svg = (
+        '<svg class="tweet-exhibit-verified" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        '<path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81'
+        'c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91'
+        'c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.21 2.9.8 3.91s2.52 1.26 3.91.81'
+        'c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91'
+        'c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-5.23 1.47 1.36-6.2 6.77z"/>'
+        "</svg>"
+    )
+    return (
+        f'{indent}<figure class="tweet-exhibit" aria-label="{esc(aria_label)}">\n'
+        f'{indent}  <div class="tweet-exhibit-eyebrow">\n'
+        f'{indent}    <span class="tweet-exhibit-dot" aria-hidden="true"></span>\n'
+        f'{indent}    <span class="tweet-exhibit-kicker">{esc_text(kicker)}</span>\n'
+        f"{indent}  </div>\n"
+        f'{indent}  <div class="tweet-exhibit-author-row">\n'
+        f'{indent}    <span class="tweet-exhibit-avatar" aria-hidden="true">{avatar_initial}</span>\n'
+        f'{indent}    <div class="tweet-exhibit-identity">\n'
+        f'{indent}      <div class="tweet-exhibit-name-line">\n'
+        f'{indent}        <span class="tweet-exhibit-author">{esc_text(author)}</span>\n'
+        f"{indent}        {verified_svg}\n"
+        f'{indent}        <sup class="fn-ref"><a href="#{esc(fn_id)}" id="{esc(fnref_id)}" aria-label="{esc(fn_label)}">{fn_num}</a></sup>\n'
+        f"{indent}      </div>\n"
+        f'{indent}      <span class="tweet-exhibit-handle">{esc_text(handle)}</span>\n'
+        f"{indent}    </div>\n"
+        f"{indent}  </div>\n"
+        f"{indent}  {quote_html}\n"
+        f'{indent}  <figcaption class="tweet-exhibit-meta">\n'
+        f"{indent}    <span>{meta_html}</span>\n"
+        f'{indent}    <span class="tweet-exhibit-status">{esc_text(status_label)}</span>\n'
+        f"{indent}  </figcaption>\n"
+        f"{indent}</figure>\n"
+        f'{indent}<aside id="{esc(fn_id)}" class="section-footnote tweet-exhibit-footnote" aria-label="Footnote {fn_num}">\n'
+        f'{indent}  <span class="fn-num" aria-hidden="true">{fn_num}</span>\n'
+        f"{indent}  {footnote_html}\n"
+        f'{indent}  <a class="fn-back" href="#{esc(fnref_id)}" aria-label="Back to quoted post">↩</a>\n'
+        f"{indent}</aside>"
+    )
+
+
 def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR) -> str:
     """Render the plain-human broadsheet view directly inside `/` from `manifesto.json`.
 
@@ -2242,6 +2303,21 @@ def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR)
 
     veto_paras_html = "\n".join(
         f"        <p>{esc_text(p)}</p>" for p in veto["paragraphs"]
+    )
+
+    tweet_data = veto["tweet_exhibit"]
+    veto_tweet_html = _render_tweet_exhibit(
+        kicker=tweet_data["kicker"],
+        author=tweet_data["author"],
+        handle=tweet_data["handle"],
+        quote_html=f'<blockquote class="tweet-exhibit-quote">{esc_text(tweet_data["quote"])}</blockquote>',
+        meta_html=esc_text(tweet_data["meta"]),
+        status_label="Subsequently deleted",
+        footnote_html=f'<p class="fn-body">{esc_text(tweet_data["footnote"])}</p>',
+        fn_num=2,
+        fn_id="fn-mgrczyk-human",
+        fnref_id="fnref-mgrczyk-human",
+        indent="        ",
     )
 
     veto_lines_html = "\n".join(
@@ -2321,6 +2397,7 @@ def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR)
         <div class="hm-human-prose">
 {veto_paras_html}
         </div>
+{veto_tweet_html}
         <ul class="hm-human-lines" role="list">
 {veto_lines_html}
         </ul>
@@ -2541,6 +2618,19 @@ def _render_landing_page(
     if copy_manifest is None:
         copy_manifest = {}
     stamped = _page_copy_stamper("landing", copy, copy_manifest, term_map)
+    s2_tweet_html = _render_tweet_exhibit(
+        kicker="Primary Source · X.com · Archived (Deleted)",
+        author="Michael",
+        handle="@mgrczyk",
+        quote_html=stamped("blockquote", "s2.tweet_quote", attrs='class="tweet-exhibit-quote"'),
+        meta_html="3:15 PM &middot; 12/22/26 &middot; 417 Views",
+        status_label="Subsequently deleted",
+        footnote_html=stamped("p", "s2.tweet_footnote", attrs='class="fn-body"'),
+        fn_num=1,
+        fn_id="fn-mgrczyk",
+        fnref_id="fnref-mgrczyk",
+        indent="          ",
+    )
 
     # NOTE (wp-643.39): a few elements below stay hardcoded on purpose because
     # tests/test_website_core.py pins their exact literal markup: the hero <h1>
@@ -2691,6 +2781,8 @@ def _render_landing_page(
 
           {stamped("p", "s2.para2")}
 
+{s2_tweet_html}
+
           <blockquote class="pullquote">
             {stamped("p", "pullquote.line", attrs='class="pullquote-line"')}
             {stamped("p", "pullquote.sub", attrs='class="pullquote-sub"')}
@@ -2819,7 +2911,7 @@ def _render_landing_page(
           <hr>
           <section id="federation" class="federation-section essay-anchor" aria-labelledby="federation-heading">
             {stamped("p", "federation.kicker", attrs='class="sec-kicker"')}
-            <h2 id="federation-heading">{stamped("span", "federation.heading")}<sup class="fn-ref"><a href="#fn-zero-degrees" id="fnref-zero-degrees" aria-label="Footnote 1: Zero Degrees and the +3°C climate threshold">1</a></sup></h2>
+            <h2 id="federation-heading">{stamped("span", "federation.heading")}<sup class="fn-ref"><a href="#fn-zero-degrees" id="fnref-zero-degrees" aria-label="Footnote 2: Zero Degrees and the +3°C climate threshold">2</a></sup></h2>
             {stamped("p", "federation.para1")}
             {stamped("p", "federation.para2")}
 
@@ -2861,8 +2953,8 @@ def _render_landing_page(
             </div>
 
             {stamped("blockquote", "federation.thesis", attrs='class="federation-thesis"')}
-            <aside id="fn-zero-degrees" class="section-footnote" aria-label="Footnote 1">
-              <span class="fn-num" aria-hidden="true">1</span>
+            <aside id="fn-zero-degrees" class="section-footnote" aria-label="Footnote 2">
+              <span class="fn-num" aria-hidden="true">2</span>
               {stamped("p", "federation.footnote", attrs='class="fn-body"')}
               <a class="fn-back" href="#fnref-zero-degrees" aria-label="Back to heading">↩</a>
             </aside>
@@ -3737,6 +3829,21 @@ def _render_manifesto_page(
         f"        <p>{esc_text(p)}</p>" for p in veto["paragraphs"]
     )
 
+    tweet_data = veto["tweet_exhibit"]
+    veto_tweet_html = _render_tweet_exhibit(
+        kicker=tweet_data["kicker"],
+        author=tweet_data["author"],
+        handle=tweet_data["handle"],
+        quote_html=f'<blockquote class="tweet-exhibit-quote">{esc_text(tweet_data["quote"])}</blockquote>',
+        meta_html=esc_text(tweet_data["meta"]),
+        status_label="Subsequently deleted",
+        footnote_html=f'<p class="fn-body">{esc_text(tweet_data["footnote"])}</p>',
+        fn_num=2,
+        fn_id="fn-mgrczyk",
+        fnref_id="fnref-mgrczyk",
+        indent="        ",
+    )
+
     veto_lines_html = "\n".join(
         f"""          <li class="manifesto-line-item">
             <span class="manifesto-line-dot" aria-hidden="true"></span>
@@ -3851,6 +3958,7 @@ def _render_manifesto_page(
         <div class="manifesto-prose">
 {veto_paras_html}
         </div>
+{veto_tweet_html}
         <ul class="manifesto-lines" role="list">
 {veto_lines_html}
         </ul>
