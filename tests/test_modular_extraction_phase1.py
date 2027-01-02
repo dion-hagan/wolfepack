@@ -149,7 +149,8 @@ class TestStaticRouterAndJsModules(unittest.TestCase):
 
         status, ctype, _cc, body = self._get_raw("/favicon.ico")
         self.assertEqual(status, 200)
-        self.assertIn("image/svg+xml", ctype)
+        self.assertEqual(ctype, "image/x-icon")
+        self.assertEqual(body, (ROOT / "packages" / "wolfeden" / "assets" / "wolf-icon.ico").read_bytes())
 
 
 class TestExtractedJsSyntaxAndBehavior(unittest.TestCase):
