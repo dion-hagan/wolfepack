@@ -976,12 +976,16 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         data = target.read_bytes()
         if ext in BASE_URL_REWRITE_EXTS:
             data = self._rewrite_base_url(data)
+        extra_headers: dict[str, str] | None = None
+        if rel == "manifesto/index.html":
+            extra_headers = {"X-Robots-Tag": "noindex, nofollow"}
         self._send_bytes(
             HTTPStatus.OK,
             data,
             content_type,
             cache_control=cache_control,
             compressible=ext in COMPRESSIBLE_EXTS,
+            extra_headers=extra_headers,
             head_only=head_only,
         )
 

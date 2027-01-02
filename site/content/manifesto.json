@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "title": "Don't Hand the Keys to Three Companies · WolfePack",
+    "description": "A plain-language note on who owns everyday intelligence, why home-owned tools matter, and how ordinary people keep the final say."
+  },
+  "header": {
+    "brand_name": "WolfePack"
+  },
+  "hero": {
+    "kicker": "A Note on Who Owns the Future",
+    "headline": "Don’t Hand the Keys to Three Companies.",
+    "deck": "Three giant corporations are trying to turn everyday intelligence into a toll booth — and quietly pressing governments to outlaw tools that ordinary people can own at home. This is a plain-language case for keeping the keys in human hands.",
+    "reading_note": "4 min read · Plain language"
+  },
+  "anchor_quote": {
+    "text": "If your ability to think, create, and make a living depends on a switch someone else can flip off, reprice, or outlaw, you don’t have independence — you have a lease."
+  },
+  "electricity": {
+    "kicker": "01 · The Electricity Question",
+    "heading": "You Would Never Rent Sunlight From a Utility",
+    "quote": "“Would you still pay a utility company for electricity if you had solar panels, batteries, and a generator sitting in your garage?”",
+    "lead": "That single question explains almost everything happening right now. Tools that help you write, organize, research, and think are becoming as basic as electricity. The real fight isn’t about flashy gadgets — it’s about whether you get to own your own power or pay a monthly meter forever.",
+    "cards": [
+      {
+        "num": "01",
+        "title": "Run everyday life on your own power",
+        "body": "Use the computer you already own for daily writing, planning, and thinking — privately, offline, and with zero corporate rent hanging over your desk."
+      },
+      {
+        "num": "02",
+        "title": "Tap the grid only when you genuinely need a surge",
+        "body": "Borrow extra horsepower from a big company only when a rare, demanding job calls for it — without surrendering your home, your notes, or your habits."
+      },
+      {
+        "num": "03",
+        "title": "Never let three utilities outlaw home solar",
+        "body": "Right now, the same giant companies collecting rent on every answer are lobbying lawmakers with “safety theater” meant to ban home-owned tools and lock humanity behind three corporate meters."
+      }
+    ]
+  },
+  "commons": {
+    "kicker": "02 · Earth & Community",
+    "heading": "Millions of Idle Home Computers. One People-Owned Commons. Zero Planet-Cookers.",
+    "paragraphs": [
+      "Look at the two futures sitting in front of us. One path bulldozes farmland, drains neighborhood water tables, and raises ten-acre windowless warehouses humming night and day — boiling rivers just to rent answers back to us by the minute.",
+      "The other path uses what already exists. Millions of home computers sit completely quiet for eighteen or more hours a day in bedrooms, living rooms, and small offices. People already paid for them. They already sit on home electricity, rooftop solar, and home batteries.",
+      "Pooling that quiet, everyday power into a shared commons means we never have to pour another yard of concrete or surrender our towns’ water supply to a billionaire’s meter."
+    ],
+    "pillars": [
+      {
+        "num": "01",
+        "title": "Use What’s Already Built",
+        "body": "Put quiet machines sitting inside real homes to work together instead of manufacturing vast new warehouses nobody in the neighborhood asked for."
+      },
+      {
+        "num": "02",
+        "title": "Spare Our Water & Land",
+        "body": "Lean on existing household outlets, rooftop solar, and home batteries — protecting farmland, drinking water, and local power grids from industrial strain."
+      },
+      {
+        "num": "03",
+        "title": "People-Owned Commons Over Corporate Rent",
+        "body": "Trade spare quiet hours with neighbors and independent people who share the same values — building resilience no boardroom can reprice or shut down overnight."
+      }
+    ],
+    "closer": "The future doesn’t need another ten-acre warehouse boiling a river. It needs ordinary people choosing to share the quiet power already sitting in their homes."
+  },
+  "veto": {
+    "kicker": "03 · Human Dignity & Consent",
+    "heading": "Humans Permanently Hold the Veto.",
+    "paragraphs": [
+      "You don’t have to fear new tools — and you definitely shouldn’t have to trust a distant executive to behave kindly. Good tools act like a respectful helper in your own kitchen: they listen, offer options, lighten the load, and wait when a choice truly matters.",
+      "That boundary can’t be a polite promise tucked inside fine print. It has to be locked into how the tool is built from day one, so a machine never moves past your judgment, your consent, or your conscience."
+    ],
+    "lines": [
+      {
+        "label": "Money & Livelihood",
+        "body": "Spending, commitments, and anything touching your family’s financial security stay strictly in your hands."
+      },
+      {
+        "label": "Private Life",
+        "body": "Your personal journals, client notes, memories, and quiet doubts belong inside your walls — never sold, mined, or scored by strangers."
+      },
+      {
+        "label": "Irreversible Decisions",
+        "body": "Anything that sends, publishes, deletes, or cannot be undone requires a deliberate human yes — never a guess, and never a corporate default."
+      }
+    ]
+  },
+  "closing": {
+    "kicker": "04 · Where We Stand",
+    "heading": "Keep the Keys. Build Without Permission.",
+    "paragraphs": [
+      "You don’t have to be technical, wealthy, or part of an insider club to refuse becoming a permanent digital tenant. You only have to care about owning your work, protecting your privacy, respecting the earth we share, and keeping human judgment in charge.",
+      "History remembers moments when ordinary people drew a quiet, stubborn line before a new necessity got walled off. This is one of those moments. Keep the keys."
+    ],
+    "signoff": "Shared privately as a quiet draft — plain words, human stakes."
+  },
+  "footer": {
+    "label": "WolfePack · Unlisted Preview Draft",
+    "note": "Use the Light / Dark button at the top anytime for comfortable reading."
+  }
+}
