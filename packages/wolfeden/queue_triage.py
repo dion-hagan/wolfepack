@@ -119,9 +119,19 @@ _OUTBOX_SKIP_DECISION = "skip"
 # In-memory state (guarded by _QUEUE_LOCK)
 # --------------------------------------------------------------------------
 
+MAX_REORDER_IDS = 500
+_SOURCE_ORDER_RANK = {
+    "composer": 0,
+    "callback": 1,
+    "outbox": 2,
+}
+_GENERIC_BETA_NAMES = frozenset({"beta", "beta callback", "beta_callback", "agent", "child", "callback"})
+
 _QUEUE_LOCK = threading.RLock()
 #: thread_id -> list[composer item dict]
 _thread_queues: dict[str, list[dict]] = {}
+#: wp-ef7.1: thread_id -> persisted user drag order of queue item IDs (q_*, cb_*, ob_*).
+_custom_orders: dict[str, list[str]] = {}
 #: wp-d62: user overlay for durable outbox (``ob_*``) triage records --
 #: ``ob_id -> {deferred, dismissed, defer_until, defer_reason, updated_at}``.
 #: Persisted alongside composer items in ``thread-queues.json`` under the
@@ -368,7 +378,84 @@ def _make_item(
     }
 
 
-def _composer_display(item: dict) -> dict:
+def _order_index_map_locked(thread_id: str) -> dict[str, int]:
+    """Return ``{item_id: 0-based index}`` for ``thread_id``'s custom drag order."""
+    order = _custom_orders.get(str(thread_id or ""))
+    if not order:
+        return {}
+    return {item_id: idx for idx, item_id in enumerate(order)}
+
+
+def _remove_from_custom_order_locked(thread_id: str, item_ids: set[str]) -> bool:
+    """Remove delivered/cancelled/transferred IDs from ``thread_id``'s custom order."""
+    tid = str(thread_id or "")
+    order = _custom_orders.get(tid)
+    if not order or not item_ids:
+        return False
+    filtered = [iid for iid in order if iid not in item_ids]
+    if len(filtered) == len(order):
+        return False
+    if filtered:
+        _custom_orders[tid] = filtered
+    else:
+        _custom_orders.pop(tid, None)
+    return True
+
+
+def _validate_id_list(raw: Any, field_name: str) -> list[str]:
+    """Validate a reorder/resume/hold ID list (must be list[str], <= MAX_REORDER_IDS)."""
+    if not isinstance(raw, list):
+        raise ValueError(f"{field_name} must be a list of strings")
+    if len(raw) > MAX_REORDER_IDS:
+        raise ValueError(f"{field_name} exceeds maximum of {MAX_REORDER_IDS} items")
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            raise ValueError(f"{field_name} entries must be strings")
+        clean = entry.strip()
+        if not clean:
+            raise ValueError(f"{field_name} entries must be non-empty strings")
+        if clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _classify_callback_source(item: dict) -> tuple[str, str]:
+    """Return ``(source_kind, source_label)`` for a callback wake item."""
+    sender = str(item.get("sender") or "beta_callback").strip().lower()
+    meta = item.get("sender_meta") if isinstance(item.get("sender_meta"), dict) else {}
+    meta_kind = str(meta.get("kind") or "").strip().lower()
+    is_bridge = (
+        sender in ("bridge", "bridge_reply", "bridge_dispatch", "alpha_bridge")
+        or sender.startswith("bridge")
+        or meta_kind.startswith("bridge")
+        or bool(meta.get("bridge_id") or meta.get("from_handle") or meta.get("from_project_slug"))
+    )
+    if is_bridge:
+        handle = str(meta.get("from_handle") or meta.get("handle") or "").strip().lstrip("@")
+        proj = str(meta.get("from_project_slug") or meta.get("project") or "").strip().lstrip("#")
+        if handle:
+            return "bridge", f"Bridge · @{handle}"
+        if proj:
+            return "bridge", f"Bridge · #{proj}"
+        return "bridge", "Bridge"
+    raw_name = str(
+        meta.get("beta_label")
+        or meta.get("name")
+        or item.get("agent")
+        or item.get("label")
+        or ""
+    ).strip()
+    if raw_name and raw_name.lower() not in _GENERIC_BETA_NAMES:
+        if raw_name.lower().startswith(("beta ", "beta·", "beta ·")):
+            return "beta_callback", raw_name
+        return "beta_callback", f"Beta · {raw_name}"
+    return "beta_callback", "Beta"
+
+
+def _composer_display(item: dict, *, order_index: int | None = None) -> dict:
     """Shallow copy of a composer item for API responses (no store aliasing)."""
     out = dict(item)
     out.setdefault("record_class", "composer")
@@ -379,8 +466,13 @@ def _composer_display(item: dict) -> dict:
     delivery_state, delivery_label = _compute_delivery_state(out)
     out["delivery_state"] = delivery_state
     out["delivery_label"] = delivery_label
+    out["source_kind"] = "human"
+    out["source_label"] = "You"
+    out["can_edit"] = True
+    out["can_interrupt_send"] = True
     out["can_defer"] = True
     out["can_dismiss"] = True
+    out["order_index"] = order_index
     return out
 
 
@@ -500,16 +592,21 @@ def _revive_callback_item(item: dict, now_dt: datetime.datetime) -> bool:
     return True
 
 
-def _callback_display(item: dict, thread_id: str) -> dict:
+def _callback_display(item: dict, thread_id: str, *, order_index: int | None = None) -> dict:
     """Normalise a raw callback dict into the shared queue-item shape."""
     qid = callback_item_id(item)
     deferred = bool(item.get("deferred")) or bool(item.get("defer_until"))
+    source_kind, source_label = _classify_callback_source(item)
+    meta = dict(item["sender_meta"]) if isinstance(item.get("sender_meta"), dict) else {}
     return {
         "id": qid,
         "thread_id": thread_id,
         "source": "callback",
         "record_class": "callback",
+        "source_kind": source_kind,
+        "source_label": source_label,
         "sender": str(item.get("sender") or "beta_callback")[:MAX_SENDER_LEN],
+        "sender_meta": meta,
         "text": str(item.get("message") or ""),
         "priority": _normalize_priority(item.get("priority")),
         "status": "deferred" if deferred else "queued",
@@ -519,8 +616,11 @@ def _callback_display(item: dict, thread_id: str) -> dict:
         "turn_seq": item.get("turn_seq"),
         "created_at": str(item.get("finished_at") or ""),
         "metadata": {},
+        "can_edit": False,
+        "can_interrupt_send": True,
         "can_defer": True,
         "can_dismiss": True,
+        "order_index": order_index,
     }
 
 
@@ -587,14 +687,29 @@ def _record_class_rank(item: dict) -> int:
     return _RECORD_CLASS_ROUTINE  # callback
 
 
+def _manual_order_rank(item: dict) -> tuple[int, int]:
+    """``(0, order_index)`` when user dragged an explicit order, else ``(1, 0)``."""
+    raw = item.get("order_index")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return (0, raw)
+    return (1, 0)
+
+
+def _source_rank(item: dict) -> int:
+    """Human-first default tie-break: composer(0) < callback(1) < outbox(2)."""
+    return _SOURCE_ORDER_RANK.get(_record_class_of(item), 1)
+
+
 def _triage_sort_key(item: dict):
-    """Full deterministic sort key: status, priority, class band, created_at, id."""
+    """Full deterministic sort key: status, manual_order, priority, source, class, created_at, id."""
     created = str(item.get("created_at") or "")
     # An empty/missing stamp sorts last within its band.
     created_key = created if created else "￿"
     return (
         _status_rank(item),
+        _manual_order_rank(item),
         _priority_rank(item),
+        _source_rank(item),
         _record_class_rank(item),
         created_key,
         str(item.get("id") or ""),
@@ -604,11 +719,13 @@ def _triage_sort_key(item: dict):
 def order_triage_items(items: Any, *, now: Any = None) -> list[dict]:
     """Return a NEW deterministically ordered list of triage items (pure).
 
-    Never mutates ``items``. Ordering (docs/specs/queue-triage-outbox-ordering.md
-    §2): ``status_rank`` (active 0 < held/blocked 1 < deferred 2), then
-    ``priority_rank`` (high/normal/low), then ``record_class_rank`` (attention /
-    routine / audit-only), then ``created_at`` ascending, then ``id``. ``now`` is
-    accepted for symmetry with the other helpers; ordering itself is time-free.
+    Never mutates ``items``. Ordering (wp-ef7.1 human-first unified queue):
+    ``status_rank`` (active 0 < held/blocked 1 < deferred 2), then
+    ``manual_order_rank`` (persisted drag ``order_index`` if set), then
+    ``priority_rank`` (high/normal/low), then ``source_rank`` (composer 0 <
+    callback 1 < outbox 2), then ``record_class_rank``, then ``created_at``
+    ascending, then ``id``. ``now`` is accepted for symmetry with the other
+    helpers; ordering itself is time-free.
     """
     if not isinstance(items, (list, tuple)):
         return []
@@ -698,6 +815,8 @@ def project_outbox_records(
             "thread_id": tid,
             "source": "outbox",
             "record_class": "outbox",
+            "source_kind": "outbox",
+            "source_label": "Child update",
             "sender": str(rec.get("sender") or "callback_outbox")[:MAX_SENDER_LEN],
             "text": _outbox_summary_text(rec),
             "priority": priority,
@@ -718,8 +837,11 @@ def project_outbox_records(
             "finished_at": str(rec.get("finished_at") or ""),
             "created_at": str(rec.get("created_at") or ""),
             "metadata": {},
+            "can_edit": False,
+            "can_interrupt_send": False,
             "can_defer": True,
             "can_dismiss": True,
+            "order_index": None,
         })
     return out
 
@@ -766,6 +888,8 @@ def _outbox_display(ob_id: str, thread_id: str, entry: Any, *, rec: Any = None) 
         "thread_id": thread_id,
         "source": "outbox",
         "record_class": "outbox",
+        "source_kind": "outbox",
+        "source_label": "Child update",
         "sender": str(rec.get("sender") or "callback_outbox"),
         "text": _outbox_summary_text(rec),
         "priority": _outbox_base_priority(str(rec.get("decision") or ""), str(rec.get("state") or "")),
@@ -774,8 +898,11 @@ def _outbox_display(ob_id: str, thread_id: str, entry: Any, *, rec: Any = None) 
         "defer_until": entry.get("defer_until") if isinstance(entry, dict) else None,
         "dedup_id": str(rec.get("dedup_id") or ""),
         "dismissed": dismissed,
+        "can_edit": False,
+        "can_interrupt_send": False,
         "can_defer": True,
         "can_dismiss": True,
+        "order_index": None,
     }
 
 
@@ -982,6 +1109,7 @@ def confirm_delivered(
                 if isinstance(turn_seq, int) and not isinstance(turn_seq, bool) and turn_seq > 0:
                     item["dispatched_turn_seq"] = turn_seq
                 item["updated_at"] = stamp
+                _remove_from_custom_order_locked(thread_id, {str(item.get("id") or "")})
                 _persist_locked()
                 return {"ok": True, "thread_id": thread_id, "item": _composer_display(item)}
     raise LookupError(f"queue item {target!r} not found")
@@ -1049,7 +1177,8 @@ def claim_next_for_drain(
                 if mutated:
                     _persist_locked()
                 return None
-        candidates: list[tuple[int, str, int, dict]] = []
+        order_map = _order_index_map_locked(thread_id)
+        candidates: list[tuple[tuple[int, int], int, str, int, dict]] = []
         for idx, item in enumerate(items):
             if str(item.get("source") or "composer") != "composer":
                 continue
@@ -1058,16 +1187,19 @@ def claim_next_for_drain(
             if status != "queued" or mode == "send_later":
                 continue
             rank = PRIORITY_RANK.get(str(item.get("priority")) or "normal", 1)
-            candidates.append((rank, str(item.get("created_at") or ""), idx, item))
+            oidx = order_map.get(str(item.get("id") or ""))
+            manual_key = (0, oidx) if oidx is not None else (1, 0)
+            candidates.append((manual_key, rank, str(item.get("created_at") or ""), idx, item))
         if not candidates:
             if mutated:
                 _persist_locked()
             return None
-        candidates.sort(key=lambda t: (t[0], t[1], t[2]))
-        head = candidates[0][3]
+        candidates.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
+        head = candidates[0][4]
         _mark_item_claimed(head, now_dt)
         _persist_locked()
-        return _composer_display(head)
+        head_id = str(head.get("id") or "")
+        return _composer_display(head, order_index=order_map.get(head_id))
 
 
 def claim_for_reply(
@@ -1195,6 +1327,7 @@ def transfer_thread_queue(
         for existing in dest_items:
             dest_keys.update(_item_match_keys(existing))
         to_keep: list[dict] = []
+        removed_ids: set[str] = set()
         mutated = False
         for item in src_items:
             status = str(item.get("status") or "queued")
@@ -1205,6 +1338,7 @@ def transfer_thread_queue(
                 continue
             item_keys = _item_match_keys(item)
             if item_keys & dest_keys:
+                removed_ids.add(str(item.get("id") or ""))
                 mutated = True
                 continue
             if status == "claimed":
@@ -1218,6 +1352,7 @@ def transfer_thread_queue(
             item["updated_at"] = stamp
             dest_items.append(item)
             dest_keys.update(item_keys)
+            removed_ids.add(str(item.get("id") or ""))
             moved_display.append(_composer_display(item))
             mutated = True
         if mutated:
@@ -1227,6 +1362,7 @@ def transfer_thread_queue(
                 _thread_queues.pop(old_tid, None)
             if dest_items:
                 _thread_queues[new_tid] = dest_items
+            _remove_from_custom_order_locked(old_tid, removed_ids)
             _persist_locked()
     return {
         "ok": True,
@@ -1540,6 +1676,27 @@ def _ensure_loaded_locked() -> None:
             }
     _outbox_overlay.clear()
     _outbox_overlay.update(overlay)
+    # wp-ef7.1: persisted per-thread custom drag order (backward compatible).
+    orders_raw = blob.get("custom_orders")
+    orders: dict[str, list[str]] = {}
+    if isinstance(orders_raw, dict):
+        for tid, raw_ids in orders_raw.items():
+            if not isinstance(raw_ids, list):
+                continue
+            clean_tid = str(tid)
+            cleaned_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for entry in raw_ids[:MAX_REORDER_IDS]:
+                if not isinstance(entry, str):
+                    continue
+                iid = entry.strip()
+                if iid and iid not in seen_ids:
+                    seen_ids.add(iid)
+                    cleaned_ids.append(iid)
+            if cleaned_ids:
+                orders[clean_tid] = cleaned_ids
+    _custom_orders.clear()
+    _custom_orders.update(orders)
     if recovered_on_load:
         _persist_locked()
 
@@ -1556,6 +1713,11 @@ def _persist_locked() -> None:
     if _outbox_overlay:
         payload["outbox_overlay"] = {
             ob_id: dict(entry) for ob_id, entry in _outbox_overlay.items()
+        }
+    # wp-ef7.1: persist custom drag orders only when non-empty.
+    if _custom_orders:
+        payload["custom_orders"] = {
+            tid: list(ids) for tid, ids in _custom_orders.items() if ids
         }
     tmp_path: str | None = None
     try:
@@ -1694,6 +1856,7 @@ def peek_queue(
     grace_sec = get_claim_grace_sec()
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
+        order_map = _order_index_map_locked(thread_id)
         items = _thread_queues.get(thread_id, [])
         revived = False
         for item in items:
@@ -1719,7 +1882,9 @@ def peek_queue(
                 continue
             if status == "deferred" and not include_deferred:
                 continue
-            composer_out.append(_composer_display(item))
+            composer_out.append(
+                _composer_display(item, order_index=order_map.get(str(item.get("id") or "")))
+            )
 
     callbacks_out: list[dict] = []
     if srv is not None:
@@ -1730,14 +1895,17 @@ def peek_queue(
                 if q:
                     for item in list(q):
                         if not isinstance(item, dict):
-                            callbacks_out.append(
-                                _callback_display({"message": str(item)}, thread_id)
-                            )
+                            raw_cb = _callback_display({"message": str(item)}, thread_id)
+                            raw_cb["order_index"] = order_map.get(raw_cb["id"])
+                            callbacks_out.append(raw_cb)
                             continue
                         _revive_callback_item(item, now_dt)
                         if _callback_is_deferred(item, now_dt) and not include_deferred:
                             continue
-                        callbacks_out.append(_callback_display(item, thread_id))
+                        cb_id = callback_item_id(item)
+                        callbacks_out.append(
+                            _callback_display(item, thread_id, order_index=order_map.get(cb_id))
+                        )
 
     outbox_out: list[dict] = []
     if include_outbox:
@@ -1750,6 +1918,8 @@ def peek_queue(
                 outbox_out = project_outbox_records(
                     records, thread_id=thread_id, now=now_dt
                 )
+            for ob_item in outbox_out:
+                ob_item["order_index"] = order_map.get(str(ob_item.get("id") or ""))
             if not include_deferred:
                 outbox_out = [it for it in outbox_out if it.get("status") != "deferred"]
 
@@ -1775,6 +1945,261 @@ def peek_queue(
     if include_outbox:
         result["outbox"] = outbox_out
     return result
+
+
+def is_interrupt_reserved(thread_id: Any, *, srv: Any = None) -> bool:
+    """Return True when ``srv`` reports an active interrupt reservation for ``thread_id``."""
+    tid = str(thread_id or "").strip()
+    if not tid or srv is None:
+        return False
+    res_fn = getattr(srv, "_is_interrupt_reserved", None)
+    if not callable(res_fn):
+        return False
+    try:
+        return bool(res_fn(tid))
+    except Exception:
+        return False
+
+
+def peek_next_drain_candidate(
+    thread_id: Any,
+    *,
+    srv: Any = None,
+    now: Any = None,
+) -> dict | None:
+    """Return the #1 ready drain candidate (composer or callback) or ``None``.
+
+    Honors an active ``srv._is_interrupt_reserved(tid)`` hook (returning ``None``
+    immediately), persisted ``custom_order``, explicit ``high``-priority
+    escalations, and human-first default ordering. Outbox (``ob_*``) records are
+    audit projections and are never auto-drained.
+    """
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return None
+    if is_interrupt_reserved(tid, srv=srv):
+        return None
+    peeked = peek_queue(
+        tid,
+        srv=srv,
+        include_deferred=False,
+        include_claimed=False,
+        include_delivered=False,
+        include_outbox=False,
+        now=now,
+    )
+    for item in peeked.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "queued") != "queued":
+            continue
+        src = str(item.get("source") or "composer")
+        if src not in ("composer", "callback"):
+            continue
+        if src == "composer" and _normalize_delivery_mode(item.get("delivery_mode"), strict=False) == "send_later":
+            continue
+        out = dict(item)
+        out["kind"] = src
+        return out
+    return None
+
+
+def pop_ready_callback_batch_before_human(
+    thread_id: Any,
+    queue_deque: Any,
+    *,
+    now: Any = None,
+    max_batch: int = 20,
+) -> list[dict]:
+    """Pop ready callbacks ranked strictly ahead of the first ready human item.
+
+    Caller must hold ``srv._PARENT_WAKE_LOCK``. Deferred callbacks stay in
+    ``queue_deque``. Preserves batching for consecutive callbacks ahead of the
+    first ready human message while preventing lower-ranked callbacks from
+    jumping ahead of a human message.
+    """
+    if queue_deque is None or not len(queue_deque):
+        return []
+    tid = str(thread_id or "").strip()
+    now_dt = _coerce_now(now)
+    cap = max(1, int(max_batch or 20))
+
+    human_key = None
+    order_map: dict[str, int] = {}
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        order_map = _order_index_map_locked(tid)
+        items = _thread_queues.get(tid) or []
+        revived_comp = False
+        for it in items:
+            if _revive_composer_item(it, now_dt):
+                revived_comp = True
+            if str(it.get("source") or "composer") != "composer":
+                continue
+            status = str(it.get("status") or "queued")
+            mode = _normalize_delivery_mode(it.get("delivery_mode"), strict=False)
+            if status != "queued" or mode == "send_later":
+                continue
+            disp = _composer_display(it, order_index=order_map.get(str(it.get("id") or "")))
+            k = _triage_sort_key(disp)
+            if human_key is None or k < human_key:
+                human_key = k
+        if revived_comp:
+            _persist_locked()
+
+    candidates: list[tuple[tuple, int, Any]] = []
+    for idx in range(len(queue_deque)):
+        raw = queue_deque[idx]
+        if not isinstance(raw, dict):
+            disp = _callback_display({"message": str(raw)}, tid)
+            disp["order_index"] = order_map.get(disp["id"])
+            candidates.append((_triage_sort_key(disp), idx, raw))
+            continue
+        _revive_callback_item(raw, now_dt)
+        if _callback_is_deferred(raw, now_dt):
+            continue
+        cb_id = callback_item_id(raw)
+        disp = _callback_display(raw, tid, order_index=order_map.get(cb_id))
+        candidates.append((_triage_sort_key(disp), idx, raw))
+
+    if not candidates:
+        return []
+    candidates.sort(key=lambda t: (t[0], t[1]))
+    selected: list[tuple[tuple, int, Any]] = []
+    for entry in candidates:
+        if human_key is not None and not (entry[0] < human_key):
+            break
+        selected.append(entry)
+        if len(selected) >= cap:
+            break
+    if not selected:
+        return []
+    for idx in sorted((e[1] for e in selected), reverse=True):
+        del queue_deque[idx]
+    return [e[2] for e in selected]
+
+
+def reorder_queue(
+    thread_id: Any,
+    item_ids: Any,
+    *,
+    resume_ids: Any = None,
+    hold_ids: Any = None,
+    srv: Any = None,
+    outbox_records: Any = None,
+    now: Any = None,
+) -> dict:
+    """Persist unified drag order and atomically apply resume/hold transitions."""
+    thread_id = _normalize_thread_id(thread_id)
+    cleaned_ids = _validate_id_list(item_ids, "item_ids")
+    cleaned_resume = _validate_id_list(resume_ids, "resume_ids") if resume_ids is not None else []
+    cleaned_hold = _validate_id_list(hold_ids, "hold_ids") if hold_ids is not None else []
+    overlap = set(cleaned_resume) & set(cleaned_hold)
+    if overlap:
+        raise ValueError(f"item(s) cannot be in both resume_ids and hold_ids: {sorted(overlap)}")
+
+    now_dt = _coerce_now(now)
+    stamp = _iso_utc(now_dt)
+    active_ob_ids: set[str] | None = None
+    if isinstance(outbox_records, (list, tuple)):
+        with _QUEUE_LOCK:
+            _ensure_loaded_locked()
+            active_ob_ids = {
+                str(it.get("id") or "")
+                for it in project_outbox_records(outbox_records, thread_id=thread_id, now=now_dt)
+            }
+
+    lock, queues, _keys = _wake_collections(srv) if srv is not None else (None, None, None)
+    with _wake_lock_ctx(lock):
+        with _QUEUE_LOCK:
+            _ensure_loaded_locked()
+            comp_items = _thread_queues.get(thread_id, [])
+            active_comp_ids = {
+                str(it.get("id") or "")
+                for it in comp_items
+                if str(it.get("status") or "queued") not in ("delivered", "cancelled")
+            }
+            comp_by_id = {str(it.get("id") or ""): it for it in comp_items}
+
+            active_cb_ids: set[str] | None = None
+            cb_by_id: dict[str, dict] = {}
+            if srv is not None and queues is not None:
+                active_cb_ids = set()
+                q = queues.get(thread_id)
+                if q:
+                    for cb_item in q:
+                        if not isinstance(cb_item, dict):
+                            continue
+                        cb_id = callback_item_id(cb_item)
+                        active_cb_ids.add(cb_id)
+                        cb_by_id[cb_id] = cb_item
+
+            pruned_order: list[str] = []
+            for iid in cleaned_ids:
+                if _ITEM_ID_RE.match(iid):
+                    if iid in active_comp_ids:
+                        pruned_order.append(iid)
+                elif _CALLBACK_ID_RE.match(iid):
+                    if active_cb_ids is None or iid in active_cb_ids:
+                        pruned_order.append(iid)
+                elif _OUTBOX_ID_RE.match(iid):
+                    if active_ob_ids is None or iid in active_ob_ids:
+                        pruned_order.append(iid)
+
+            if pruned_order:
+                _custom_orders[thread_id] = pruned_order
+            else:
+                _custom_orders.pop(thread_id, None)
+
+            for rid in cleaned_resume:
+                if rid in comp_by_id:
+                    it = comp_by_id[rid]
+                    if str(it.get("status") or "queued") not in ("claimed", "delivered", "cancelled"):
+                        it["status"] = "queued"
+                        it["delivery_mode"] = "send_now"
+                        it["defer_reason"] = ""
+                        it["defer_until"] = None
+                        it["updated_at"] = stamp
+                elif rid in cb_by_id:
+                    cb = cb_by_id[rid]
+                    cb["deferred"] = False
+                    cb["defer_reason"] = ""
+                    cb["defer_until"] = None
+                elif _OUTBOX_ID_RE.match(rid) and (active_ob_ids is None or rid in active_ob_ids):
+                    _overlay_set(
+                        rid, now_dt,
+                        deferred=False, dismissed=False, defer_reason="", defer_until=None,
+                    )
+
+            for hid in cleaned_hold:
+                if hid in comp_by_id:
+                    it = comp_by_id[hid]
+                    if str(it.get("status") or "queued") not in ("claimed", "delivered", "cancelled"):
+                        it["status"] = "deferred"
+                        it["delivery_mode"] = "send_later"
+                        it["defer_until"] = None
+                        it["updated_at"] = stamp
+                elif hid in cb_by_id:
+                    cb = cb_by_id[hid]
+                    cb["deferred"] = True
+                    cb["defer_until"] = None
+                elif _OUTBOX_ID_RE.match(hid) and (active_ob_ids is None or hid in active_ob_ids):
+                    _overlay_set(
+                        hid, now_dt,
+                        deferred=True, dismissed=False, defer_until=None,
+                    )
+
+            _persist_locked()
+
+    return peek_queue(
+        thread_id,
+        srv=srv,
+        include_deferred=True,
+        include_claimed=True,
+        include_outbox=True,
+        outbox_records=outbox_records,
+        now=now_dt,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -2291,6 +2716,7 @@ def cancel_item(thread_id: Any, item_id: Any, *, srv: Any = None) -> dict:
                     del items[idx]
                     if not items:
                         _thread_queues.pop(thread_id, None)
+                    _remove_from_custom_order_locked(thread_id, {item_id})
                     _persist_locked()
                     return {
                         "ok": True,
@@ -2391,6 +2817,7 @@ def _reset_queue_triage_state() -> None:
     global _loaded
     with _QUEUE_LOCK:
         _thread_queues.clear()
+        _custom_orders.clear()
         _outbox_overlay.clear()
         _loaded = True  # start empty; do not auto-reload stale disk state
         try:
@@ -2406,6 +2833,7 @@ __all__ = [
     "QUEUE_PATH_ENV",
     "MAX_THREAD_QUEUE_ITEMS",
     "MAX_BATCH_CLAIM",
+    "MAX_REORDER_IDS",
     "STATUS_RANK",
     "VALID_DELIVERY_MODES",
     "DEFAULT_DELIVERY_MODE",
@@ -2416,6 +2844,10 @@ __all__ = [
     "get_claim_grace_sec",
     "callback_item_id",
     "select_next_ready_callback",
+    "pop_ready_callback_batch_before_human",
+    "is_interrupt_reserved",
+    "peek_next_drain_candidate",
+    "reorder_queue",
     "peek_queue",
     "enqueue_message",
     "update_item",

@@ -138,9 +138,10 @@ class TestOrderTriageItems(unittest.TestCase):
 
     def test_mixed_class_ordering(self):
         ordered = queue_triage.order_triage_items(self._mixed())
+        # wp-ef7.1: at equal status and priority, human composer < callback < outbox.
         self.assertEqual([it["id"] for it in ordered], [
             "q_high",                                   # status 0, prio 0
-            "ob_deliver", "cb_active", "q_normal",     # status 0, prio 1, band 1 (by created_at)
+            "q_normal", "cb_active", "ob_deliver",      # status 0, prio 1 (composer < callback < outbox)
             "ob_audit",                                 # status 0, prio 2
             "ob_hold",                                  # status 1
             "q_deferred",                               # status 2

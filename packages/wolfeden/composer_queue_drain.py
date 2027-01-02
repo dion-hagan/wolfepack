@@ -114,6 +114,19 @@ def drain_thread_composer_queue(thread_id: Any, *, srv: Any = None) -> dict:
         if _is_busy(srv, tid):
             return {"ok": True, "drained": 0, "thread_id": tid, "reason": "busy"}
 
+        if _queue_triage.is_interrupt_reserved(tid, srv=srv):
+            return {"ok": True, "drained": 0, "thread_id": tid, "reason": "interrupt_reserved"}
+
+        next_item = _queue_triage.peek_next_drain_candidate(tid, srv=srv)
+        if next_item is not None and next_item.get("kind") == "callback":
+            sched_cb = getattr(srv, "_schedule_parent_queue_drain", None) if srv is not None else None
+            if callable(sched_cb):
+                try:
+                    sched_cb(tid, delay_sec=0.0)
+                except Exception:
+                    pass
+            return {"ok": True, "drained": 0, "thread_id": tid, "reason": "callback_ahead"}
+
         item = _queue_triage.claim_next_for_drain(tid, srv=srv)
         if item is None:
             return {"ok": True, "drained": 0, "thread_id": tid, "reason": "empty_or_in_flight"}
