@@ -3430,6 +3430,197 @@ def _render_charter_page(
     )
 
 
+def _render_manifesto_page(
+    *,
+    content_dir: pathlib.Path = DEFAULT_CONTENT_DIR,
+) -> str:
+    """Render the unlisted `/manifesto` plain-human preview draft (noindex, zero nav/footer links)."""
+    manifesto_path = pathlib.Path(content_dir) / "manifesto.json"
+    data = json.loads(manifesto_path.read_text(encoding="utf-8"))
+
+    esc = lambda value: html.escape(str(value), quote=True)
+    esc_text = lambda value: html.escape(str(value))
+
+    meta = data["meta"]
+    header = data["header"]
+    hero = data["hero"]
+    anchor_quote = data["anchor_quote"]
+    electricity = data["electricity"]
+    commons = data["commons"]
+    veto = data["veto"]
+    closing = data["closing"]
+    footer = data["footer"]
+
+    title = esc_text(meta["title"])
+    description = esc(meta["description"])
+    styles_href = _static_asset_url("styles.css")
+    app_src = _static_asset_url("app.js")
+
+    electricity_cards_html = "\n".join(
+        f"""          <article class="manifesto-card">
+            <span class="manifesto-card-num">{esc_text(card["num"])}</span>
+            <h3 class="manifesto-card-title">{esc_text(card["title"])}</h3>
+            <p class="manifesto-card-body">{esc_text(card["body"])}</p>
+          </article>"""
+        for card in electricity["cards"]
+    )
+
+    commons_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in commons["paragraphs"]
+    )
+
+    commons_pillars_html = "\n".join(
+        f"""          <article class="manifesto-pillar">
+            <span class="manifesto-card-num">{esc_text(pillar["num"])}</span>
+            <h3 class="manifesto-pillar-title">{esc_text(pillar["title"])}</h3>
+            <p class="manifesto-pillar-body">{esc_text(pillar["body"])}</p>
+          </article>"""
+        for pillar in commons["pillars"]
+    )
+
+    veto_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in veto["paragraphs"]
+    )
+
+    veto_lines_html = "\n".join(
+        f"""          <li class="manifesto-line-item">
+            <span class="manifesto-line-dot" aria-hidden="true"></span>
+            <div class="manifesto-line-copy">
+              <strong>{esc_text(item["label"])}</strong>
+              <p>{esc_text(item["body"])}</p>
+            </div>
+          </li>"""
+        for item in veto["lines"]
+    )
+
+    closing_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in closing["paragraphs"]
+    )
+
+    return f"""<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{title}</title>
+  <meta name="description" content="{description}">
+  <meta name="robots" content="noindex, nofollow">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="WolfePack">
+  <meta property="og:title" content="{esc(meta["title"])}">
+  <meta property="og:description" content="{description}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{esc(meta["title"])}">
+  <meta name="twitter:description" content="{description}">
+  <meta name="theme-color" content="#0b0a09">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  {_theme_boot_script()}
+  <link rel="stylesheet" href="{styles_href}">
+</head>
+<body class="manifesto-body">
+  <a class="skip-link" href="#main-content">Skip to reading</a>
+  <header class="manifesto-topbar">
+    <div class="manifesto-topbar-inner">
+      <span class="manifesto-brand" aria-label="WolfePack">
+        <span class="manifesto-brand-mark" aria-hidden="true">W</span>
+        <span class="manifesto-brand-name">{esc_text(header["brand_name"])}</span>
+      </span>
+      <button type="button" class="theme-toggle manifesto-theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light theme">
+        <span data-theme-icon aria-hidden="true">&#9728;</span>
+        <span data-theme-label>Light</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main-content" class="manifesto-main">
+    <article class="manifesto-article">
+      <section class="manifesto-hero manifesto-measure">
+        <p class="manifesto-kicker">{esc_text(hero["kicker"])}</p>
+        <h1 class="manifesto-h1">{esc_text(hero["headline"])}</h1>
+        <p class="manifesto-deck">{esc_text(hero["deck"])}</p>
+        <p class="manifesto-reading-note">{esc_text(hero["reading_note"])}</p>
+      </section>
+
+      <section class="manifesto-section manifesto-measure" aria-label="Core conviction">
+        <blockquote class="manifesto-pullquote">
+          <p>{esc_text(anchor_quote["text"])}</p>
+        </blockquote>
+      </section>
+
+      <section class="manifesto-section manifesto-measure" aria-labelledby="section-electricity">
+        <p class="manifesto-section-kicker">{esc_text(electricity["kicker"])}</p>
+        <h2 id="section-electricity" class="manifesto-h2">{esc_text(electricity["heading"])}</h2>
+        <blockquote class="manifesto-featured-quote">
+          <p>{esc_text(electricity["quote"])}</p>
+        </blockquote>
+        <p class="manifesto-prose-lead">{esc_text(electricity["lead"])}</p>
+        <div class="manifesto-card-stack">
+{electricity_cards_html}
+        </div>
+      </section>
+
+      <hr class="manifesto-rule manifesto-measure" aria-hidden="true">
+
+      <section class="manifesto-section" aria-labelledby="section-commons">
+        <div class="manifesto-measure">
+          <p class="manifesto-section-kicker">{esc_text(commons["kicker"])}</p>
+          <h2 id="section-commons" class="manifesto-h2">{esc_text(commons["heading"])}</h2>
+          <div class="manifesto-prose">
+{commons_paras_html}
+          </div>
+        </div>
+        <div class="manifesto-pillar-wrap">
+          <div class="manifesto-pillar-grid">
+{commons_pillars_html}
+          </div>
+        </div>
+        <div class="manifesto-measure">
+          <blockquote class="manifesto-pullquote manifesto-pullquote-closer">
+            <p>{esc_text(commons["closer"])}</p>
+          </blockquote>
+        </div>
+      </section>
+
+      <hr class="manifesto-rule manifesto-measure" aria-hidden="true">
+
+      <section class="manifesto-section manifesto-measure" aria-labelledby="section-veto">
+        <p class="manifesto-section-kicker">{esc_text(veto["kicker"])}</p>
+        <h2 id="section-veto" class="manifesto-h2">{esc_text(veto["heading"])}</h2>
+        <div class="manifesto-prose">
+{veto_paras_html}
+        </div>
+        <ul class="manifesto-lines" role="list">
+{veto_lines_html}
+        </ul>
+      </section>
+
+      <section class="manifesto-section manifesto-measure" aria-labelledby="section-closing">
+        <div class="manifesto-closing-card">
+          <p class="manifesto-section-kicker">{esc_text(closing["kicker"])}</p>
+          <h2 id="section-closing" class="manifesto-h2 manifesto-closing-h2">{esc_text(closing["heading"])}</h2>
+          <div class="manifesto-prose">
+{closing_paras_html}
+          </div>
+          <p class="manifesto-signoff">{esc_text(closing["signoff"])}</p>
+        </div>
+      </section>
+    </article>
+  </main>
+
+  <footer class="manifesto-footer">
+    <div class="manifesto-footer-inner manifesto-measure">
+      <p class="manifesto-footer-label">{esc_text(footer["label"])}</p>
+      <p class="manifesto-footer-note">{esc_text(footer["note"])}</p>
+    </div>
+  </footer>
+  <script src="{app_src}" defer></script>
+</body>
+</html>
+"""
+
+
 def _blog_post_newest_first_key(post: BlogPost) -> tuple[str, int, str]:
     num_str = str(post.number or "").strip()
     num_val = int(num_str) if num_str.isdigit() else -1
@@ -5032,6 +5223,13 @@ def build_site(
         ),
     )
     pages_written += 1
+
+    # Unlisted plain-human broadsheet preview (intentionally omitted from nav,
+    # footer, sitemap, robots.txt, search-index, manifest counts, and copy-manifest).
+    _write_text(
+        out_dir / "manifesto" / "index.html",
+        _render_manifesto_page(content_dir=content_dir),
+    )
 
     # Blog index + individual blog posts
     _write_text(
