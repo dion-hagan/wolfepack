@@ -8934,7 +8934,7 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "project_id": meta_dict.get("project_id") or None,
         "last_assistant_snippet": snippet,
         "blocker_summary": blocker_summary,
-        "can_reply": bool(cwd and (session_id or status != "running") and not str(meta_dict.get("rotated_to") or "").strip()),
+        "can_reply": bool(cwd and not str(meta_dict.get("rotated_to") or "").strip()),
         "can_stop": bool(status == "running"),
     }
     b_src, b_lbl = _session_billing_info(out, meta_dict=meta_dict)
@@ -19315,6 +19315,7 @@ def _spawn_agy_run_thread(
 
     def _run_once(active_proc, initial_conv):
         conv_id = initial_conv
+        persisted_conv_id = ""
         text_buf = ""
         last_usage = None
         tool_seen = {}
@@ -19396,6 +19397,12 @@ def _spawn_agy_run_thread(
                         cid = ev.get("conversation_id")
                         if isinstance(cid, str) and cid:
                             conv_id = cid
+                        su = ev.get("step_update") if (kind == "step_update" and isinstance(ev.get("step_update"), dict)) else {}
+                        if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
+                            conv_id = su["conversation_id"]
+                        if kind not in ("init", "result") and conv_id and conv_id != persisted_conv_id:
+                            _write_meta({"session_id": conv_id, "agy_conversation_id": conv_id, "updated_at": ts})
+                            persisted_conv_id = conv_id
                         if kind == "init":
                             got_init = True
                             init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
@@ -19410,12 +19417,10 @@ def _spawn_agy_run_thread(
                             if conv_id:
                                 m_upd["session_id"] = conv_id
                                 m_upd["agy_conversation_id"] = conv_id
+                                persisted_conv_id = conv_id
                             _write_meta(m_upd)
                             _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
                         elif kind == "step_update":
-                            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
-                            if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
-                                conv_id = su["conversation_id"]
                             st_type = str(su.get("step_type") or "")
                             st_state = str(su.get("state") or "")
                             delta = su.get("text_delta")

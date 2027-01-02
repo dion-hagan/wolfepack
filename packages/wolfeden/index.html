@@ -40720,7 +40720,10 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     const busy = (status === "running" && !meta.turn_idle) || state.replyInFlight;
     const isRotatedShift = Boolean(meta.rotated_to);
     const isDirectGuardLocked = !isRotatedShift && isDirectMsgGuardLocked(meta);
-    const canReply = Boolean(meta.can_reply) && !isRotatedShift && !isDirectGuardLocked;
+    const isRunningHarness = Boolean(
+      meta.source === "harness" && status === "running" && meta.cwd && !isRotatedShift
+    );
+    const canReply = (Boolean(meta.can_reply) || isRunningHarness) && !isRotatedShift && !isDirectGuardLocked;
     el.replyInput.disabled = !canReply;
     el.replySend.disabled = !canReply;
     if (composerBridge.active && !isRotatedShift && !isDirectGuardLocked) {
