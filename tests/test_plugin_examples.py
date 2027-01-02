@@ -67,6 +67,7 @@ EXPECTED_EXAMPLE_DIRS = {
     "community.wolfepack.guide-extensions",
     "community.wolfepack.companion-cards",
     "community.wolfepack.ui-slots-and-routes",
+    "community.wolfepack.browser-workspace",
 }
 
 # (discover fn, payload list key, expected plugin id) per Wave 1-3 surface.
@@ -110,7 +111,7 @@ def _example_pids() -> set[str]:
 
 
 class TestExampleInventory(unittest.TestCase):
-    def test_twelve_examples_present_with_matching_ids(self) -> None:
+    def test_thirteen_examples_present_with_matching_ids(self) -> None:
         dirs = _example_dirs()
         self.assertEqual({d.name for d in dirs}, EXPECTED_EXAMPLE_DIRS)
         for d, manifest in _example_manifests():
@@ -265,7 +266,7 @@ class TestZeroLiveClutter(unittest.TestCase):
 
     def test_no_discovery_module_returns_example_entries(self) -> None:
         pids = _example_pids()
-        self.assertEqual(len(pids), 12)
+        self.assertEqual(len(pids), 13)
         for discover_fn, _payload_key, _pid in DISCOVERY_CASES:
             with tempfile.TemporaryDirectory() as user:
                 payload = discover_fn(bundled_dir=BUNDLED_DIR, user_dir=user)

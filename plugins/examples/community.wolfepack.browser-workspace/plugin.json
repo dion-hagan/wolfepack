@@ -1,0 +1,31 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "community.wolfepack.browser-workspace",
+  "name": "Browser Workspace Dock Reference",
+  "version": "1.0.0",
+  "description": "Reference example: exclusive workspace.dock host panel paired with the Core-brokered browser.session contract and a minimal stdlib worker stub.",
+  "origin": "community",
+  "trustTier": "sandboxed_rpc",
+  "contracts": {
+    "ui.slots": "^1.1.0",
+    "browser.session": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "contributes": {
+    "uiSlots": [
+      {
+        "id": "browser-workspace-dock",
+        "slot": "workspace.dock",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/dock.html"
+      }
+    ]
+  }
+}

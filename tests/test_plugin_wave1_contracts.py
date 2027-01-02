@@ -145,7 +145,7 @@ class TestWave1CoreContracts(unittest.TestCase):
         reg = pc.load_core_contracts()
         contracts = reg["contracts"]
         expected = {
-            "ui.slots": "1.0.0",
+            "ui.slots": "1.1.0",
             "ui.bridge": "1.0.0",
             "ui.themes": "1.0.0",
             "http.plugin_router": "1.0.0",
