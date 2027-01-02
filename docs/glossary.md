@@ -468,6 +468,16 @@
 - **Where you see it:** Plugin Update Readiness Gate cards, `preflight_plugin()` output, and Gate 3 upstream PR reviews.
 - **Why it matters:** Instead of silently overwriting or breaking a user's customized plugin during an upgrade, WolfeDen pauses cleanly behind a human-gated choice so maintainers and users graduate state deliberately.
 
+### Up Next Queue
+- **Plain English:** The single unified queue tray shown above the chat composer (`#composerSendModeTray`) listing every message waiting to run next in exact server execution order — your own drafts (**You**), incoming cross-project dispatches (**Bridge · @handle**), child completions (**Beta · `<name>`**), and routine updates (**Child update**). Human messages sort ahead of equal-priority background wakes by default, and dragging any row by its `⋮⋮` grip (or pressing `Alt+ArrowUp` / `Alt+ArrowDown`) saves your custom order via `POST /api/sessions/<id>/queue/reorder`. Items dragged below the **Held — won't auto-send** divider pause safely until resumed.
+- **Where you see it:** Directly above the message box whenever a thread has queued items (`packages/wolfeden/js/composer-send-mode.js`).
+- **Why it matters:** Previously, Bridge dispatches and Beta callbacks were hidden from the composer tray and could silently run ahead of your queued reply. One unified list shows the true takeoff order at a glance and lets you hold, edit, remove, or reorder items without guessing.
+
+### Interrupt & Send Now
+- **Plain English:** The honest mid-turn override button (**⚡ Send Now**, shortcut `Ctrl+Shift+Enter` / `Cmd+Shift+Enter`) shown when an agent is busy streaming and you have a draft or ready queued item. Instead of quietly waiting for the next turn, it atomically reserves the thread slot, stops the active turn, appends a clean `"Interrupted active turn to send a new message."` marker in the transcript, and delivers your message immediately (`POST /api/sessions/<id>/interrupt` or `POST /api/sessions/<id>/queue/<item_id>/send-now`).
+- **Where you see it:** In the busy composer action bar beside **■ Stop** and **Queue #N**, and on ready rows inside the **Up Next Queue**.
+- **Rule of thumb:** Plain `Enter` always queues safely (**Queue #N**) so you never kill an active turn by accident. Use **⚡ Send Now** only when you intentionally want to stop the current turn and break in right now.
+
 ---
 
 ## 6. Interface & Responsive Shell

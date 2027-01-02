@@ -149,12 +149,14 @@ class TestSendModeAssetHygiene(unittest.TestCase):
             self.assertNotIn(b"\r\n", raw, f"{path.name} has CRLF")
 
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn(
-            '<link rel="stylesheet" href="/css/reply-indicators.css">\n'
-            '<link rel="stylesheet" href="/css/composer-send-mode.css">\n'
-            '<link rel="stylesheet" href="/css/ui-polish-wave1.css">',
-            html,
-        )
+        css_reply = '<link rel="stylesheet" href="/css/reply-indicators.css">'
+        css_send = '<link rel="stylesheet" href="/css/composer-send-mode.css">'
+        css_wave1 = '<link rel="stylesheet" href="/css/ui-polish-wave1.css">'
+        self.assertIn(css_reply, html)
+        self.assertIn(css_send, html)
+        self.assertIn(css_wave1, html)
+        self.assertLess(html.index(css_reply), html.index(css_send))
+        self.assertLess(html.index(css_send), html.index(css_wave1))
         self.assertIn(
             '<script src="/js/reply-indicators.js"></script>\n'
             '<script src="/js/composer-send-mode.js"></script>\n'
@@ -366,13 +368,14 @@ class TestSendModePureHelpers(unittest.TestCase):
         self.assertFalse(res["row"]["hasImgScript"])
         self.assertTrue(res["row"]["literal"])
         self.assertEqual(res["row"]["idAttr"], "q_1")
-        self.assertEqual(res["row"]["actions"], ["edit", "toggle", "remove"])
+        self.assertEqual(res["row"]["actions"], ["edit", "toggle", "remove", "overflow"])
         self.assertEqual(res["row"]["toggleLabel"], "Hold")
         self.assertEqual(res["row"]["badgeLabel"], "Sending on next turn")
         self.assertTrue(res["claimedRow"]["editDisabled"])
         self.assertTrue(res["claimedRow"]["toggleDisabled"])
         self.assertFalse(res["claimedRow"]["removeDisabled"])
-        self.assertEqual(res["heldRow"]["toggleLabel"], "Send Now")
+        # wp-ef7.3: Held rows show "Resume" as their contextual primary CTA.
+        self.assertEqual(res["heldRow"]["toggleLabel"], "Resume")
         self.assertEqual(res["heldRow"]["badgeLabel"], "Held (Send Later)")
 
 
@@ -633,10 +636,11 @@ class TestSendModePlaywrightE2E(unittest.TestCase):
                             self.assertTrue(setup["trayAboveBox"], f"{vp_name}/{theme}: tray not above .composer-box")
                             self.assertTrue(all(setup["ids"]), f"{vp_name}/{theme}: composer DOM ID lost: {setup['ids']}")
 
-                            # 2. Hydrate the seeded thread -> 3 composer rows (callbacks filtered out).
+                            # 2. wp-ef7.3: Hydrate the seeded thread -> 4 unified rows (3 composer + 1 callback),
+                            #    with ready items first and Held item below the divider.
                             page.evaluate("window.WolfeDenSendMode.onThreadSwitch('sess_e2e')")
                             page.wait_for_function(
-                                "document.querySelectorAll('#composerSendModeTray .wd-sm-row').length === 3",
+                                "document.querySelectorAll('#composerSendModeTray .wd-sm-row').length === 4",
                                 timeout=10000,
                             )
                             rows = page.evaluate("""() => Array.from(
@@ -646,15 +650,16 @@ class TestSendModePlaywrightE2E(unittest.TestCase):
                                 text: (r.querySelector('.wd-sm-text') || {}).textContent || '',
                               }))""")
                             self.assertEqual([r["id"] for r in rows],
-                                             ["q_000000000001", "q_000000000002", "q_000000000003"],
-                                             f"{vp_name}/{theme}: row order/ids")
+                                             ["q_000000000001", "q_000000000003", "cb_000000000001", "q_000000000002"],
+                                             f"{vp_name}/{theme}: unified row order/ids")
                             self.assertEqual([r["badge"] for r in rows],
-                                             ["Sending on next turn", "Held (Send Later)", "Sending now..."],
+                                             ["Sending on next turn", "Sending now...", "Sending on next turn", "Held (Send Later)"],
                                              f"{vp_name}/{theme}: plain-English badges")
                             self.assertEqual(rows[0]["text"], "Check the deploy logs and summarize failures")
-                            tray_text = page.evaluate("document.getElementById('composerSendModeTray').textContent")
-                            self.assertNotIn("callback noise", tray_text,
-                                             f"{vp_name}/{theme}: callback item leaked into the tray")
+                            self.assertTrue(
+                                page.evaluate("Boolean(document.querySelector('#composerSendModeTray .wd-uq-divider'))"),
+                                f"{vp_name}/{theme}: Held divider missing",
+                            )
 
                             # 3. XSS payload renders as literal text; nothing executed, no img/script node.
                             xss = page.evaluate("""() => ({
@@ -769,11 +774,11 @@ class TestSendModePlaywrightE2E(unittest.TestCase):
                             after = len([c for c in _API_STATE["calls"] if c.get("method") == "PATCH"])
                             self.assertEqual(after, before, f"{vp_name}/{theme}: cancel must not PATCH")
 
-                            # 10. Remove the delivering row -> DELETE -> tray drops to 2 rows.
+                            # 10. Remove the delivering row -> DELETE -> tray drops to 3 unified rows.
                             page.evaluate("""() => document.querySelector('#composerSendModeTray .wd-sm-row[data-wd-sm-id="q_000000000003"] [data-wd-sm-action="remove"]').click()""")
                             _wait_for_call("DELETE", "q_000000000003")
                             page.wait_for_function(
-                                "document.querySelectorAll('#composerSendModeTray .wd-sm-row').length === 2",
+                                "document.querySelectorAll('#composerSendModeTray .wd-sm-row').length === 3",
                                 timeout=8000,
                             )
 
