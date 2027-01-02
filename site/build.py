@@ -3240,6 +3240,10 @@ def _render_founder_page(
     escaped_post_13_route = html.escape(post_13_route, quote=True)
     escaped_post_13_title = html.escape(post_13_title)
     founder_photo_url = html.escape(_static_asset_url("founder-dion.jpg"), quote=True)
+    founder_beach_url = html.escape(_static_asset_url("founder-hugo-beach.jpg"), quote=True)
+    founder_dion_avatar_url = html.escape(
+        _static_asset_url("founder-dion-avatar.jpg"), quote=True
+    )
     founder_cmd_fig = _render_product_shot_figure(
         stem="chat",
         figure_label="FIG 01 // COMMAND POST & HTML REPORT CARDS",
@@ -3267,8 +3271,15 @@ def _render_founder_page(
             {stamped("p", "hero.lead", attrs='class="founder-lead"')}
           </div>
           <figure class="founder-portrait-card">
-            <div class="founder-portrait-media">
-              <img src="{founder_photo_url}" alt="Hugo — my dog and the muse behind WolfePack, sitting on a lantern-lit cobblestone street at night" width="460" height="460" loading="eager" decoding="async" fetchpriority="high">
+            <div class="founder-portrait-media" data-hugo-gallery data-active-photo="night">
+              <div class="founder-portrait-frame">
+                <img class="founder-portrait-img founder-portrait-img--night is-active" data-hugo-photo="night" src="{founder_photo_url}" alt="Hugo — my dog and the muse behind WolfePack, sitting on a lantern-lit cobblestone street at night" width="460" height="460" loading="eager" decoding="async" fetchpriority="high">
+                <img class="founder-portrait-img founder-portrait-img--beach" data-hugo-photo="beach" src="{founder_beach_url}" alt="Hugo — my dog and the muse behind WolfePack, smiling in coastal sunlight at a California beach" width="460" height="460" loading="eager" decoding="async">
+              </div>
+              <div class="founder-photo-switcher" role="group" aria-label="Hugo portrait photos">
+                <button type="button" class="founder-photo-tab is-active" data-hugo-photo-btn="night" aria-pressed="true" aria-label="Show Hugo at night on cobblestones">Night</button>
+                <button type="button" class="founder-photo-tab" data-hugo-photo-btn="beach" aria-pressed="false" aria-label="Show Hugo in sunlight at the beach">Beach</button>
+              </div>
               <div class="founder-paw-wrap">
                 <button type="button" class="founder-paw-btn" aria-label="About Hugo" aria-describedby="hugo-tooltip" aria-expanded="false">
                   <svg class="founder-paw-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
@@ -3283,8 +3294,11 @@ def _render_founder_page(
               </div>
             </div>
             <figcaption class="founder-portrait-caption">
-              {stamped("span", "portrait.name", attrs='class="founder-portrait-name"')}
-              {stamped("span", "portrait.meta", attrs='class="founder-portrait-meta"')}
+              <img class="founder-dion-avatar" src="{founder_dion_avatar_url}" alt="Dion Hagan" width="48" height="48" loading="eager" decoding="async">
+              <div class="founder-portrait-caption-text">
+                {stamped("span", "portrait.name", attrs='class="founder-portrait-name"')}
+                {stamped("span", "portrait.meta", attrs='class="founder-portrait-meta"')}
+              </div>
             </figcaption>
           </figure>
         </div>
@@ -5387,7 +5401,7 @@ def build_site(
                 "local agent studio inspired by Hugo."
             ),
             "headings": [
-                "Eight Years of Airbnb Infrastructure — and Why I Built the Agent Development Lifecycle",
+                "Eight Years of Airbnb Infrastructure — and Why I'm Evolving the Agent Development Lifecycle",
                 "The Inflection Point: Early AI Tooling at Scale",
                 "From Spinnaker Pipelines to the ADLC Command Post",
                 "Three Pillars I Carried Over From Production Infrastructure",

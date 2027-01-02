@@ -314,7 +314,7 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         "Computer Science at Harvard",
         "Harvard CS",
         "Founder, WolfePack &middot; Harvard CS &middot; Ex-Airbnb CI/CD &amp; DLC",
-        "Why I Built the <em>Agent Development Lifecycle</em>",
+        "Why I&rsquo;m Evolving the <em>Agent Development Lifecycle</em>",
         "taught me one",
         "When I spearheaded the",
         "Microservices I migrated onto Spinnaker pipelines",
