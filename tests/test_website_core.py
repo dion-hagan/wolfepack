@@ -1873,6 +1873,11 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                 ]
                 for vp_name, vp_size in viewports:
                     context = browser.new_context(viewport=vp_size)
+                    # Pre-select the technical view (`0 · Nerd`, wp-643.46)
+                    # so this core E2E suite tests the technical homepage directly.
+                    context.add_init_script(
+                        "window.localStorage.setItem('wolfepack-home-mode', 'nerd');"
+                    )
                     page = context.new_page()
                     console_errors: list[str] = []
                     page_errors: list[str] = []
