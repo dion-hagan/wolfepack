@@ -270,6 +270,7 @@ ASSET_CONTENT_TYPES = {
     ".webp": "image/webp",
     ".gif": "image/gif",
     ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
 }
 
 # Local inline-image endpoint (/api/local-image): strict extension allowlist, a

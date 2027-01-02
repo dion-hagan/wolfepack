@@ -196,6 +196,13 @@ button { font-family: inherit; }
   white-space: nowrap;
 }
 .brand-mark:hover { text-decoration: none; }
+.brand-logo-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
+}
 .hearth-dot {
   width: 10px;
   height: 10px;
@@ -1048,7 +1055,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
 
 <header class="about-topbar">
   <a class="brand-mark" href="/about">
-    <span class="hearth-dot" aria-hidden="true"></span>
+    <img class="brand-logo-mark" src="/assets/wolf-favicon.svg" alt="" width="22" height="22" aria-hidden="true">
     <span>WolfeDen &middot; About</span>
   </a>
   <nav class="topbar-links" aria-label="Page sections">

@@ -1012,7 +1012,9 @@
 
       var rail = el("aside", { className: "ob-rail" }, [
         el("div", { className: "ob-brand" }, [
-          el("span", { className: "ob-brand-mark", "aria-hidden": "true" }, "W"),
+          el("span", { className: "ob-brand-mark", "aria-hidden": "true" }, [
+            el("img", { className: "ob-brand-logo", src: "/assets/wolf-favicon.svg", alt: "", width: 28, height: 28, "aria-hidden": "true" })
+          ]),
           el("div", { className: "ob-brand-copy" }, [
             el("div", { className: "ob-brand-title" }, "WolfeDen Setup"),
             el("div", { className: "ob-brand-sub" }, "Guided first run")

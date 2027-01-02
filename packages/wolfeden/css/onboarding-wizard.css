@@ -120,18 +120,24 @@ body.ob-scroll-locked {
 }
 
 .ob-brand-mark {
-  width: 34px;
-  height: 34px;
-  min-width: 34px;
-  border-radius: var(--radius-md, 10px);
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--ob-crown-bg);
-  border: 1px solid var(--ob-crown-border);
-  color: var(--ob-crown-text);
-  font-size: 17px;
-  font-weight: 700;
+  background: transparent;
+  border: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ob-brand-logo {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
 }
 
 .ob-brand-copy {

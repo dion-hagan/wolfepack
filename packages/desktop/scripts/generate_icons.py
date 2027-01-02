@@ -1,8 +1,12 @@
 """Deterministic zero-dependency generator for WolfeDen Desktop icon assets.
 
 Uses only the Python standard library (struct, zlib, math, pathlib) to render
-a Warm Obsidian (#121316) rounded-square badge with a bold geometric WolfePack
-Amber (#f59e0b / #fbbf24) wolf crest emblem.
+the canonical Option B (Emerald Sky & Obsidian Wolf) badge matching
+``packages/wolfeden/assets/wolf-favicon.svg``:
+  - Emerald Sky vertical gradient (#34d399 -> #10a372) in rounded square (rx=13/64)
+  - Full white moon (#ffffff) at (49, 14.5) r=5.6 in 64x64 viewBox space
+  - Obsidian mountain silhouette (#061b14) with right-slope facet (#0d3829)
+  - Obsidian howling wolf silhouette (#061b14)
 
 Outputs:
   - packages/desktop/build/icon.png (256x256 RGBA PNG)
@@ -21,108 +25,95 @@ OUT_PNG = BUILD_DIR / "icon.png"
 OUT_ICO = BUILD_DIR / "icon.ico"
 
 ICO_SIZES = (16, 32, 48, 256)
+VIEWBOX_SIZE = 64.0
+CORNER_RADIUS = 13.0
 
-# Palette (R, G, B)
-BG_TOP = (27, 29, 35)          # Warm Obsidian elevated top
-BG_BOTTOM = (14, 15, 18)       # Warm Obsidian deep base
-RIM_COLOR = (245, 158, 11)     # Subtle WolfePack Amber edge accent
-OUTLINE_DARK = (18, 19, 22)    # #121316 Warm Obsidian cutouts
+# Canonical Option B Palette (R, G, B)
+SKY_TOP = (0x34, 0xD3, 0x99)       # #34d399 Emerald Sky top
+SKY_BOTTOM = (0x10, 0xA3, 0x72)    # #10a372 Emerald Sky bottom
+MOON_WHITE = (0xFF, 0xFF, 0xFF)    # #ffffff Full moon
+OBSIDIAN = (0x06, 0x1B, 0x14)      # #061b14 Mountain & howling wolf silhouette
+MOUNTAIN_FACET = (0x0D, 0x38, 0x29)  # #0d3829 Right-slope facet
 
-AMBER_MAIN = (245, 158, 11)    # #f59e0b
-AMBER_LIGHT = (251, 191, 36)   # #fbbf24
-AMBER_DEEP = (217, 119, 6)     # #d97706
-AMBER_PEAK = (253, 224, 71)    # #fde047 micro crest highlight
+# Full moon geometry in 64x64 viewBox space.
+MOON_CX = 49.0
+MOON_CY = 14.5
+MOON_R = 5.6
 
 Point = tuple[float, float]
 Polygon = tuple[Point, ...]
 
 
-def _mirror_poly(poly: Polygon) -> Polygon:
-    return tuple((1.0 - x, y) for x, y in reversed(poly))
+def _cubic_bezier(p0: Point, p1: Point, p2: Point, p3: Point, steps: int = 12) -> list[Point]:
+    pts: list[Point] = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        x = (mt**3) * p0[0] + 3.0 * (mt**2) * t * p1[0] + 3.0 * mt * (t**2) * p2[0] + (t**3) * p3[0]
+        y = (mt**3) * p0[1] + 3.0 * (mt**2) * t * p1[1] + 3.0 * mt * (t**2) * p2[1] + (t**3) * p3[1]
+        pts.append((x, y))
+    return pts
 
 
-def _mirror_x(half: list[Point]) -> Polygon:
-    return tuple(half + [(1.0 - x, y) for x, y in reversed(half[1:-1])])
+def _build_wolf_polygon() -> Polygon:
+    """Flatten the canonical Option B howling wolf path in 64x64 viewBox space."""
+    pts: list[Point] = [(18.2, 42.5), (17.6, 35.6)]
+    pts.extend(_cubic_bezier(pts[-1], (14.8, 36.8), (12.2, 38.6), (9.8, 39.2)))
+    pts.extend(_cubic_bezier(pts[-1], (11.2, 35.2), (14.4, 32.0), (18.4, 31.2)))
+    pts.extend(_cubic_bezier(pts[-1], (21.8, 30.2), (24.8, 29.2), (27.2, 27.6)))
+    pts.extend(_cubic_bezier(pts[-1], (28.8, 26.2), (29.8, 24.4), (30.4, 22.6)))
+    pts.extend([
+        (29.2, 18.6),
+        (31.7, 20.5),
+        (32.6, 17.8),
+        (34.0, 20.6),
+        (39.6, 17.4),
+        (39.4, 18.9),
+        (37.2, 20.4),
+        (39.0, 20.7),
+        (35.8, 23.4),
+    ])
+    pts.extend(_cubic_bezier(pts[-1], (35.6, 25.8), (36.2, 28.2), (35.0, 30.6)))
+    pts.extend(_cubic_bezier(pts[-1], (34.2, 32.2), (33.8, 33.8), (34.4, 36.0)))
+    pts.extend([(36.0, 42.5), (32.6, 42.2), (31.4, 35.6)])
+    pts.extend(_cubic_bezier(pts[-1], (29.0, 35.3), (25.8, 35.7), (23.4, 35.2)))
+    pts.append((21.6, 41.8))
+    return tuple(pts)
 
 
-# Bold geometric wolf crest in normalized [0, 1] x [0, 1] space.
-WOLF_SILHOUETTE: Polygon = _mirror_x([
-    (0.50, 0.28),   # Top crown dip
-    (0.37, 0.30),   # Crown shoulder
-    (0.24, 0.13),   # Tall pointed ear tip
-    (0.21, 0.40),   # Temple
-    (0.14, 0.50),   # Upper cheek flare
-    (0.25, 0.59),   # Cheek notch
-    (0.29, 0.66),   # Lower cheek tuft
-    (0.39, 0.77),   # Snout taper
-    (0.50, 0.88),   # Chin / snout tip
-])
-
-# Facet shading polygons (layered inside silhouette for crisp depth).
-LEFT_CROWN_LIT: Polygon = (
-    (0.50, 0.28),
-    (0.37, 0.30),
-    (0.24, 0.13),
-    (0.21, 0.40),
-    (0.50, 0.48),
+# Canonical Option B polygons in 64x64 viewBox space.
+MOUNTAIN_MAIN: Polygon = (
+    (0.0, 54.0),
+    (11.0, 47.0),
+    (22.0, 40.0),
+    (35.0, 41.0),
+    (51.0, 54.0),
+    (58.0, 50.0),
+    (64.0, 55.0),
+    (64.0, 64.0),
+    (0.0, 64.0),
 )
 
-RIGHT_CHEEK_SHADE: Polygon = (
-    (0.50, 0.48),
-    (0.79, 0.40),
-    (0.86, 0.50),
-    (0.75, 0.59),
-    (0.71, 0.66),
-    (0.61, 0.77),
-    (0.50, 0.88),
+MOUNTAIN_RIGHT_FACET: Polygon = (
+    (31.0, 40.7),
+    (35.0, 41.0),
+    (51.0, 54.0),
+    (58.0, 50.0),
+    (64.0, 55.0),
+    (64.0, 64.0),
+    (44.0, 64.0),
 )
 
-LEFT_LOWER_JAW: Polygon = (
-    (0.50, 0.59),
-    (0.14, 0.50),
-    (0.25, 0.59),
-    (0.29, 0.66),
-    (0.39, 0.77),
-    (0.50, 0.88),
-)
-
-CENTER_CREST_BRIDGE: Polygon = (
-    (0.50, 0.29),
-    (0.425, 0.45),
-    (0.50, 0.62),
-    (0.575, 0.45),
-)
-
-# Dark obsidian negative-space features (inner ears, slanted eyes, nose).
-LEFT_EAR_INNER: Polygon = (
-    (0.275, 0.235),
-    (0.33, 0.345),
-    (0.26, 0.375),
-)
-RIGHT_EAR_INNER: Polygon = _mirror_poly(LEFT_EAR_INNER)
-
-LEFT_EYE: Polygon = (
-    (0.305, 0.47),
-    (0.44, 0.53),
-    (0.385, 0.562),
-    (0.315, 0.525),
-)
-RIGHT_EYE: Polygon = _mirror_poly(LEFT_EYE)
-
-NOSE_DIAMOND: Polygon = (
-    (0.50, 0.69),
-    (0.558, 0.735),
-    (0.50, 0.80),
-    (0.442, 0.735),
-)
+WOLF_SILHOUETTE: Polygon = _build_wolf_polygon()
 
 
-def _rounded_rect_sdf(x: float, y: float, half: float, radius: float) -> float:
-    dx = abs(x - 0.5) - (half - radius)
-    dy = abs(y - 0.5) - (half - radius)
+def _rounded_rect_sdf(vx: float, vy: float) -> float:
+    half = VIEWBOX_SIZE * 0.5
+    dx = abs(vx - half) - (half - CORNER_RADIUS)
+    dy = abs(vy - half) - (half - CORNER_RADIUS)
     outside = math.hypot(max(dx, 0.0), max(dy, 0.0))
     inside = min(max(dx, dy), 0.0)
-    return outside + inside - radius
+    return outside + inside - CORNER_RADIUS
 
 
 def _point_in_poly(x: float, y: float, poly: Polygon) -> bool:
@@ -140,73 +131,29 @@ def _point_in_poly(x: float, y: float, poly: Polygon) -> bool:
     return inside
 
 
-def _blend(dst: tuple[float, float, float], src: tuple[int, int, int], alpha: float) -> tuple[float, float, float]:
-    inv = 1.0 - alpha
-    return (
-        dst[0] * inv + src[0] * alpha,
-        dst[1] * inv + src[1] * alpha,
-        dst[2] * inv + src[2] * alpha,
-    )
-
-
-def _sample_pixel(x: float, y: float, detail_level: int) -> tuple[float, float, float, float]:
-    """Sample RGBA in 0..255 float space at normalized (x, y).
-
-    detail_level: 0 = compact (16px bold silhouette), 1 = standard (32-48px),
-    2 = full faceted crest (256px).
-    """
-    half = 0.465
-    radius = 0.21
-    sdf = _rounded_rect_sdf(x, y, half, radius)
-    if sdf > 0.0:
+def _sample_pixel(vx: float, vy: float) -> tuple[float, float, float, float]:
+    """Sample RGBA in 0..255 float space at viewBox coordinates (vx, vy)."""
+    if _rounded_rect_sdf(vx, vy) > 0.0:
         return (0.0, 0.0, 0.0, 0.0)
 
-    # Vertical Warm Obsidian badge gradient.
-    t = max(0.0, min(1.0, (y - (0.5 - half)) / (2.0 * half)))
-    r = BG_TOP[0] * (1.0 - t) + BG_BOTTOM[0] * t
-    g = BG_TOP[1] * (1.0 - t) + BG_BOTTOM[1] * t
-    b = BG_TOP[2] * (1.0 - t) + BG_BOTTOM[2] * t
+    # Vertical Emerald Sky gradient (#34d399 -> #10a372).
+    t = max(0.0, min(1.0, vy / VIEWBOX_SIZE))
+    r = SKY_TOP[0] * (1.0 - t) + SKY_BOTTOM[0] * t
+    g = SKY_TOP[1] * (1.0 - t) + SKY_BOTTOM[1] * t
+    b = SKY_TOP[2] * (1.0 - t) + SKY_BOTTOM[2] * t
     col = (r, g, b)
 
-    # Crisp subtle amber rim so the dark badge separates from dark taskbars.
-    rim_width = 0.036 if detail_level == 0 else 0.018
-    if sdf > -rim_width:
-        rim_strength = 0.55 if detail_level == 0 else 0.52
-        col = _blend(col, RIM_COLOR, rim_strength)
-    elif sdf > -rim_width * 2.2:
-        # Smoothly fade subtle top sheen instead of a hard horizontal cutoff.
-        top_fade = max(0.0, min(1.0, (0.45 - y) / 0.40))
-        if top_fade > 0.0:
-            col = _blend(col, (255, 232, 170), 0.07 * top_fade)
+    # Full white moon.
+    if (vx - MOON_CX) ** 2 + (vy - MOON_CY) ** 2 <= MOON_R**2:
+        col = (float(MOON_WHITE[0]), float(MOON_WHITE[1]), float(MOON_WHITE[2]))
 
-    # Bold wolf silhouette scaled slightly larger at 16px for instant readability.
-    scale = 1.07 if detail_level == 0 else 1.0
-    wx = (x - 0.5) / scale + 0.5
-    wy = (y - 0.5) / scale + 0.5
-
-    if _point_in_poly(wx, wy, WOLF_SILHOUETTE):
-        col = (float(AMBER_MAIN[0]), float(AMBER_MAIN[1]), float(AMBER_MAIN[2]))
-
-        if detail_level >= 1:
-            if _point_in_poly(wx, wy, LEFT_CROWN_LIT):
-                col = (float(AMBER_LIGHT[0]), float(AMBER_LIGHT[1]), float(AMBER_LIGHT[2]))
-            elif _point_in_poly(wx, wy, RIGHT_CHEEK_SHADE):
-                col = (float(AMBER_DEEP[0]), float(AMBER_DEEP[1]), float(AMBER_DEEP[2]))
-            elif _point_in_poly(wx, wy, LEFT_LOWER_JAW):
-                col = (float(AMBER_MAIN[0]), float(AMBER_MAIN[1]), float(AMBER_MAIN[2]))
-
-        if detail_level >= 2 and _point_in_poly(wx, wy, CENTER_CREST_BRIDGE):
-            col = _blend(col, AMBER_PEAK, 0.52)
-
-        # High-contrast obsidian cutouts (eyes and nose read clearly at every size >= 16px).
-        if _point_in_poly(wx, wy, LEFT_EYE) or _point_in_poly(wx, wy, RIGHT_EYE):
-            col = (float(OUTLINE_DARK[0]), float(OUTLINE_DARK[1]), float(OUTLINE_DARK[2]))
-        elif _point_in_poly(wx, wy, NOSE_DIAMOND):
-            col = (float(OUTLINE_DARK[0]), float(OUTLINE_DARK[1]), float(OUTLINE_DARK[2]))
-        elif detail_level >= 1 and (
-            _point_in_poly(wx, wy, LEFT_EAR_INNER) or _point_in_poly(wx, wy, RIGHT_EAR_INNER)
-        ):
-            col = (float(OUTLINE_DARK[0]), float(OUTLINE_DARK[1]), float(OUTLINE_DARK[2]))
+    # Obsidian mountain base, shaded right-slope facet, and howling wolf silhouette.
+    if _point_in_poly(vx, vy, MOUNTAIN_MAIN):
+        col = (float(OBSIDIAN[0]), float(OBSIDIAN[1]), float(OBSIDIAN[2]))
+    if _point_in_poly(vx, vy, MOUNTAIN_RIGHT_FACET):
+        col = (float(MOUNTAIN_FACET[0]), float(MOUNTAIN_FACET[1]), float(MOUNTAIN_FACET[2]))
+    if _point_in_poly(vx, vy, WOLF_SILHOUETTE):
+        col = (float(OBSIDIAN[0]), float(OBSIDIAN[1]), float(OBSIDIAN[2]))
 
     return (col[0], col[1], col[2], 255.0)
 
@@ -215,25 +162,23 @@ def render_rgba(size: int) -> bytes:
     """Render an RGBA8 raw buffer of dimension size x size with supersampling."""
     if size <= 16:
         aa = 6
-        detail = 0
     elif size <= 48:
         aa = 4
-        detail = 1
     else:
         aa = 2
-        detail = 2
 
     inv_samples = 1.0 / float(aa * aa)
+    scale = VIEWBOX_SIZE / float(size)
     out = bytearray(size * size * 4)
     idx = 0
     for py in range(size):
         for px in range(size):
             ar = ag = ab = aa_sum = 0.0
             for sy in range(aa):
-                ny = (py + (sy + 0.5) / aa) / size
+                vy = (py + (sy + 0.5) / aa) * scale
                 for sx in range(aa):
-                    nx = (px + (sx + 0.5) / aa) / size
-                    sr, sg, sb, sa = _sample_pixel(nx, ny, detail)
+                    vx = (px + (sx + 0.5) / aa) * scale
+                    sr, sg, sb, sa = _sample_pixel(vx, vy)
                     if sa > 0.0:
                         w = sa / 255.0
                         ar += sr * w
