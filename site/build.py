@@ -1584,6 +1584,10 @@ def _render_shell(
     article_section: str = "",
     include_canonical: bool = True,
     robots_meta: str = "",
+    body_class: str = "",
+    head_scripts: tuple[str, ...] = (),
+    header_extra_html: str = "",
+    after_main_html: str = "",
     extra_scripts: tuple[str, ...] = (),
 ) -> str:
     # wp-643.26: top-nav labels stay short so the desktop header sits on ONE crisp
@@ -1633,10 +1637,17 @@ def _render_shell(
         )
     article_meta_html = ("\n" + "\n".join(article_meta_lines)) if article_meta_lines else ""
 
+    head_scripts_html = "".join(
+        f'\n  <script src="{html.escape(src, quote=True)}"></script>'
+        for src in head_scripts
+    )
     extra_scripts_html = "".join(
         f'\n  <script src="{html.escape(src, quote=True)}" defer></script>'
         for src in extra_scripts
     )
+    body_class_attr = f' class="{html.escape(body_class, quote=True)}"' if body_class else ""
+    header_extra_block = f"\n        {header_extra_html}" if header_extra_html else ""
+    after_main_block = f"\n  {after_main_html}" if after_main_html else ""
 
     # wp-643.26: cache-busted static asset URLs (?v=<sha256 content prefix>).
     styles_href = _static_asset_url("styles.css")
@@ -1664,10 +1675,10 @@ def _render_shell(
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  {_theme_boot_script()}
+  {_theme_boot_script()}{head_scripts_html}
   <link rel="stylesheet" href="{styles_href}">
 </head>
-<body>
+<body{body_class_attr}>
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="site-header">
     <div class="container header-inner">
@@ -1683,7 +1694,7 @@ def _render_shell(
           {nav_links_html}
         </ul>
       </nav>
-      <div class="header-actions">
+      <div class="header-actions">{header_extra_block}
         <a class="github-link" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer" aria-label="WolfePack on GitHub">
           <svg class="github-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
             <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
@@ -1728,7 +1739,7 @@ def _render_shell(
       </nav>
     </div>
   </footer>
-  <div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>
+  <div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>{after_main_block}
   <script src="{app_src}" defer></script>{extra_scripts_html}
 </body>
 </html>
@@ -2126,6 +2137,212 @@ def _page_copy_stamper(
     return stamped
 
 
+def _render_home_mode_switcher() -> str:
+    """Segmented `1 · Human` / `0 · Nerd` header pill for `/`."""
+    return (
+        '<div class="hm-switcher" id="home-mode-switcher" role="group" '
+        'aria-label="Switch between Human and Nerd homepage">'
+        '<button type="button" class="hm-switcher-btn" data-home-mode-btn="human" '
+        'aria-pressed="false" aria-label="Switch to Human homepage">'
+        "1 &middot; Human"
+        "</button>"
+        '<button type="button" class="hm-switcher-btn" data-home-mode-btn="nerd" '
+        'aria-pressed="false" aria-label="Switch to Nerd homepage">'
+        "0 &middot; Nerd"
+        "</button>"
+        "</div>"
+    )
+
+
+def _render_home_mode_doorway() -> str:
+    """First-visit `1` vs `0` homepage doorway modal (zero inline styles/scripts)."""
+    return """<div class="hm-doorway" id="home-mode-doorway" role="dialog" aria-modal="true" aria-labelledby="home-doorway-title" aria-hidden="true" hidden>
+    <div class="hm-doorway-card">
+      <p class="hm-doorway-kicker">Quick vibe check &middot; 1 tap</p>
+      <h2 class="hm-doorway-title" id="home-doorway-title">What number comes first when you count?</h2>
+      <p class="hm-doorway-sub">No wrong answers &mdash; we just want to hand you the version written in your actual language.</p>
+      <div class="hm-doorway-grid">
+        <button type="button" class="hm-pick-tile" data-pick-mode="human">
+          <span class="hm-pick-num" aria-hidden="true">1</span>
+          <span class="hm-pick-name">Human</span>
+          <span class="hm-pick-desc">Like a normal person. Plain language, real stakes, zero acronyms.</span>
+        </button>
+        <button type="button" class="hm-pick-tile" data-pick-mode="nerd">
+          <span class="hm-pick-num hm-pick-num--mono" aria-hidden="true">0<span class="hm-blink">_</span></span>
+          <span class="hm-pick-name">Nerd</span>
+          <span class="hm-pick-desc">Obviously. Arrays start at zero. Show me the guts, specs, and source.</span>
+        </button>
+      </div>
+      <div class="hm-doorway-hint">
+        <span>Tip: press <strong>1</strong> or <strong>0</strong> on your keyboard</span>
+        <span>You can switch anytime in the top bar</span>
+      </div>
+    </div>
+  </div>"""
+
+
+def _render_home_mode_toast() -> str:
+    """10-second themed toast with pause-on-hover and symmetric Go back? boomerang."""
+    return """<div class="hm-toast" id="home-mode-toast" role="status" aria-live="polite" aria-hidden="true">
+    <div class="hm-toast-body">
+      <div class="hm-toast-copy">
+        <strong class="hm-toast-title" id="home-mode-toast-title"></strong>
+        <span class="hm-toast-sub" id="home-mode-toast-sub"></span>
+      </div>
+      <div class="hm-toast-actions">
+        <button type="button" class="hm-toast-cta" id="home-mode-toast-cta"></button>
+        <button type="button" class="hm-toast-close" id="home-mode-toast-close" aria-label="Dismiss">&times;</button>
+      </div>
+    </div>
+    <div class="hm-toast-track" aria-hidden="true">
+      <div class="hm-toast-bar" id="home-mode-toast-bar"></div>
+    </div>
+  </div>"""
+
+
+def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR) -> str:
+    """Render the plain-human broadsheet view directly inside `/` from `manifesto.json`.
+
+    Uses `hm-human-*` class names so the rendered `/` HTML stays free of any
+    unlisted-route identifier or link, leaving `/manifesto` untouched and unlisted.
+    """
+    source_path = pathlib.Path(content_dir) / "manifesto.json"
+    data = json.loads(source_path.read_text(encoding="utf-8"))
+
+    esc_text = lambda value: html.escape(str(value))
+
+    hero = data["hero"]
+    anchor_quote = data["anchor_quote"]
+    electricity = data["electricity"]
+    commons = data["commons"]
+    veto = data["veto"]
+    closing = data["closing"]
+
+    electricity_cards_html = "\n".join(
+        f"""          <article class="hm-human-card">
+            <span class="hm-human-card-num">{esc_text(card["num"])}</span>
+            <h3 class="hm-human-card-title">{esc_text(card["title"])}</h3>
+            <p class="hm-human-card-body">{esc_text(card["body"])}</p>
+          </article>"""
+        for card in electricity["cards"]
+    )
+
+    commons_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in commons["paragraphs"]
+    )
+
+    commons_pillars_html = "\n".join(
+        f"""          <article class="hm-human-pillar">
+            <span class="hm-human-card-num">{esc_text(pillar["num"])}</span>
+            <h3 class="hm-human-pillar-title">{esc_text(pillar["title"])}</h3>
+            <p class="hm-human-pillar-body">{esc_text(pillar["body"])}</p>
+          </article>"""
+        for pillar in commons["pillars"]
+    )
+
+    veto_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in veto["paragraphs"]
+    )
+
+    veto_lines_html = "\n".join(
+        f"""          <li class="hm-human-line-item">
+            <span class="hm-human-line-dot" aria-hidden="true"></span>
+            <div class="hm-human-line-copy">
+              <strong>{esc_text(item["label"])}</strong>
+              <p>{esc_text(item["body"])}</p>
+            </div>
+          </li>"""
+        for item in veto["lines"]
+    )
+
+    closing_paras_html = "\n".join(
+        f"        <p>{esc_text(p)}</p>" for p in closing["paragraphs"]
+    )
+
+    return f"""<div id="home-mode-human" class="home-mode-panel hm-human-panel" data-home-panel="human" hidden>
+    <article class="hm-human-article">
+      <section class="hm-human-hero hm-human-measure">
+        <p class="hm-human-kicker">{esc_text(hero["kicker"])}</p>
+        <h1 class="hm-human-h1">{esc_text(hero["headline"])}</h1>
+        <p class="hm-human-deck">{esc_text(hero["deck"])}</p>
+        <p class="hm-human-reading-note">{esc_text(hero["reading_note"])}</p>
+      </section>
+
+      <section class="hm-human-section hm-human-measure" aria-label="Core conviction">
+        <blockquote class="hm-human-pullquote">
+          <p>{esc_text(anchor_quote["text"])}</p>
+        </blockquote>
+      </section>
+
+      <section class="hm-human-section hm-human-measure" aria-labelledby="hm-section-electricity">
+        <p class="hm-human-section-kicker">{esc_text(electricity["kicker"])}</p>
+        <h2 id="hm-section-electricity" class="hm-human-h2">{esc_text(electricity["heading"])}</h2>
+        <blockquote class="hm-human-featured-quote">
+          <p>{esc_text(electricity["quote"])}</p>
+        </blockquote>
+        <p class="hm-human-prose-lead">{esc_text(electricity["lead"])}</p>
+        <div class="hm-human-card-stack">
+{electricity_cards_html}
+        </div>
+      </section>
+
+      <hr class="hm-human-rule hm-human-measure" aria-hidden="true">
+
+      <section class="hm-human-section" aria-labelledby="hm-section-commons">
+        <div class="hm-human-measure">
+          <p class="hm-human-section-kicker">{esc_text(commons["kicker"])}</p>
+          <h2 id="hm-section-commons" class="hm-human-h2">{esc_text(commons["heading"])}</h2>
+          <div class="hm-human-prose">
+{commons_paras_html}
+          </div>
+        </div>
+        <div class="hm-human-pillar-wrap">
+          <div class="hm-human-pillar-grid">
+{commons_pillars_html}
+          </div>
+        </div>
+        <div class="hm-human-measure">
+          <blockquote class="hm-human-pullquote hm-human-pullquote-closer">
+            <p>{esc_text(commons["closer"])}</p>
+          </blockquote>
+        </div>
+      </section>
+
+      <hr class="hm-human-rule hm-human-measure" aria-hidden="true">
+
+      <section class="hm-human-section hm-human-measure" aria-labelledby="hm-section-veto">
+        <p class="hm-human-section-kicker">{esc_text(veto["kicker"])}</p>
+        <h2 id="hm-section-veto" class="hm-human-h2">{esc_text(veto["heading"])}</h2>
+        <div class="hm-human-prose">
+{veto_paras_html}
+        </div>
+        <ul class="hm-human-lines" role="list">
+{veto_lines_html}
+        </ul>
+      </section>
+
+      <section class="hm-human-section hm-human-measure" aria-labelledby="hm-section-closing">
+        <div class="hm-human-closing-card">
+          <p class="hm-human-section-kicker">{esc_text(closing["kicker"])}</p>
+          <h2 id="hm-section-closing" class="hm-human-h2 hm-human-closing-h2">{esc_text(closing["heading"])}</h2>
+          <div class="hm-human-prose">
+{closing_paras_html}
+          </div>
+          <p class="hm-human-signoff">{esc_text(closing["signoff"])}</p>
+        </div>
+      </section>
+    </article>
+
+    <div class="hm-human-footer" role="contentinfo">
+      <div class="hm-human-footer-inner hm-human-measure">
+        <p class="hm-human-footer-label">WolfePack &middot; Plain Language Edition</p>
+        <p class="hm-human-footer-note">Curious how it&rsquo;s built under the hood? Use the switcher at the top anytime to flip over to the technical version.</p>
+        <button type="button" class="hm-human-footer-btn" data-switch-home-mode="nerd">0 &middot; Nerd &rarr;</button>
+      </div>
+    </div>
+  </div>"""
+
+
 def _render_landing_page(
     posts: list[BlogPost],
     docs: list[DocPage],
@@ -2134,6 +2351,7 @@ def _render_landing_page(
     ticker_seed: dict[str, Any] | None = None,
     copy: dict[str, dict[str, str]] | None = None,
     copy_manifest: dict[str, Any] | None = None,
+    content_dir: pathlib.Path = DEFAULT_CONTENT_DIR,
 ) -> str:
     resolved_ticker = ticker_seed if ticker_seed is not None else _compute_ticker_seed()
     ticker_html = _render_commit_ticker(resolved_ticker)
@@ -2963,17 +3181,30 @@ def _render_landing_page(
     </section>
     """
 
+    human_panel_html = _render_home_human_panel(content_dir=content_dir)
+    combined_body = (
+        f'<div id="home-mode-nerd" class="home-mode-panel" data-home-panel="nerd">\n'
+        f"{body}\n"
+        f"</div>\n"
+        f"{human_panel_html}"
+    )
+
     return _render_shell(
         title="WolfePack — Sovereign Agent OS & Multi-Provider Command Post (Early Access)",
         description=(
             "Own the runtime and build on your own iron. Command Claude Code, Gemini/Antigravity, "
             "Codex, OpenRouter, and free local models on whatever RAM or VRAM you have from one sovereign Agent OS."
         ),
-        body_html=body,
+        body_html=combined_body,
         active_nav="home",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/",
         base_url=base_url,
+        body_class="has-home-mode",
+        head_scripts=(_static_asset_url("home-mode-init.js"),),
+        header_extra_html=_render_home_mode_switcher(),
+        after_main_html=_render_home_mode_doorway() + "\n  " + _render_home_mode_toast(),
+        extra_scripts=(_static_asset_url("home-mode.js"),),
     )
 
 
@@ -5107,6 +5338,7 @@ def build_site(
             ticker_seed=ticker_seed,
             copy=site_copy["landing"],
             copy_manifest=landing_copy_manifest,
+            content_dir=content_dir,
         ),
     )
     pages_written += 1
