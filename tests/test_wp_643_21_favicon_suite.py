@@ -36,9 +36,9 @@ site_build = _load_module("wolfepack_site_build_favicon", SITE_DIR / "build.py")
 site_server = _load_module("wolfepack_site_server_favicon", SITE_DIR / "server.py")
 
 EXPECTED_HEAD_LINKS = (
-    '<link rel="icon" type="image/svg+xml" href="/favicon.svg">',
-    '<link rel="icon" href="/favicon.ico" sizes="any">',
-    '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">',
+    '<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">',
+    '<link rel="icon" href="/favicon.ico?v=2" sizes="any">',
+    '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2">',
 )
 
 ICON_SPECS = (
@@ -120,6 +120,7 @@ class TestFaviconSuite(unittest.TestCase):
                 "/blog": out_dir / "blog" / "index.html",
                 "/docs": out_dir / "docs" / "index.html",
                 "/founder": out_dir / "founder" / "index.html",
+                "/manifesto": out_dir / "manifesto" / "index.html",
                 "/404": out_dir / "404.html",
             }
             for route, page_path in pages.items():
@@ -144,29 +145,30 @@ class TestFaviconSuite(unittest.TestCase):
                 base = f"http://{host}:{port}"
                 for icon_name, expected_mime in ICON_SPECS:
                     expected_bytes = (STATIC_DIR / icon_name).read_bytes()
-                    url = f"{base}/{icon_name}"
+                    for suffix in ("", "?v=2"):
+                        url = f"{base}/{icon_name}{suffix}"
 
-                    req_get = urllib.request.Request(url, method="GET")
-                    with urllib.request.urlopen(req_get, timeout=5) as resp:
-                        self.assertEqual(resp.status, 200)
-                        self.assertEqual(resp.headers.get("Content-Type"), expected_mime)
-                        self.assertEqual(
-                            resp.headers.get("Cache-Control"), "public, max-age=86400"
-                        )
-                        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
-                        self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
-                        self.assertEqual(resp.read(), expected_bytes)
+                        req_get = urllib.request.Request(url, method="GET")
+                        with urllib.request.urlopen(req_get, timeout=5) as resp:
+                            self.assertEqual(resp.status, 200)
+                            self.assertEqual(resp.headers.get("Content-Type"), expected_mime)
+                            self.assertEqual(
+                                resp.headers.get("Cache-Control"), "public, max-age=86400"
+                            )
+                            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                            self.assertEqual(resp.read(), expected_bytes)
 
-                    req_head = urllib.request.Request(url, method="HEAD")
-                    with urllib.request.urlopen(req_head, timeout=5) as resp:
-                        self.assertEqual(resp.status, 200)
-                        self.assertEqual(resp.headers.get("Content-Type"), expected_mime)
-                        self.assertEqual(
-                            resp.headers.get("Cache-Control"), "public, max-age=86400"
-                        )
-                        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
-                        self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
-                        self.assertEqual(resp.read(), b"")
+                        req_head = urllib.request.Request(url, method="HEAD")
+                        with urllib.request.urlopen(req_head, timeout=5) as resp:
+                            self.assertEqual(resp.status, 200)
+                            self.assertEqual(resp.headers.get("Content-Type"), expected_mime)
+                            self.assertEqual(
+                                resp.headers.get("Cache-Control"), "public, max-age=86400"
+                            )
+                            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                            self.assertEqual(resp.read(), b"")
             finally:
                 server.shutdown()
                 server.server_close()

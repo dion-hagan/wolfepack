@@ -1672,9 +1672,9 @@ def _render_shell(
   <meta name="twitter:description" content="{escaped_desc}">
   <meta name="twitter:image" content="{og_image_url}">
   <meta name="theme-color" content="#0b0a09">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="icon" href="/favicon.ico" sizes="any">
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+  <link rel="icon" href="/favicon.ico?v=2" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2">
   {_theme_boot_script()}{head_scripts_html}
   <link rel="stylesheet" href="{styles_href}">
 </head>
@@ -3875,9 +3875,9 @@ def _render_manifesto_page(
   <meta name="twitter:title" content="{esc(meta["title"])}">
   <meta name="twitter:description" content="{description}">
   <meta name="theme-color" content="#0b0a09">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="icon" href="/favicon.ico" sizes="any">
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+  <link rel="icon" href="/favicon.ico?v=2" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2">
   {_theme_boot_script()}
   <link rel="stylesheet" href="{styles_href}">
 </head>

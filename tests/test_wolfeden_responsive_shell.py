@@ -177,7 +177,7 @@ class TestResponsiveShellStatic(unittest.TestCase):
             '<meta name="mobile-web-app-capable" content="yes">',
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
             '<meta name="apple-mobile-web-app-title" content="WolfeDen">',
-            '<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">',
+            '<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png?v=2">',
         ):
             self.assertIn(tag, self.index_text, f"missing iOS PWA head tag: {tag}")
         import struct
@@ -188,8 +188,8 @@ class TestResponsiveShellStatic(unittest.TestCase):
         routes_static = (WOLFEDEN_DIR / "routes_static.py").read_text(encoding="utf-8")
         self.assertIn('"/manifest.json"', routes_static)
         self.assertIn('"display": "standalone"', routes_static)
-        self.assertIn('"/assets/wolf-icon-192.png"', routes_static)
-        self.assertIn('"/assets/wolf-icon-512.png"', routes_static)
+        self.assertIn('"/assets/wolf-icon-192.png?v=2"', routes_static)
+        self.assertIn('"/assets/wolf-icon-512.png?v=2"', routes_static)
         self.assertIn('"/sw.js"', routes_static)
 
     def test_keyboard_scroll_and_standalone_css_rules(self) -> None:
