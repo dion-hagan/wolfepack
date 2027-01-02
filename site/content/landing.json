@@ -167,6 +167,14 @@
     "mode": "inline",
     "value": "And the frontier cloud companies know it. That is why the same labs collecting per-{{term:tokens}} rent suddenly lobby for compute thresholds, licensing moats, and <strong>restrictions or outright bans on local open-weight models</strong> in the US and abroad. Wrap it in safety theater all you want &mdash; the effect is identical: concentrate intelligence inside three corporate data centers, meter every thought, reserve the right to throttle your quota, change the rules overnight, or cut off access altogether."
   },
+  "s2.tweet_quote": {
+    "mode": "text",
+    "value": "&ldquo;I believe Claude should be allowed to kill in some circumstances, for the same reasons we allow the military and police to have guns. And completely agree it should be democratic to some extent, like how we require congressional declarations of war&rdquo;"
+  },
+  "s2.tweet_footnote": {
+    "mode": "inline",
+    "value": "<strong>Michael Graczyk</strong> (<code>@mgrczyk</code>) &mdash; machine learning engineer / Member of Technical Staff at <strong>Anthropic</strong>. Posted on X.com on December 22, 2026 (3:15 PM, 417 views) and subsequently deleted."
+  },
   "pullquote.line": {
     "mode": "text",
     "value": "&ldquo;If your ability to build depends on an API key someone else can rate-limit, reprice, or outlaw, you don&rsquo;t have a studio &mdash; you have a lease.&rdquo;"

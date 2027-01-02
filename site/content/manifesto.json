@@ -1,25 +1,25 @@
 {
   "meta": {
-    "title": "Don't Hand the Keys to Three Companies · WolfePack",
-    "description": "A plain-language note on who owns everyday intelligence, why home-owned tools matter, and how ordinary people keep the final say."
+    "title": "Don't Hand AI and the Future of Work to Three Companies · WolfePack",
+    "description": "A plain-language note on AI, the future of work, why three giant labs shouldn't own it, and how ordinary people keep the keys."
   },
   "header": {
     "brand_name": "WolfePack"
   },
   "hero": {
-    "kicker": "A Note on Who Owns the Future",
-    "headline": "Don’t Hand the Keys to Three Companies.",
-    "deck": "Three giant corporations are trying to turn everyday intelligence into a toll booth — and quietly pressing governments to outlaw tools that ordinary people can own at home. This is a plain-language case for keeping the keys in human hands.",
+    "kicker": "A Note on AI & Who Owns the Future of Work",
+    "headline": "Don’t Hand the Future of Work to Three AI Companies.",
+    "deck": "Three giant AI companies — OpenAI, Anthropic, and Google — are trying to turn the future of work into a corporate toll booth, while quietly pressing governments to outlaw AI tools that ordinary people can own at home. This is a plain-language case for keeping AI in human hands.",
     "reading_note": "4 min read · Plain language"
   },
   "anchor_quote": {
-    "text": "If your ability to think, create, and make a living depends on a switch someone else can flip off, reprice, or outlaw, you don’t have independence — you have a lease."
+    "text": "If the AI tools you rely on to think, create, and make a living depend on a switch OpenAI, Anthropic, or Google can flip off, reprice, or outlaw, you don’t own your future of work — you’re renting it."
   },
   "electricity": {
     "kicker": "01 · The Electricity Question",
     "heading": "You Would Never Rent Sunlight From a Utility",
     "quote": "“Would you still pay a utility company for electricity if you had solar panels, batteries, and a generator sitting in your garage?”",
-    "lead": "That single question explains almost everything happening right now. Tools that help you write, organize, research, and think are becoming as basic as electricity. The real fight isn’t about flashy gadgets — it’s about whether you get to own your own power or pay a monthly meter forever.",
+    "lead": "That single question explains almost everything happening with AI right now. AI tools that help you write, organize, research, and do your job are becoming as basic to the future of work as electricity. The real fight isn’t about flashy chatbots — it’s about whether you get to own your own AI power or pay a monthly meter to three tech giants forever.",
     "cards": [
       {
         "num": "01",
@@ -34,7 +34,7 @@
       {
         "num": "03",
         "title": "Never let three utilities outlaw home solar",
-        "body": "Right now, the same giant companies collecting rent on every answer are lobbying lawmakers with “safety theater” meant to ban home-owned tools and lock humanity behind three corporate meters."
+        "body": "Right now, the same giant AI companies like OpenAI, Anthropic, and Google collecting rent on every answer are lobbying lawmakers with “safety theater” meant to ban home-owned AI tools and lock humanity behind three corporate meters."
       }
     ]
   },
@@ -73,6 +73,14 @@
       "You don’t have to fear new tools — and you definitely shouldn’t have to trust a distant executive to behave kindly. Good tools act like a respectful helper in your own kitchen: they listen, offer options, lighten the load, and wait when a choice truly matters.",
       "That boundary can’t be a polite promise tucked inside fine print. It has to be locked into how the tool is built from day one, so a machine never moves past your judgment, your consent, or your conscience."
     ],
+    "tweet_exhibit": {
+      "kicker": "Primary Source · X.com · Archived (Deleted)",
+      "author": "Michael",
+      "handle": "@mgrczyk",
+      "quote": "“I believe Claude should be allowed to kill in some circumstances, for the same reasons we allow the military and police to have guns. And completely agree it should be democratic to some extent, like how we require congressional declarations of war”",
+      "meta": "3:15 PM · 12/22/26 · 417 Views",
+      "footnote": "Michael Graczyk (@mgrczyk) — a Member of Technical Staff and engineer at Anthropic, one of the three major AI companies. Posted on X.com on December 22, 2026 (3:15 PM, 417 views) and subsequently deleted."
+    },
     "lines": [
       {
         "label": "Money & Livelihood",
