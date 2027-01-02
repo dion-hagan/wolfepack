@@ -196,12 +196,12 @@ class TestProjectOutboxRecords(unittest.TestCase):
             "finished_at": "2026-01-01T00:00:00Z",
             "delivery_audit": [{"outcome": "delivered", "dedup_id": "cb-abcdef0123456789"}],
         }
-        items = queue_triage.project_outbox_records([rec], thread_id="t1", overlay={})
+        items = queue_triage.project_outbox_records([rec], thread_id="harness:alpha", overlay={})
         self.assertEqual(len(items), 1)
         it = items[0]
         self.assertEqual(it["record_class"], "outbox")
         self.assertEqual(it["source"], "outbox")
-        self.assertEqual(it["thread_id"], "t1")
+        self.assertEqual(it["thread_id"], "harness:alpha")
         self.assertRegex(it["id"], r"^ob_[0-9a-f]{12}$")
         self.assertEqual(it["dedup_id"], rec["dedup_id"])
         self.assertEqual(it["decision"], "hold")
@@ -316,6 +316,8 @@ class TestOutboxStoreDeferDismiss(_StoreBase):
             "child_id": "harness:beta",
             "turn_seq": 1,
             "decision": "deliver_original",
+            "original_parent_id": "d62:outbox",
+            "target_id": "d62:outbox",
             "state": "pending",
             "created_at": "2026-01-01T00:00:00Z",
         }

@@ -126,6 +126,8 @@ class TestHumanFirstDefaultOrder(_BaseQueueTest):
         ob_rec = {
             "dedup_id": "cb-ef7-outbox-1",
             "child_id": "harness:beta-ob",
+            "original_parent_id": tid,
+            "target_id": tid,
             "decision": "deliver_original",
             "state": "pending",
             "message": "ob earliest",
@@ -328,7 +330,14 @@ class TestCustomOrderAndInterruptHook(_BaseQueueTest):
             "bx": self._enqueue_cb_on_server(tid, cb_beta_bare),
         }
         q_item = queue_triage.enqueue_message(tid, "my msg")
-        ob_rec = {"dedup_id": "cb-meta-ob", "decision": "deliver_original", "state": "pending", "message": "ob"}
+        ob_rec = {
+            "dedup_id": "cb-meta-ob",
+            "original_parent_id": tid,
+            "target_id": tid,
+            "decision": "deliver_original",
+            "state": "pending",
+            "message": "ob",
+        }
         ob_id = queue_triage._outbox_item_id("cb-meta-ob")
 
         peeked = queue_triage.peek_queue(

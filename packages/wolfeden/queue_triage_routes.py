@@ -167,6 +167,7 @@ def handle_get_queue_triage(handler, path: str, parts: list, query, *, srv=None)
     include_deferred = _q1(query, "include_deferred", "1") != "0"
     include_claimed = _q1(query, "include_claimed", "0") == "1"
     include_outbox = _q1(query, "include_outbox", "0") == "1"
+    include_stale_outbox = _q1(query, "include_stale", "0") == "1"
     caller = handler._require_authenticated_caller()
     if caller is None:
         return True
@@ -178,6 +179,7 @@ def handle_get_queue_triage(handler, path: str, parts: list, query, *, srv=None)
             include_deferred=include_deferred,
             include_claimed=include_claimed,
             include_outbox=include_outbox,
+            include_stale_outbox=include_stale_outbox,
             outbox_records=outbox_records,
         )
     except (ValueError, LookupError) as exc:

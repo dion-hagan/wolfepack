@@ -114,6 +114,10 @@ _OUTBOX_DELIVER_DECISIONS = frozenset(
 _OUTBOX_HOLD_DECISION = "hold"
 _OUTBOX_DEFER_DECISION = "defer"
 _OUTBOX_SKIP_DECISION = "skip"
+#: wp-4y0.80: held outbox records older than this are flagged stale and hidden
+#: from the default Up Next view (still visible via ``include_stale=1`` or
+#: ``callback_wiring.audit_view``; never mutates ``callback-outbox.json``).
+DEFAULT_OUTBOX_HOLD_STALE_SEC = 48 * 3600.0
 
 # --------------------------------------------------------------------------
 # In-memory state (guarded by _QUEUE_LOCK)
@@ -779,12 +783,124 @@ def _outbox_summary_text(rec: dict) -> str:
     return label
 
 
+def _resolve_thread_lineage_ids(
+    thread_id: Any,
+    *,
+    srv: Any = None,
+    lineage_ids: Any = None,
+) -> set[str]:
+    """Return ``thread_id`` plus its verified alias and rotation-ancestor IDs.
+
+    wp-4y0.80: used to scope durable outbox projections strictly to the owning
+    thread (including pre-rotation shifts whose callbacks still cite an older
+    ``original_parent_id``). Ambiguous alias keys matching multiple distinct
+    sessions fail closed (never expanded).
+    """
+    tid = str(thread_id or "").strip()
+    allowed: set[str] = set()
+    if tid:
+        allowed.add(tid)
+    if lineage_ids:
+        for raw in lineage_ids:
+            val = str(raw or "").strip()
+            if val:
+                allowed.add(val)
+    if not tid or srv is None:
+        return allowed
+
+    sessions, by_id = _safe_list_sessions(srv)
+    if not isinstance(sessions, list):
+        return allowed
+
+    by_alias: dict[str, list[str]] = {}
+    rotated_to_sources: dict[str, list[str]] = {}
+    for sess in sessions:
+        if not isinstance(sess, dict):
+            continue
+        sid = str(sess.get("id") or "").strip()
+        if not sid:
+            continue
+        for aid in (sess.get("alias_ids") or ()):
+            alias = str(aid or "").strip()
+            if alias and alias != sid:
+                by_alias.setdefault(alias, []).append(sid)
+        rot_to = str(sess.get("rotated_to") or "").strip()
+        if rot_to and rot_to != sid:
+            rotated_to_sources.setdefault(rot_to, []).append(sid)
+
+    frontier = list(allowed)
+    visited: set[str] = set()
+    while frontier:
+        cur = frontier.pop()
+        if not cur or cur in visited:
+            continue
+        visited.add(cur)
+        meta = by_id.get(cur)
+        if isinstance(meta, dict):
+            for aid in (meta.get("alias_ids") or ()):
+                alias = str(aid or "").strip()
+                if alias and alias not in allowed:
+                    allowed.add(alias)
+                    frontier.append(alias)
+            rot_from = str(meta.get("rotated_from") or "").strip()
+            if rot_from and rot_from not in allowed:
+                allowed.add(rot_from)
+                frontier.append(rot_from)
+        # Only follow an alias back to its owning session when unambiguous.
+        alias_owners = by_alias.get(cur) or []
+        if len(alias_owners) == 1:
+            owner_id = alias_owners[0]
+            if owner_id not in allowed:
+                allowed.add(owner_id)
+                frontier.append(owner_id)
+        for old_sid in rotated_to_sources.get(cur) or ():
+            if old_sid not in allowed:
+                allowed.add(old_sid)
+                frontier.append(old_sid)
+    return allowed
+
+
+def _outbox_record_age_sec(rec: dict, now_dt: datetime.datetime) -> float | None:
+    """Age in seconds of an outbox record from ``created_at`` or ``finished_at``.
+
+    Uses creation/completion stamps rather than ``updated_at`` because periodic
+    watcher sweeps refresh ``updated_at`` on held records.
+    """
+    for field in ("created_at", "finished_at"):
+        dt = _parse_iso_utc(rec.get(field))
+        if dt is not None:
+            return max(0.0, (now_dt - dt).total_seconds())
+    return None
+
+
+def _outbox_record_is_stale_hold(
+    rec: dict,
+    now_dt: datetime.datetime,
+    *,
+    stale_hold_sec: float | None = DEFAULT_OUTBOX_HOLD_STALE_SEC,
+) -> tuple[bool, float | None]:
+    """Return ``(is_stale, age_seconds)`` for an outbox record."""
+    age_sec = _outbox_record_age_sec(rec, now_dt)
+    decision = str(rec.get("decision") or "").strip()
+    if (
+        decision != _OUTBOX_HOLD_DECISION
+        or stale_hold_sec is None
+        or stale_hold_sec <= 0
+        or age_sec is None
+    ):
+        return False, age_sec
+    return age_sec >= float(stale_hold_sec), age_sec
+
+
 def project_outbox_records(
     audit_records: Any,
     *,
     thread_id: Any = "",
     now: Any = None,
     overlay: Any = None,
+    lineage_ids: Any = None,
+    stale_hold_sec: float | None = DEFAULT_OUTBOX_HOLD_STALE_SEC,
+    include_stale: bool = True,
 ) -> list[dict]:
     """Pure projection of durable outbox records into ``ob_*`` triage items.
 
@@ -794,17 +910,37 @@ def project_outbox_records(
     fields fall back to safe defaults. Dismissed records (overlay) are filtered
     out. ``overlay`` defaults to the module store (caller should hold
     ``_QUEUE_LOCK``); pass an explicit dict for a side-effect-free projection.
+
+    wp-4y0.80: when ``thread_id`` is non-empty, strictly filters to records whose
+    ``target_id`` or ``original_parent_id`` matches ``thread_id`` or one of its
+    verified ``lineage_ids`` (rotation ancestors / aliases). Records belonging
+    to other threads (or lacking any matching owner) are never returned.
+    Held records aged ``>= stale_hold_sec`` are flagged ``is_stale=True`` and
+    excluded when ``include_stale=False``.
     """
     now_dt = _coerce_now(now)
-    tid = str(thread_id or "")
+    tid = str(thread_id or "").strip()
+    allowed_ids = (
+        _resolve_thread_lineage_ids(tid, lineage_ids=lineage_ids) if tid else set()
+    )
     src = overlay if isinstance(overlay, dict) else _outbox_overlay
     out: list[dict] = []
     for rec in audit_records or []:
         if not isinstance(rec, dict):
             continue
+        if tid:
+            rec_target = str(rec.get("target_id") or "").strip()
+            rec_orig = str(rec.get("original_parent_id") or "").strip()
+            if rec_target not in allowed_ids and rec_orig not in allowed_ids:
+                continue
         dedup_id = str(rec.get("dedup_id") or "").strip()
         ob_id = _outbox_item_id(dedup_id)
         if not ob_id:
+            continue
+        is_stale, age_sec = _outbox_record_is_stale_hold(
+            rec, now_dt, stale_hold_sec=stale_hold_sec
+        )
+        if is_stale and not include_stale:
             continue
         entry = src.get(ob_id)
         status, priority, dismissed = _outbox_display_state(rec, entry, now_dt)
@@ -836,6 +972,8 @@ def project_outbox_records(
             "attempts": rec.get("attempts") or 0,
             "finished_at": str(rec.get("finished_at") or ""),
             "created_at": str(rec.get("created_at") or ""),
+            "is_stale": is_stale,
+            "age_seconds": int(age_sec) if age_sec is not None else None,
             "metadata": {},
             "can_edit": False,
             "can_interrupt_send": False,
@@ -844,6 +982,59 @@ def project_outbox_records(
             "order_index": None,
         })
     return out
+
+
+def dismiss_stale_outbox_holds(
+    audit_records: Any,
+    *,
+    now: Any = None,
+    stale_hold_sec: float = DEFAULT_OUTBOX_HOLD_STALE_SEC,
+    dry_run: bool = False,
+) -> dict:
+    """Mark stale held outbox records dismissed in the overlay (never mutates outbox).
+
+    wp-4y0.80: clean operator/janitor path so ancient orphan holds stop
+    cluttering Up Next views while ``callback-outbox.json`` remains immutable.
+    """
+    now_dt = _coerce_now(now)
+    stale_ids: list[str] = []
+    dismissed_ids: list[str] = []
+    for rec in audit_records or []:
+        if not isinstance(rec, dict):
+            continue
+        is_stale, _age = _outbox_record_is_stale_hold(
+            rec, now_dt, stale_hold_sec=stale_hold_sec
+        )
+        if not is_stale:
+            continue
+        ob_id = _outbox_item_id(rec.get("dedup_id"))
+        if not ob_id:
+            continue
+        stale_ids.append(ob_id)
+    if stale_ids and not dry_run:
+        with _QUEUE_LOCK:
+            _ensure_loaded_locked()
+            for ob_id in stale_ids:
+                existing = _outbox_overlay.get(ob_id)
+                if isinstance(existing, dict) and existing.get("dismissed"):
+                    continue
+                _overlay_set(
+                    ob_id,
+                    now_dt,
+                    dismissed=True,
+                    dismissed_reason="stale_hold_expired",
+                )
+                dismissed_ids.append(ob_id)
+            if dismissed_ids:
+                _persist_locked()
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "stale_count": len(stale_ids),
+        "stale_ids": stale_ids,
+        "dismissed_count": len(dismissed_ids),
+        "dismissed_ids": dismissed_ids,
+    }
 
 
 def _revive_outbox_overlays(now_dt: datetime.datetime) -> bool:
@@ -1888,7 +2079,10 @@ def peek_queue(
     include_claimed: bool = False,
     include_delivered: bool = False,
     include_outbox: bool = False,
+    include_stale_outbox: bool = False,
     outbox_records: Any = None,
+    stale_hold_sec: float | None = DEFAULT_OUTBOX_HOLD_STALE_SEC,
+    lineage_ids: Any = None,
     now: Any = None,
 ) -> dict:
     """Read-only view of a thread's composer + callback (+ optional outbox) queues.
@@ -1967,12 +2161,20 @@ def peek_queue(
     if include_outbox:
         records = outbox_records if isinstance(outbox_records, (list, tuple)) else []
         if records:
+            resolved_lineage = _resolve_thread_lineage_ids(
+                thread_id, srv=srv, lineage_ids=lineage_ids
+            )
             with _QUEUE_LOCK:
                 _ensure_loaded_locked()
                 if _revive_outbox_overlays(now_dt):
                     _persist_locked()
                 outbox_out = project_outbox_records(
-                    records, thread_id=thread_id, now=now_dt
+                    records,
+                    thread_id=thread_id,
+                    now=now_dt,
+                    lineage_ids=resolved_lineage,
+                    stale_hold_sec=stale_hold_sec,
+                    include_stale=include_stale_outbox,
                 )
             for ob_item in outbox_out:
                 ob_item["order_index"] = order_map.get(str(ob_item.get("id") or ""))
@@ -2158,11 +2360,17 @@ def reorder_queue(
     stamp = _iso_utc(now_dt)
     active_ob_ids: set[str] | None = None
     if isinstance(outbox_records, (list, tuple)):
+        resolved_lineage = _resolve_thread_lineage_ids(thread_id, srv=srv)
         with _QUEUE_LOCK:
             _ensure_loaded_locked()
             active_ob_ids = {
                 str(it.get("id") or "")
-                for it in project_outbox_records(outbox_records, thread_id=thread_id, now=now_dt)
+                for it in project_outbox_records(
+                    outbox_records,
+                    thread_id=thread_id,
+                    now=now_dt,
+                    lineage_ids=resolved_lineage,
+                )
             }
 
     lock, queues, _keys = _wake_collections(srv) if srv is not None else (None, None, None)
@@ -2922,8 +3130,10 @@ __all__ = [
     "defer_item",
     "cancel_item",
     "build_queue_context_preamble",
+    "DEFAULT_OUTBOX_HOLD_STALE_SEC",
     "order_triage_items",
     "project_outbox_records",
+    "dismiss_stale_outbox_holds",
     "_outbox_item_id",
     "_reset_queue_triage_state",
 ]

@@ -333,7 +333,8 @@ def _note_receipt_persist(entry, res) -> None:
 
 def _deliver_target(store, target_id, *, project, sessions, is_busy, deliver_fn,
                     meta_finder, meta_updater, claimed_by, sessions_provider=None,
-                    max_records=None, receipt_store=None, stop_check=None):
+                    max_records=None, receipt_store=None, stop_check=None,
+                    strict_scope=False, known_project_ids=None):
     """Claim -> delivery-time rechecks -> receipt gate -> deliver -> ack on
     acceptance ONLY.
 
@@ -358,7 +359,8 @@ def _deliver_target(store, target_id, *, project, sessions, is_busy, deliver_fn,
     except Exception:
         rstore = None
     claimed = store.claim(target_id, claimed_by=claimed_by, max_records=max_records,
-                          project=project, sessions=sessions, is_busy=is_busy)
+                          project=project, sessions=sessions, is_busy=is_busy,
+                          strict_scope=strict_scope, known_project_ids=known_project_ids)
     # Identity safety: claim() re-routed with the SCOPE evidence; between
     # claim and send the target identity can move (rotation, archival, seat
     # cutover) and ``deliver_fn``'s internal auto-rotation redirect must not
@@ -654,7 +656,11 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
         store = _store(state_dir, claim_ttl)
         if not _has_pending_records(path, store):
             return summary
-        scopes: list = [None] + _project_list(project_provider)
+        projects = _project_list(project_provider)
+        known_project_ids = frozenset(
+            _clean(p.get("id")) for p in projects if _clean(p.get("id"))
+        )
+        scopes: list = [None] + projects
         summary["scopes"] = len(scopes)
         for proj in scopes:
             if _stopping(stop_check):
@@ -664,7 +670,17 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
             if _stopping(stop_check):
                 summary["stopped"] = True
                 return summary
-            rr = store.retry_pending(project=proj, sessions=sessions, is_busy=is_busy)
+            # wp-4y0.80: multi-scope sweeps MUST route each declared child only
+            # under its own matching project scope (or recordless when that
+            # project no longer exists), never clobbering another project's
+            # pending/deferred record with child_project_mismatch.
+            rr = store.retry_pending(
+                project=proj,
+                sessions=sessions,
+                is_busy=is_busy,
+                strict_scope=True,
+                known_project_ids=known_project_ids,
+            )
             summary["released"] += int(rr.get("released") or 0)
             summary["routed"] += int(rr.get("routed") or 0)
             summary["deferred"] += int(rr.get("deferred") or 0)
@@ -681,6 +697,13 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
                     continue
                 if _clean(rec.get("decision")) not in DELIVER_DECISIONS:
                     continue
+                if not co._anchor_allows_reroute(
+                    rec,
+                    proj,
+                    strict_scope=True,
+                    known_project_ids=known_project_ids,
+                ):
+                    continue
                 target = _clean(rec.get("target_id"))
                 if not target or target in tried:
                     continue
@@ -692,7 +715,9 @@ def drain_child_callbacks(*, state_dir, project_provider=None, sessions_provider
                     meta_updater=meta_updater, claimed_by=claimed_by,
                     sessions_provider=sessions_provider,
                     max_records=max_records_per_target,
-                    stop_check=stop_check)
+                    stop_check=stop_check,
+                    strict_scope=True,
+                    known_project_ids=known_project_ids)
                 summary["delivered"] += delivered
                 summary["acked"] += acked
                 summary["delivery_audit"].extend(audit)
@@ -712,8 +737,10 @@ def audit_view(*, state_dir, claim_ttl=None) -> dict:
     for rec in store.pending():
         undelivered.append({k: rec.get(k, "") for k in
                             ("dedup_id", "child_id", "turn_seq", "state", "decision",
-                             "reason", "target_id", "project_id", "anchor_project_id",
-                             "attempts", "finished_at")})
+                             "reason", "original_parent_id", "target_id", "project_id",
+                             "child_project_id", "anchor_project_id", "attempts",
+                             "finished_at", "created_at", "updated_at", "message",
+                             "sender")})
     receipt_holds: list = []
     receipt_error = ""
     try:
