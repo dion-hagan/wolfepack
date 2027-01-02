@@ -601,12 +601,23 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
                 f"Footer nav still contains 'manifesto' in {html_file}"
             )
 
-    # wp-643.36: restored galvanizing 20f18ac hero headline (with dotted-amber Runtime tooltip) & rallying cadence
+    # wp-643.52: sober climate-change framing + 'AI Is Here.' hero headline (with dotted Runtime tooltip)
     assert re.search(
-        r'<h1>AI Is Power\. <em>Own the <button[^>]*class="term"[^>]*data-term="Runtime"[^>]*>Runtime</button>\.</em> Build on Your Own Iron\.</h1>',
+        r'<h1>AI Is Here\. <em>Own the <button[^>]*class="term"[^>]*data-term="Runtime"[^>]*>Runtime</button>\.</em> Build on Your Own Iron\.</h1>',
         landing_html,
-    ), "Landing hero H1 must restore 'AI Is Power. Own the Runtime. Build on Your Own Iron.' with Runtime .term tooltip"
+    ), "Landing hero H1 must render 'AI Is Here. Own the Runtime. Build on Your Own Iron.' with Runtime .term tooltip"
+    assert "ai is power" not in landing_html.lower(), (
+        "Old 'AI Is Power' phrase must no longer appear on /"
+    )
+    assert "Like climate change, AI" in landing_html, (
+        "Landing hero deck must carry the sober climate-change framing"
+    )
     assert "on hardware nobody can revoke." in landing_html
+    for term_label in ("Frontier cloud", "token", "open-weight", "sovereign"):
+        assert re.search(
+            rf'<button[^>]*class="term"[^>]*>{re.escape(term_label)}</button>',
+            landing_html,
+        ), f"Missing interactive .term tooltip for {term_label!r} in hero.deck"
     for soft_phrase in (
         "Calm Home Office for AI Helpers",
         "Use AI on Your Terms",

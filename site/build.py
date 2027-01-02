@@ -1683,7 +1683,7 @@ def _render_shell(
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">W</span>
+        <span class="brand-mark" aria-hidden="true"><img class="brand-mark-img" src="/favicon.svg" alt="" width="34" height="34" decoding="async"></span>
         <span class="brand-text">
           <span class="brand-name">WolfePack</span>
           <span class="brand-tag">Sovereign Agent OS · Early Access</span>
@@ -2634,7 +2634,7 @@ def _render_landing_page(
 
     # NOTE (wp-643.39): a few elements below stay hardcoded on purpose because
     # tests/test_website_core.py pins their exact literal markup: the hero <h1>
-    # (`<h1>AI Is Power. <em>Own the ...Runtime...</em>...</h1>`), the .index-gutter
+    # (`<h1>AI Is Here. <em>Own the ...Runtime...</em>...</h1>`), the .index-gutter
     # divs / .index-src spans, the TOC rail links, and the product-shot figures
     # (shared `_render_product_shot_figure` component). Everything else editable
     # comes from site/content/landing.json via `stamped(...)`.
@@ -2645,7 +2645,7 @@ def _render_landing_page(
           <span class="masthead-rule" aria-hidden="true"></span>
           {stamped("span", "masthead.dateline")}
         </div>
-        <h1>AI Is Power. <em>Own the {term_runtime}.</em> Build on Your Own Iron.</h1>
+        <h1>AI Is Here. <em>Own the {term_runtime}.</em> Build on Your Own Iron.</h1>
         {stamped("p", "hero.deck", attrs='class="ed-hero-deck"')}
 
         <div class="meta-ledger">
@@ -3886,7 +3886,7 @@ def _render_manifesto_page(
   <header class="manifesto-topbar">
     <div class="manifesto-topbar-inner">
       <span class="manifesto-brand" aria-label="WolfePack">
-        <span class="manifesto-brand-mark" aria-hidden="true">W</span>
+        <span class="manifesto-brand-mark" aria-hidden="true"><img class="brand-mark-img" src="/favicon.svg" alt="" width="28" height="28" decoding="async"></span>
         <span class="manifesto-brand-name">{esc_text(header["brand_name"])}</span>
       </span>
       <button type="button" class="theme-toggle manifesto-theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light theme">
