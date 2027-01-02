@@ -2165,7 +2165,7 @@ def _render_home_mode_doorway() -> str:
         <button type="button" class="hm-pick-tile" data-pick-mode="human">
           <span class="hm-pick-num" aria-hidden="true">1</span>
           <span class="hm-pick-name">Human</span>
-          <span class="hm-pick-desc">Like a normal person. Plain language, real stakes, zero acronyms.</span>
+          <span class="hm-pick-desc">Like a normal person. Human-to-human, real stakes, zero acronyms.</span>
         </button>
         <button type="button" class="hm-pick-tile" data-pick-mode="nerd">
           <span class="hm-pick-num hm-pick-num--mono" aria-hidden="true">0<span class="hm-blink">_</span></span>
@@ -2417,7 +2417,7 @@ def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR)
 
     <div class="hm-human-footer" role="contentinfo">
       <div class="hm-human-footer-inner hm-human-measure">
-        <p class="hm-human-footer-label">WolfePack &middot; Plain Language Edition</p>
+        <p class="hm-human-footer-label">WolfePack &middot; Human-to-Human Edition</p>
         <p class="hm-human-footer-note">Curious how it&rsquo;s built under the hood? Use the switcher at the top anytime to flip over to the technical version.</p>
         <button type="button" class="hm-human-footer-btn" data-switch-home-mode="nerd">0 &middot; Nerd &rarr;</button>
       </div>

@@ -132,8 +132,17 @@ def test_landing_csp_assets_and_route_scoping(built_dist: pathlib.Path) -> None:
 
     # Zero stale copy strings anywhere on `/`
     landing_lower = landing.lower()
-    for banned in ("speak human", "give it to me dirty", "0 dirty"):
+    for banned in ("speak human", "give it to me dirty", "0 dirty", "plain language", "plain-language"):
         assert banned not in landing_lower, f"Stale copy {banned!r} still present on /"
+
+    # Human-to-Human copy present across doorway and Human edition (wp-643.54)
+    for required in (
+        "Like a normal person. Human-to-human, real stakes, zero acronyms.",
+        "WolfePack &middot; Human-to-Human Edition",
+        "4 min read · Human-to-Human",
+        "This is a human-to-human case for keeping AI in human hands.",
+    ):
+        assert required in landing, f"Missing expected Human-to-Human marker on /: {required!r}"
 
     # Core sorter hooks present
     for hook in (
