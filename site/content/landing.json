@@ -281,7 +281,7 @@
   },
   "federation.heading": {
     "mode": "inline",
-    "value": "Millions of Idle Machines. One <em>Populist Data Center</em>. Zero Planet-Cookers."
+    "value": "Millions of Idle Machines. One <em>Populist Data Center</em>. Zero Degrees."
   },
   "federation.para1": {
     "mode": "inline",
@@ -289,7 +289,7 @@
   },
   "federation.para2": {
     "mode": "text",
-    "value": "The silicon is already built. Millions of GPUs, Macs, and workstations sit idle 18+ hours a day inside homes, garages, and studios. Putting existing consumer hardware to work &mdash; paired with rooftop solar, home batteries, and residential grid footprints &mdash; beats bulldozing farmland, draining municipal water tables, and erecting gigawatt planet-cooker hyperscaler mega-datacenters just to rent intelligence back to us by the token."
+    "value": "The silicon is already built. Millions of GPUs, Macs, and workstations sit idle 18+ hours a day inside homes, garages, and studios. Putting existing consumer hardware to work &mdash; paired with rooftop solar, home batteries, and residential grid footprints &mdash; beats bulldozing farmland, draining municipal water tables, and erecting gigawatt, climate-warming hyperscaler mega-datacenters just to rent intelligence back to us by the token."
   },
   "federation.pillar1.num": {
     "mode": "text",
@@ -362,6 +362,10 @@
   "federation.thesis": {
     "mode": "text",
     "value": "&ldquo;The future of AI doesn&rsquo;t need another ten-acre warehouse boiling a river. It needs millions of builders opting in to share the iron already humming on their desks.&rdquo;"
+  },
+  "federation.footnote": {
+    "mode": "inline",
+    "value": "<strong>Zero Degrees</strong> &mdash; adding zero warming to a planet already tracking toward <strong>+3&deg;C</strong> (3 degrees Celsius) of climate warming. Pooling idle hardware people already own refuses to build new gigawatt mega-datacenters that push Earth closer to that threshold."
   },
   "s5.kicker": {
     "mode": "text",

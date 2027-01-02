@@ -237,8 +237,8 @@ def test_manifesto_meta_and_minimal_stealth_chrome(built_dist: pathlib.Path) -> 
     assert robots_metas == ["noindex, nofollow"]
     assert parser.canonical_links == [], "Unlisted preview should omit canonical link"
 
-    # Only in-page skip link allowed; zero links to site pages or GitHub.
-    assert parser.links == ["#main-content"]
+    # Only in-page skip link and Zero Degrees footnote anchors allowed; zero links to site pages or GitHub.
+    assert parser.links == ["#main-content", "#fn-zero-degrees", "#fnref-zero-degrees"]
     for href in parser.links:
         lower = href.lower()
         assert "github.com" not in lower

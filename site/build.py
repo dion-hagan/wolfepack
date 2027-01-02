@@ -2291,7 +2291,7 @@ def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR)
       <section class="hm-human-section" aria-labelledby="hm-section-commons">
         <div class="hm-human-measure">
           <p class="hm-human-section-kicker">{esc_text(commons["kicker"])}</p>
-          <h2 id="hm-section-commons" class="hm-human-h2">{esc_text(commons["heading"])}</h2>
+          <h2 id="hm-section-commons" class="hm-human-h2">{esc_text(commons["heading"])}<sup class="fn-ref"><a href="#fn-zero-degrees-human" id="fnref-zero-degrees-human" aria-label="Footnote 1: Zero Degrees and the +3°C climate threshold">1</a></sup></h2>
           <div class="hm-human-prose">
 {commons_paras_html}
           </div>
@@ -2305,6 +2305,11 @@ def _render_home_human_panel(*, content_dir: pathlib.Path = DEFAULT_CONTENT_DIR)
           <blockquote class="hm-human-pullquote hm-human-pullquote-closer">
             <p>{esc_text(commons["closer"])}</p>
           </blockquote>
+          <aside id="fn-zero-degrees-human" class="section-footnote" aria-label="Footnote 1">
+            <span class="fn-num" aria-hidden="true">1</span>
+            <p class="fn-body">{esc_text(commons["footnote"])}</p>
+            <a class="fn-back" href="#fnref-zero-degrees-human" aria-label="Back to heading">↩</a>
+          </aside>
         </div>
       </section>
 
@@ -2814,7 +2819,7 @@ def _render_landing_page(
           <hr>
           <section id="federation" class="federation-section essay-anchor" aria-labelledby="federation-heading">
             {stamped("p", "federation.kicker", attrs='class="sec-kicker"')}
-            {stamped("h2", "federation.heading", attrs='id="federation-heading"')}
+            <h2 id="federation-heading">{stamped("span", "federation.heading")}<sup class="fn-ref"><a href="#fn-zero-degrees" id="fnref-zero-degrees" aria-label="Footnote 1: Zero Degrees and the +3°C climate threshold">1</a></sup></h2>
             {stamped("p", "federation.para1")}
             {stamped("p", "federation.para2")}
 
@@ -2856,6 +2861,11 @@ def _render_landing_page(
             </div>
 
             {stamped("blockquote", "federation.thesis", attrs='class="federation-thesis"')}
+            <aside id="fn-zero-degrees" class="section-footnote" aria-label="Footnote 1">
+              <span class="fn-num" aria-hidden="true">1</span>
+              {stamped("p", "federation.footnote", attrs='class="fn-body"')}
+              <a class="fn-back" href="#fnref-zero-degrees" aria-label="Back to heading">↩</a>
+            </aside>
           </section>
 
           <hr>
@@ -3797,7 +3807,7 @@ def _render_manifesto_page(
       <section class="manifesto-section" aria-labelledby="section-commons">
         <div class="manifesto-measure">
           <p class="manifesto-section-kicker">{esc_text(commons["kicker"])}</p>
-          <h2 id="section-commons" class="manifesto-h2">{esc_text(commons["heading"])}</h2>
+          <h2 id="section-commons" class="manifesto-h2">{esc_text(commons["heading"])}<sup class="fn-ref"><a href="#fn-zero-degrees" id="fnref-zero-degrees" aria-label="Footnote 1: Zero Degrees and the +3°C climate threshold">1</a></sup></h2>
           <div class="manifesto-prose">
 {commons_paras_html}
           </div>
@@ -3811,6 +3821,11 @@ def _render_manifesto_page(
           <blockquote class="manifesto-pullquote manifesto-pullquote-closer">
             <p>{esc_text(commons["closer"])}</p>
           </blockquote>
+          <aside id="fn-zero-degrees" class="section-footnote" aria-label="Footnote 1">
+            <span class="fn-num" aria-hidden="true">1</span>
+            <p class="fn-body">{esc_text(commons["footnote"])}</p>
+            <a class="fn-back" href="#fnref-zero-degrees" aria-label="Back to heading">↩</a>
+          </aside>
         </div>
       </section>
 
