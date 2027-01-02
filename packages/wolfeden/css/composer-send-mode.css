@@ -1,24 +1,39 @@
 /* ==========================================================================
-   composer-send-mode.css — Send Now / Send Later composer delivery UI (wp-06a.43 Slice 2)
+   composer-send-mode.css — Unified Up Next Queue & Honest Busy Composer UI
+   (wp-ef7.3 — Stage 3 of Initiative wp-ef7)
    ==========================================================================
-   Companion to js/composer-send-mode.js. Styles the nodes that module injects:
-     .wd-sm-seg / .wd-sm-seg-btn / .wd-sm-cue
-         compact split affordance beside #replySend inside .composer-action-morph
-     .wd-sm-tray ...
-         queued-message tray card inserted above .composer-box: plain-English
-         delivery badges, inline edit row, quick Send Now / Hold toggle and
-         Remove per queued item.
-   Theme parity: every color resolves through a CSS custom property defined on
-   :root (dark) and redefined for light (index.html token block) — this file
-   must contain ZERO color literals so both themes stay in parity by
-   construction. Subtle tints use color-mix() over the token with a plain
-   token/transparent fallback declared first for older engines.
-   Responsive: desktop default, <=1024px (iPad) row wrap, <=600px (phone)
-   compaction with 44px touch targets.
-   tests/test_wp_06a_43_send_now_later_ui.py guards the contract.
+   Companion to js/composer-send-mode.js.
+   Named mood: Tactile Dispatch Desk — hairline dividers, crisp mono ranks,
+   quiet source tags (You / Bridge / Beta / Child update), single unmistakable
+   ember interrupt CTA.
+
+   Theme parity: 100% WolfeDen CSS custom properties (--bg, --surface,
+   --surface-2, --hover, --border, --border-strong, --text, --muted, --dim,
+   --claude, --antigravity, --codex, --ok, --warn, --danger, --font-mono).
+   ZERO literal color values anywhere in this file (no hex, rgb, rgba, hsla).
+   Every color-mix() tint declares a plain token/transparent fallback first.
+
+   Responsive: Desktop (>=1025px), iPad (<=1024px), Phone (<=767px / <=600px)
+   with >=44px touch targets, safe-area inset bottom padding, and
+   prefers-reduced-motion compliance.
    ========================================================================== */
 
-/* ---- split-mode segmented control (beside the Send button) ---- */
+/* ---- Visually retire legacy stacked queue bars (keep DOM mounted) ---- */
+#queuedMessagesBar,
+#composerQueueSyncStrip {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+
+/* ---- Legacy split-mode segmented control (mounted; sr-only retired) ---- */
 .wd-sm-seg {
   display: inline-flex;
   align-items: center;
@@ -29,6 +44,19 @@
   background: var(--surface-2);
   flex-shrink: 0;
   box-sizing: border-box;
+}
+
+.wd-sm-seg.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  pointer-events: none;
 }
 
 .wd-sm-cue {
@@ -71,7 +99,7 @@
 
 .wd-sm-seg-btn:focus-visible {
   outline: 2px solid var(--claude);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .wd-sm-seg-btn.is-active {
@@ -88,17 +116,95 @@
   color: var(--warn);
 }
 
-/* ---- queued-message tray (above .composer-box) ---- */
+/* ---- Honest busy composer action bar (#composerActionMorph) ---- */
+.composer-action-morph.wd-uq-busy-draft .btn-stop {
+  padding-inline: 9px;
+  min-width: 30px;
+  justify-content: center;
+}
+
+.composer-action-morph .btn-send.wd-uq-queue-btn {
+  color: var(--claude);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--claude) 15%, var(--surface));
+  border: 1px solid var(--claude);
+  border-color: color-mix(in srgb, var(--claude) 42%, var(--border));
+}
+
+.composer-action-morph .btn-send.wd-uq-queue-btn:hover:not(:disabled) {
+  background: var(--hover);
+  background: color-mix(in srgb, var(--claude) 22%, var(--surface));
+}
+
+.composer-action-morph .btn-send.wd-uq-queue-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+
+.wd-uq-interrupt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--claude);
+  border-radius: 7px;
+  background: var(--claude);
+  color: var(--surface);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: opacity 140ms ease, transform 140ms ease, background 140ms ease;
+}
+
+.wd-uq-interrupt-btn:hover:not(:disabled) {
+  background: var(--claude);
+  background: color-mix(in srgb, var(--claude) 88%, var(--text));
+}
+
+.wd-uq-interrupt-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+
+.wd-uq-interrupt-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.wd-uq-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--surface);
+  border-color: color-mix(in srgb, var(--surface) 38%, transparent);
+  border-top-color: var(--surface);
+  border-radius: 50%;
+  animation: wd-uq-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes wd-uq-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---- Unified Up Next Queue tray (above .composer-box) ---- */
 .wd-sm-tray {
   display: none;
   flex-direction: column;
-  gap: 5px;
-  margin: 0 0 6px;
-  padding: 7px 10px;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
   box-sizing: border-box;
 }
@@ -107,11 +213,24 @@
   display: flex;
 }
 
+.wd-sm-tray.has-error {
+  border-left: 3px solid var(--danger);
+}
+
 .wd-sm-tray-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 24px;
+  flex-wrap: wrap;
+}
+
+.wd-uq-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   flex-wrap: wrap;
 }
 
@@ -119,13 +238,15 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 12px;
   font-weight: 650;
+  letter-spacing: 0.01em;
   color: var(--text);
 }
 
 .wd-sm-tray-counts {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -134,58 +255,305 @@
 .wd-sm-tray-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.wd-sm-tray-status {
+.wd-uq-hint {
   font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.wd-uq-refresh {
+  opacity: 0.65;
+  transition: opacity 140ms ease;
+}
+
+.wd-sm-tray:hover .wd-uq-refresh,
+.wd-sm-tray:focus-within .wd-uq-refresh,
+.wd-sm-tray.has-error .wd-uq-refresh {
+  opacity: 1;
+}
+
+.wd-uq-collapse-btn {
+  display: none;
+}
+
+.wd-uq-status-wrap {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: transparent;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.wd-uq-status-wrap.is-visible {
+  display: flex;
+}
+
+.wd-sm-tray-status {
+  font-size: 11px;
   color: var(--danger);
   overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
 }
 
 .wd-sm-tray-status:empty {
   display: none;
 }
 
+.wd-uq-retry-btn {
+  color: var(--danger);
+  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+}
+
+/* ---- Queue list & Held divider ---- */
 .wd-sm-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.wd-sm-row {
+.wd-uq-divider {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  margin: 4px 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--warn);
+}
+
+.wd-uq-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  background: color-mix(in srgb, var(--warn) 30%, var(--border));
+}
+
+/* ---- Unified queue row ---- */
+.wd-sm-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--bg);
   box-sizing: border-box;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.wd-sm-row:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.wd-sm-row:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+
+.wd-sm-row.is-held {
+  opacity: 0.82;
 }
 
 .wd-sm-row.is-editing {
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  gap: 6px;
+  background: var(--surface-2);
+  border-color: var(--claude);
 }
 
-/* ---- plain-English delivery badge ---- */
+.wd-sm-row.is-dragging {
+  opacity: 0.45;
+  transform: scale(0.99);
+  border-style: dashed;
+  border-color: var(--claude);
+  cursor: grabbing;
+}
+
+.wd-sm-row.is-interrupting {
+  border-left: 3px solid var(--claude);
+  background: var(--bg);
+  background: color-mix(in srgb, var(--claude) 10%, var(--bg));
+}
+
+.wd-sm-row.is-error {
+  border-left: 3px solid var(--danger);
+}
+
+/* Drop insertion guide line with 6px circular end-cap */
+.wd-sm-row.is-drop-before::before,
+.wd-sm-row.is-drop-after::after,
+.wd-uq-divider.is-drop-before::before,
+.wd-uq-divider.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  background: var(--claude);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.wd-sm-row.is-drop-before::before,
+.wd-uq-divider.is-drop-before::before {
+  top: -3px;
+}
+
+.wd-sm-row.is-drop-after::after,
+.wd-uq-divider.is-drop-after::after {
+  bottom: -3px;
+}
+
+/* ---- Drag grip, rank numeral & source badge ---- */
+.wd-uq-grip {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -2px;
+  padding: 4px;
+  border-radius: 6px;
+  cursor: grab;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.wd-uq-grip:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.wd-uq-grip:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.wd-uq-grip:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.wd-uq-grip:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+
+.wd-uq-rank {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  min-width: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.wd-uq-rank.is-first {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.wd-uq-rank.is-held {
+  color: var(--warn);
+}
+
+.wd-uq-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wd-uq-source.src-human {
+  color: var(--claude);
+  background: transparent;
+  background: color-mix(in srgb, var(--claude) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--claude) 35%, transparent);
+}
+
+.wd-uq-source.src-bridge {
+  color: var(--antigravity);
+  background: transparent;
+  background: color-mix(in srgb, var(--antigravity) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--antigravity) 35%, transparent);
+}
+
+.wd-uq-source.src-beta {
+  color: var(--codex);
+  background: transparent;
+  background: color-mix(in srgb, var(--codex) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--codex) 35%, transparent);
+}
+
+/* ---- Message preview & state badge ---- */
+.wd-sm-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
 .wd-sm-badge {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 0 6px;
+  padding: 1px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface-2);
   color: var(--muted);
   font-size: 10px;
   font-weight: 650;
+  letter-spacing: 0.02em;
   white-space: nowrap;
   flex-shrink: 0;
   box-sizing: border-box;
+}
+
+.wd-sm-badge.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .wd-sm-badge.is-next {
@@ -199,7 +567,7 @@
 .wd-sm-badge.is-held {
   color: var(--warn);
   background: transparent;
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
   border-color: var(--border);
   border-color: color-mix(in srgb, var(--warn) 40%, transparent);
 }
@@ -216,15 +584,7 @@
   color: var(--dim);
 }
 
-.wd-sm-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-}
-
+/* ---- Row action zone (max 1 contextual primary + quiet secondary) ---- */
 .wd-sm-actions {
   display: inline-flex;
   align-items: center;
@@ -232,36 +592,74 @@
   flex-shrink: 0;
 }
 
-/* ---- row action pills (Edit / Hold / Send Now / Remove / Refresh) ---- */
 .wd-sm-btn {
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 1.5;
-  padding: 1px 7px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: var(--surface-2);
+  line-height: 1;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--muted);
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   white-space: nowrap;
   flex-shrink: 0;
   box-sizing: border-box;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
 .wd-sm-btn:hover:not(:disabled) {
   color: var(--text);
-  border-color: var(--claude);
+  background: var(--surface-2);
+  border-color: var(--border-strong);
 }
 
 .wd-sm-btn:focus-visible {
   outline: 2px solid var(--claude);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .wd-sm-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
+}
+
+.wd-uq-secondary {
+  opacity: 0.6;
+}
+
+.wd-sm-row:hover .wd-uq-secondary,
+.wd-sm-row:focus-within .wd-uq-secondary,
+.wd-sm-row.is-first .wd-uq-secondary {
+  opacity: 1;
+}
+
+.wd-uq-btn-now {
+  color: var(--claude);
+  background: transparent;
+  background: color-mix(in srgb, var(--claude) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--claude) 38%, transparent);
+}
+
+.wd-uq-btn-now:hover:not(:disabled) {
+  color: var(--surface);
+  background: var(--claude);
+  border-color: var(--claude);
+}
+
+.wd-uq-btn-resume {
+  color: var(--ok);
+  background: transparent;
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--ok) 38%, transparent);
 }
 
 .wd-sm-btn-toggle.is-hold {
@@ -274,31 +672,50 @@
 
 .wd-sm-btn-save {
   color: var(--ok);
+  border-color: var(--border-strong);
 }
 
-.wd-sm-btn-remove {
+.wd-sm-btn-remove:hover:not(:disabled) {
   color: var(--danger);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background: transparent;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-/* ---- inline edit row ---- */
+.wd-uq-overflow-btn {
+  display: none;
+}
+
+.wd-uq-overflow-sheet {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-basis: 100%;
+  order: 10;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+/* ---- Inline edit row ---- */
 .wd-sm-edit-input {
   width: 100%;
   min-height: 52px;
-  padding: 5px 7px;
-  border: 1px solid var(--border-strong);
+  padding: 6px 8px;
+  border: 1px solid var(--claude);
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--text);
   font-family: inherit;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.45;
   resize: vertical;
   box-sizing: border-box;
 }
 
 .wd-sm-edit-input:focus-visible {
   outline: 2px solid var(--claude);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .wd-sm-edit-actions {
@@ -309,29 +726,96 @@
 }
 
 .wd-sm-edit-error {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--danger);
   overflow-wrap: anywhere;
 }
 
-/* ---- iPad and below: let rows wrap under the action pills ---- */
+/* ---- Reduced motion ---- */
+@media (prefers-reduced-motion: reduce) {
+  .wd-sm-row,
+  .wd-sm-btn,
+  .wd-uq-interrupt-btn,
+  .wd-uq-refresh {
+    transition: none;
+  }
+  .wd-uq-spinner {
+    animation: none;
+  }
+}
+
+/* ---- iPad (768px - 1024px): 2-zone wrap + 44px grip ---- */
 @media (max-width: 1024px) {
   .wd-sm-row {
     flex-wrap: wrap;
   }
   .wd-sm-row .wd-sm-text {
     flex-basis: 100%;
-    order: 3;
+    order: 5;
+    padding-left: 28px;
   }
   .wd-sm-tray-head {
     align-items: flex-start;
   }
+  .wd-uq-grip {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .wd-sm-actions {
+    margin-left: auto;
+  }
   .wd-sm-cue {
     max-width: 110px;
   }
+  .wd-uq-interrupt-btn,
+  .composer-action-morph .btn-send.wd-uq-queue-btn,
+  .composer-action-morph.wd-uq-busy-draft .btn-stop {
+    min-height: 36px;
+  }
 }
 
-/* ---- phone: compact pills + 44px touch targets ---- */
+/* ---- Phone (<768px): collapsible tray, overflow sheet & safe area ---- */
+@media (max-width: 767px) {
+  .wd-uq-hint {
+    display: none;
+  }
+  .wd-uq-collapse-btn {
+    display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .wd-sm-tray.is-collapsed-mobile .wd-sm-list {
+    display: none;
+  }
+  .wd-sm-list {
+    max-height: 180px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .wd-sm-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    padding-left: 6px;
+  }
+  .wd-uq-desktop-act {
+    display: none;
+  }
+  .wd-uq-overflow-btn {
+    display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .composer-action-morph.wd-uq-busy-draft {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* ---- Small phone (<=600px, tested at 390px): 44px touch targets ---- */
 @media (max-width: 600px) {
   .wd-sm-cue {
     display: none;
@@ -344,9 +828,18 @@
   .wd-sm-btn {
     min-height: 44px;
     padding: 2px 10px;
-    font-size: 11px;
-    display: inline-flex;
-    align-items: center;
+    font-size: 11.5px;
+  }
+  .wd-uq-grip {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .wd-uq-interrupt-btn,
+  .composer-action-morph .btn-send.wd-uq-queue-btn,
+  .composer-action-morph.wd-uq-busy-draft .btn-stop {
+    min-height: 44px;
+    padding-inline: 10px;
+    font-size: 12px;
   }
   .wd-sm-badge {
     font-size: 9.5px;

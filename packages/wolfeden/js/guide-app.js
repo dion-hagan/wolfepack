@@ -914,6 +914,24 @@
       short_def: "A preflight verdict emitted by `packages/wolfeden/plugin_contracts.py` (between `AUTO_MIGRATABLE` and `BLOCKED`) when a plugin capability has been absorbed into upstream Core or awaits a Gate 3 maintainer decision.",
       where_seen: "Plugin Update Readiness Gate cards, `preflight_plugin()` output, and Gate 3 upstream PR reviews.",
       why_matters: "Pauses upgrades behind a human-gated choice so maintainers and users graduate state deliberately instead of silently breaking customizations."
+    },
+    {
+      slug: "up-next-queue",
+      term: "Up Next Queue",
+      aliases: ["unified queue", "queue tray"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Single unified tray above the composer showing every pending item in exact server execution order: You, Bridge · @handle, Beta · <name>, and Child update. Human messages default ahead of equal-priority background wakes; drag ⋮⋮ or press Alt+Up/Down to reorder.",
+      where_seen: "Directly above the composer (`#composerSendModeTray`, `packages/wolfeden/js/composer-send-mode.js`).",
+      why_matters: "Shows the true next-turn takeoff order in one place and supports atomic Hold/Resume across the Held divider via `POST /api/sessions/<id>/queue/reorder`."
+    },
+    {
+      slug: "interrupt-send-now",
+      term: "Interrupt & Send Now",
+      aliases: ["Send Now", "mid-turn interrupt"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Honest mid-turn override button (⚡ Send Now, Ctrl/Cmd+Shift+Enter) that reserves the thread slot, stops the active turn, logs a clean interrupted marker, and delivers your message immediately.",
+      where_seen: "Busy composer action bar beside ■ Stop and Queue #N, and on ready rows inside the Up Next Queue.",
+      rule_of_thumb: "Plain Enter always queues safely (Queue #N); use ⚡ Send Now only when you intend to stop the running turn right now."
     }
   ];
 
@@ -1117,6 +1135,22 @@
       quick_fix: "Copy the project name from the dialog and paste it into the type-to-confirm box — **Confirm** unlocks only on an exact, case-sensitive match. **Cancel** or **Escape** changes nothing.",
       answer_md: "**Why this happens:** Project, profile, and pack deletes are permanent — they take the resource's worktrees, sessions, and history with them — so WolfeDen shows an **Impact Confirmation** (see [Glossary: Impact Confirmation](glossary.md#impact-confirmation)) with bulleted impacts, plus type-to-confirm for names that no single click should destroy.\n\n**How to avoid it next time:** Nothing to fix: that is the intended guardrail. If the dialog ever fails to appear, the action is blocked (fail closed) rather than falling back to a one-click native prompt — reload WolfeDen and retry.",
       tags: ["safety", "confirm", "delete"]
+    },
+    {
+      slug: "why-didnt-send-now-interrupt-the-agent",
+      category: "Projects, Worktrees & Git",
+      question: "Why didn't Send Now interrupt the agent?",
+      quick_fix: "Plain `Enter` while the agent is streaming always clicks **Queue #N** (safe next-turn enqueue). To stop the running turn and send immediately, click **⚡ Send Now** or press `Ctrl+Shift+Enter` (`Cmd+Shift+Enter` on macOS).",
+      answer_md: "**Why this happens:** Older versions showed a `Send Now | Send Later` toggle where Send Now only meant 'send on the next turn'. That toggle is now visually retired (`.sr-only`) so **Queue #N** and **⚡ Send Now** match their exact behavior via `POST /api/sessions/<id>/interrupt`.\n\n**How to avoid it next time:** Check the button label before sending; if an interrupt fails, your draft stays intact in the composer so you can retry.",
+      tags: ["queue", "interrupt", "composer"]
+    },
+    {
+      slug: "how-do-i-reorder-queued-messages",
+      category: "Projects, Worktrees & Git",
+      question: "How do I reorder queued messages?",
+      quick_fix: "Drag any unlocked row in the **Up Next Queue** by its `⋮⋮` grip handle (mouse or touch), press **`Alt+ArrowUp`** / **`Alt+ArrowDown`** while focused on a row, or tap **`···`** → **↑ Move Up / ↓ Move Down** on mobile.",
+      answer_md: "**Why this happens:** The unified Up Next Queue displays your messages, Bridge dispatches, Beta callbacks, and routine updates in true server order. Dragging across the **Held — won't auto-send** divider atomically holds or resumes items via `POST /api/sessions/<id>/queue/reorder`.\n\n**How to avoid it next time:** If a reorder fails, WolfeDen rolls back to the server order and displays a **Retry** button.",
+      tags: ["queue", "reorder", "drag"]
     }
   ];
 

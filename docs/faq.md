@@ -234,6 +234,16 @@
 - **Why this happens:** WolfeDen is designed for **local-first desktop and Electron packaging**. Requiring an external Redis or Postgres daemon adds installation failures, port conflicts, backup drift, and ops overhead. SQLite in WAL mode provides **zero external daemon**, **zero ops overhead**, and **single-file crash safety**, plus per-lane concurrency locks (`gpu: 1`, `media: 1`, `io: 4`, `default: 4`), database-backed slot occupancy, exponential backoff retries (`dead_letter` on exhaustion), startup `recover_crashed_jobs()` reconciliation, and bounded SSE progress streams (`/api/jobs/stream`).
 - **How to avoid it next time:** Never add a Redis or Postgres sidecar for local background tasks. Core jobs register handlers on `job_runner.py`; plugin jobs declare `contributes.jobs` (see `plugins/examples/community.wolfepack.async-jobs/`) and let Core execute them inside isolated subprocess-RPC containment while quarantining `standby_degraded` plugins cleanly.
 
+### "Why didn't Send Now interrupt the agent?"
+- **Quick fix:** In the current **Honest Busy Composer**, pressing plain `Enter` while the agent is streaming always clicks **Queue #N** (safe next-turn enqueue) instead of killing the active turn. To stop the running turn and send immediately, click the ember **⚡ Send Now** button or press `Ctrl+Shift+Enter` (`Cmd+Shift+Enter` on macOS). On an already-queued row in the **Up Next Queue**, click **⚡ Send Now** to promote and interrupt with that item.
+- **Why this happens:** Older versions showed a `Send Now | Send Later` toggle where "Send Now" only meant "send on the next turn" without interrupting the running process. That legacy toggle is now visually retired (`.sr-only`) so **Queue #N** and **⚡ Send Now** both do exactly what their labels promise — backed by `POST /api/sessions/<id>/interrupt` and an interrupt reservation lock that stops background wakes from stealing the freed turn.
+- **How to avoid it next time:** Check the button label before submitting: **Queue #N** waits cleanly for the current turn to finish; **⚡ Send Now** interrupts right now (and shows `"Stopping turn & sending…"` until the server acknowledges). If an interrupt fails, your draft stays intact in the composer so you can retry without losing text.
+
+### "How do I reorder queued messages?"
+- **Quick fix:** Open the **Up Next Queue** tray directly above the composer and drag any unlocked row by its **`⋮⋮`** grip handle (works with mouse, iPad touch, and iPhone touch via Pointer Events) — or focus a row/grip and press **`Alt+ArrowUp`** / **`Alt+ArrowDown`**. On phones, you can also tap **`···`** on a row and pick **↑ Move Up** or **↓ Move Down**.
+- **Why this happens:** The Up Next Queue shows the true server execution order across your messages (**You**), incoming Bridge dispatches (**Bridge · @handle**), Beta callbacks (**Beta · `<name>`**), and routine updates (**Child update**). Reordering persists immediately via `POST /api/sessions/<id>/queue/reorder`, and dragging an item across the **Held — won't auto-send** divider atomically holds or resumes it.
+- **How to avoid it next time:** If a reorder request fails (for example while offline), WolfeDen automatically rolls the list back to the server order and shows a **Retry** button beside the one-line error banner.
+
 ---
 
 ## 6. Skills, Providers & Remote Access
