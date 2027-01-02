@@ -32,6 +32,8 @@
   const IFRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;";
   const PLUGIN_API_PREFIX = "/api/plugins";
 
+  const WORKSPACE_DOCK_SLOT = "workspace.dock";
+
   const V1_SLOTS = Object.freeze([
     "nav.primary",
     "inbox.card.<mime>",
@@ -40,11 +42,14 @@
     "settings.section",
   ]);
 
+  const V1_1_SLOTS = Object.freeze(V1_SLOTS.concat([WORKSPACE_DOCK_SLOT]));
+
   const V1_EXACT_SLOTS = new Set([
     "nav.primary",
     "bead.detail.tab",
     "header.status",
     "settings.section",
+    WORKSPACE_DOCK_SLOT,
   ]);
 
   const V2_ONLY_SLOTS = new Set([
@@ -172,7 +177,8 @@
   }
 
   function isExclusiveSlotByDefault(slotName) {
-    return INBOX_CARD_SLOT_RE.test(String(slotName || "").trim());
+    const raw = String(slotName || "").trim();
+    return raw === WORKSPACE_DOCK_SLOT || INBOX_CARD_SLOT_RE.test(raw);
   }
 
   function normalizeThemeName(theme) {
@@ -3189,6 +3195,8 @@
     IFRAME_CSP: IFRAME_CSP,
     PLUGIN_API_PREFIX: PLUGIN_API_PREFIX,
     V1_SLOTS: V1_SLOTS,
+    V1_1_SLOTS: V1_1_SLOTS,
+    WORKSPACE_DOCK_SLOT: WORKSPACE_DOCK_SLOT,
     THEME_TOKEN_KEYS: THEME_TOKEN_KEYS,
     DEFAULT_THEME_TOKENS: DEFAULT_THEME_TOKENS,
     BRIDGE_CAPABILITIES: BRIDGE_CAPABILITIES,
@@ -3216,6 +3224,7 @@
     TRAY_ITEM_ACTION_KINDS: TRAY_ITEM_ACTION_KINDS,
     validatePluginId: validatePluginId,
     isSupportedSlot: isSupportedSlot,
+    isExclusiveSlotByDefault: isExclusiveSlotByDefault,
     isSafeColorValue: isSafeColorValue,
     parseCssColor: parseCssColor,
     relativeLuminance: relativeLuminance,
