@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import urllib.parse
 
+import composer_queue_drain as _composer_queue_drain
 import queue_triage as _queue_triage
 
 __all__ = [
@@ -128,12 +129,36 @@ def _send_store_error(handler, exc: Exception) -> None:
 # --------------------------------------------------------------------------
 
 
+def _is_global_queue_path(parts, leaf: str) -> bool:
+    """True for ``/api/queue/<leaf>`` global queue maintenance routes."""
+    return (
+        len(parts) == 3
+        and str(parts[0]) == "api"
+        and str(parts[1]) == "queue"
+        and str(parts[2]) == leaf
+    )
+
+
 def handle_get_queue_triage(handler, path: str, parts: list, query, *, srv=None) -> bool:
-    """Peek a thread's composer + callback (+ optional outbox) queues.
+    """Peek a thread's composer + callback (+ optional outbox) queues, or audit orphans.
 
     Read-only and demo-safe. ``include_outbox=1`` merges the durable outbox
     records (wp-d62) as ``ob_*`` triage items into the ordered listing.
     """
+    if _is_global_queue_path(parts, "audit"):
+        caller = handler._require_authenticated_caller()
+        if caller is None:
+            return True
+        raw_stale = _q1(query, "stale_age_sec", "")
+        kwargs = {"srv": srv}
+        if raw_stale:
+            try:
+                kwargs["stale_age_sec"] = float(raw_stale)
+            except (TypeError, ValueError):
+                handler._json(400, {"ok": False, "error": "stale_age_sec must be a number", "code": "invalid_request"})
+                return True
+        handler._json(200, _queue_triage.audit_orphaned_items(**kwargs))
+        return True
     if not (_queue_prefix_ok(parts) and len(parts) == 4):
         return False
     thread_id = _thread_id(parts)
@@ -166,21 +191,21 @@ def handle_get_queue_triage(handler, path: str, parts: list, query, *, srv=None)
 
 
 def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None) -> bool:
-    """Enqueue a message, claim a batch, or defer/undefer one item."""
-    if _queue_prefix_ok(parts) and len(parts) == 4:
+    """Enqueue a message, claim/transfer/drain/confirm, defer/undefer, or reconcile orphans."""
+    if _is_global_queue_path(parts, "reconcile"):
+        action = "reconcile"
+    elif _queue_prefix_ok(parts) and len(parts) == 4:
         action = "enqueue"
-    elif (
-        _queue_prefix_ok(parts)
-        and len(parts) == 5
-        and str(parts[4]) == "batch-claim"
-    ):
+    elif _queue_prefix_ok(parts) and len(parts) == 5 and str(parts[4]) == "batch-claim":
         action = "batch-claim"
-    elif (
-        _queue_prefix_ok(parts)
-        and len(parts) == 6
-        and str(parts[5]) == "defer"
-    ):
+    elif _queue_prefix_ok(parts) and len(parts) == 5 and str(parts[4]) == "transfer":
+        action = "transfer"
+    elif _queue_prefix_ok(parts) and len(parts) == 5 and str(parts[4]) == "drain":
+        action = "drain"
+    elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "defer":
         action = "defer"
+    elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "confirm":
+        action = "confirm"
     else:
         return False
 
@@ -208,9 +233,15 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
         handler._json(400, {"ok": False, "error": "body must be a JSON object", "code": "invalid_body"})
         return True
 
-    thread_id = _thread_id(parts)
+    thread_id = "" if action == "reconcile" else _thread_id(parts)
     try:
-        if action == "enqueue":
+        if action == "reconcile":
+            raw_dry = body.get("dry_run", True)
+            reconcile_kw = {"srv": srv, "dry_run": bool(raw_dry)}
+            if body.get("stale_age_sec") is not None:
+                reconcile_kw["stale_age_sec"] = float(body.get("stale_age_sec"))
+            payload = _queue_triage.reconcile_orphaned_items(**reconcile_kw)
+        elif action == "enqueue":
             item = _queue_triage.enqueue_message(
                 thread_id,
                 body.get("text"),
@@ -228,6 +259,21 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
                 include_callbacks=bool(body.get("include_callbacks", False)),
                 srv=srv,
             )
+        elif action == "transfer":
+            payload = _queue_triage.transfer_thread_queue(
+                thread_id,
+                body.get("target_thread_id"),
+                item_id=body.get("item_id"),
+            )
+        elif action == "drain":
+            payload = _composer_queue_drain.drain_thread_composer_queue(thread_id, srv=srv)
+        elif action == "confirm":
+            item_id = urllib.parse.unquote(str(parts[4]))
+            payload = _queue_triage.confirm_delivered(
+                thread_id,
+                item_id,
+                turn_seq=body.get("turn_seq"),
+            )
         else:  # defer / undefer
             item_id = urllib.parse.unquote(str(parts[4]))
             payload = _queue_triage.defer_item(
@@ -239,7 +285,7 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
                 undefer=bool(body.get("undefer", False)),
                 srv=srv,
             )
-    except (LookupError, ValueError) as exc:
+    except (LookupError, ValueError, _queue_triage.QueueConflictError) as exc:
         _send_store_error(handler, exc)
         return True
 

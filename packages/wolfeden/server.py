@@ -117,6 +117,7 @@ import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
 import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
+import composer_queue_drain as _composer_queue_drain  # noqa: E402
 import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
 import remote_nodes_routes as _remote_nodes_routes  # noqa: E402  # wp-1j5.12
 import lan_spillover_launch as _lan_spillover_launch  # noqa: E402  # wp-1j5.15
@@ -184,6 +185,7 @@ def _reset_task_recovery_state():
 
 def _reset_queue_triage_state():
     _queue_triage._reset_queue_triage_state()
+    _composer_queue_drain._reset_drain_state()
 
 
 def _reset_pulse_state():
@@ -23489,6 +23491,7 @@ def _drain_parent_callback_queue(parent_id):
     with _PARENT_WAKE_LOCK:
         q = _PARENT_WAKE_QUEUES.get(pid)
         if q is None or not q:
+            _composer_queue_drain.schedule_composer_queue_drain(pid, srv=sys.modules[__name__])
             return {"drained": 0, "queued": 0}
         if pid in _PARENT_WAKE_DRAINING:
             return {"drained": 0, "queued": len(q), "reason": "already_draining"}
@@ -23590,6 +23593,7 @@ def _drain_parent_callback_queue(parent_id):
         out["batched"] = len(raw_batch)
     if not delivered_ok and delivery_err:
         out["blocked_reason"] = delivery_err
+    _composer_queue_drain.schedule_composer_queue_drain(pid, srv=sys.modules[__name__])
     return out
 
 
@@ -23823,6 +23827,7 @@ def _schedule_parent_queue_drain(session_key, *, delay_sec=0.0):
     wait_s = max(0.0, float(delay_sec or 0.0))
     with _PARENT_WAKE_LOCK:
         if not _PARENT_WAKE_QUEUES.get(pid):
+            _composer_queue_drain.schedule_composer_queue_drain(pid, srv=sys.modules[__name__], delay_sec=wait_s or 0.15)
             return
         if wait_s > 0.0:
             if pid in _PARENT_WAKE_DELAYED_SCHEDULED:
@@ -34125,7 +34130,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         def _dispatch_worker():
             _DISPATCH_TLS.sids = {_dispatch_sid}
+            claim_state = ""
             try:
+                if client_msg_id:
+                    claim_res = _queue_triage.claim_for_reply(_dispatch_sid, client_msg_id)
+                    claim_state = str(claim_res.get("state") or "")
+                    if claim_state == "already_delivered":
+                        _dispatch_box["status"] = 200
+                        _dispatch_box["body"] = {"ok": True, "deduped": True, "already_delivered": True}
+                        return
+                    if claim_state == "already_claimed":
+                        _dispatch_box["status"] = 409
+                        _dispatch_box["body"] = {"error": "queue_item_in_flight", "code": "queue_item_in_flight"}
+                        return
                 status, body = _dispatch_body()
                 _dispatch_box["status"] = status
                 _dispatch_box["body"] = body
@@ -34136,7 +34153,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         except (LookupError, ValueError):
                             pass
                     _emit_reply_stage_event(_dispatch_sid, "dispatched")
+                elif claim_state == "claimed" and client_msg_id:
+                    err_msg = body.get("error") if isinstance(body, dict) else f"status_{status}"
+                    _queue_triage.release_claim(_dispatch_sid, client_msg_id, error=str(err_msg or ""))
             except BaseException as exc:
+                if claim_state == "claimed" and client_msg_id:
+                    _queue_triage.release_claim(_dispatch_sid, client_msg_id, error=str(exc))
                 _dispatch_box["exc"] = exc
                 if _dispatch_box["pending_answered"]:
                     _emit_reply_stage_event(_dispatch_sid, "dispatch_error", error=str(exc))

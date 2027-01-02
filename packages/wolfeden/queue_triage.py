@@ -60,6 +60,7 @@ DEFAULT_BATCH_CLAIM = 5
 MAX_TEXT_LEN = 32_000
 MAX_SENDER_LEN = 128
 MAX_REASON_LEN = 500
+MAX_LAST_ERROR_LEN = 300
 MAX_METADATA_BYTES = 8_192
 MAX_THREAD_ID_LEN = 512
 
@@ -419,7 +420,8 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
         requeue_count = max(0, int(raw.get("requeue_count") or 0))
     except (TypeError, ValueError):
         requeue_count = 0
-    return {
+    last_error = str(raw.get("last_error") or "").strip()[:MAX_LAST_ERROR_LEN]
+    out = {
         "id": item_id,
         "thread_id": thread_id,
         "source": "composer" if str(raw.get("source")) != "callback" else "callback",
@@ -441,6 +443,9 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
         "requeue_count": requeue_count,
         "last_requeue_reason": str(raw.get("last_requeue_reason") or "")[:MAX_REASON_LEN],
     }
+    if last_error:
+        out["last_error"] = last_error
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -789,6 +794,36 @@ def _mark_item_claimed(item: dict, now_dt: datetime.datetime) -> None:
     item["updated_at"] = stamp
 
 
+def _item_match_keys(item: dict) -> set[str]:
+    """Return non-empty match keys (id, metadata.local_id, metadata.client_msg_id)."""
+    keys: set[str] = set()
+    iid = str(item.get("id") or "").strip()
+    if iid:
+        keys.add(iid)
+    meta = item.get("metadata")
+    if isinstance(meta, dict):
+        for field in ("local_id", "client_msg_id"):
+            val = str(meta.get(field) or "").strip()
+            if val:
+                keys.add(val)
+    return keys
+
+
+def _item_matches_target(item: dict, target: str) -> bool:
+    if not target:
+        return False
+    return target in _item_match_keys(item)
+
+
+def _metadata_dedup_keys(metadata: dict) -> set[str]:
+    keys: set[str] = set()
+    for field in ("client_msg_id", "local_id"):
+        val = str(metadata.get(field) or "").strip()
+        if val:
+            keys.add(val)
+    return keys
+
+
 def _item_delivery_confirmed(item: dict) -> bool:
     """True when prompt delivery has been durably confirmed on the item."""
     if str(item.get("status") or "") == "delivered":
@@ -950,6 +985,492 @@ def confirm_delivered(
                 _persist_locked()
                 return {"ok": True, "thread_id": thread_id, "item": _composer_display(item)}
     raise LookupError(f"queue item {target!r} not found")
+
+
+def has_ready_composer_items(thread_id: Any, *, now: Any = None) -> bool:
+    """Cheap check: True when ``thread_id`` has a ready non-deferred composer item."""
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return False
+    now_dt = _coerce_now(now)
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(tid) or []
+        for item in items:
+            if str(item.get("source") or "composer") != "composer":
+                continue
+            status = str(item.get("status") or "queued")
+            mode = _normalize_delivery_mode(item.get("delivery_mode"), strict=False)
+            if status == "queued" and mode != "send_later":
+                return True
+            if status == "deferred" and _composer_expired(item, now_dt):
+                return True
+    return False
+
+
+def claim_next_for_drain(
+    thread_id: Any,
+    *,
+    srv: Any = None,
+    now: Any = None,
+) -> dict | None:
+    """Atomically claim the next ready composer item under strict FIFO protection.
+
+    Returns ``None`` if ANY unconfirmed composer item on ``thread_id`` is
+    currently ``claimed`` (in-flight), preventing newer items from leapfrogging.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    now_dt = _coerce_now(now)
+    boot_id = get_boot_id()
+    grace_sec = get_claim_grace_sec()
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id)
+        if not items:
+            return None
+        mutated = False
+        for item in items:
+            if _revive_composer_item(item, now_dt):
+                mutated = True
+            if _requeue_stale_claimed_item_locked(
+                item,
+                thread_id,
+                now_dt,
+                boot_id=boot_id,
+                grace_sec=grace_sec,
+                is_boot_recovery=False,
+                srv=srv,
+            ):
+                mutated = True
+        for item in items:
+            if str(item.get("source") or "composer") != "composer":
+                continue
+            if str(item.get("status") or "") == "claimed" and not _item_delivery_confirmed(item):
+                if mutated:
+                    _persist_locked()
+                return None
+        candidates: list[tuple[int, str, int, dict]] = []
+        for idx, item in enumerate(items):
+            if str(item.get("source") or "composer") != "composer":
+                continue
+            status = str(item.get("status") or "queued")
+            mode = _normalize_delivery_mode(item.get("delivery_mode"), strict=False)
+            if status != "queued" or mode == "send_later":
+                continue
+            rank = PRIORITY_RANK.get(str(item.get("priority")) or "normal", 1)
+            candidates.append((rank, str(item.get("created_at") or ""), idx, item))
+        if not candidates:
+            if mutated:
+                _persist_locked()
+            return None
+        candidates.sort(key=lambda t: (t[0], t[1], t[2]))
+        head = candidates[0][3]
+        _mark_item_claimed(head, now_dt)
+        _persist_locked()
+        return _composer_display(head)
+
+
+def claim_for_reply(
+    thread_id: Any,
+    item_or_msg_id: Any,
+    *,
+    srv: Any = None,
+    now: Any = None,
+) -> dict:
+    """Atomically claim a specific composer item for ``/api/sessions/<id>/reply``.
+
+    Matches by ``id``, ``metadata.local_id``, or ``metadata.client_msg_id``.
+    Returns ``{"state": "not_found"|"already_delivered"|"already_claimed"|"claimed", "item": ...}``.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    target = str(item_or_msg_id or "").strip()
+    if not target:
+        return {"state": "not_found", "item": None}
+    now_dt = _coerce_now(now)
+    boot_id = get_boot_id()
+    grace_sec = get_claim_grace_sec()
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id) or []
+        matched = None
+        for item in reversed(items):
+            if _item_matches_target(item, target):
+                matched = item
+                break
+        if matched is None:
+            return {"state": "not_found", "item": None}
+        status = str(matched.get("status") or "queued")
+        if status == "delivered" or _item_delivery_confirmed(matched):
+            return {"state": "already_delivered", "item": _composer_display(matched)}
+        if status == "claimed":
+            reason = _requeue_stale_claimed_item_locked(
+                matched,
+                thread_id,
+                now_dt,
+                boot_id=boot_id,
+                grace_sec=grace_sec,
+                is_boot_recovery=False,
+                srv=srv,
+            )
+            if not reason:
+                return {"state": "already_claimed", "item": _composer_display(matched)}
+            status = str(matched.get("status") or "queued")
+        if status in ("queued", "deferred"):
+            _mark_item_claimed(matched, now_dt)
+            _persist_locked()
+            return {"state": "claimed", "item": _composer_display(matched)}
+        return {"state": "not_found", "item": None}
+
+
+def release_claim(
+    thread_id: Any,
+    item_or_msg_id: Any,
+    *,
+    error: Any = "",
+    now: Any = None,
+) -> dict | None:
+    """Release an unconfirmed ``claimed`` item back to ``queued`` preserving FIFO order."""
+    thread_id = _normalize_thread_id(thread_id)
+    target = str(item_or_msg_id or "").strip()
+    if not target:
+        return None
+    now_dt = _coerce_now(now)
+    err_s = str(error or "").strip()[:MAX_LAST_ERROR_LEN]
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id) or []
+        for item in items:
+            if not _item_matches_target(item, target):
+                continue
+            if str(item.get("status") or "") != "claimed" or _item_delivery_confirmed(item):
+                return None
+            item["status"] = "queued"
+            item["claimed_at"] = None
+            item["claimed_boot_id"] = None
+            item["claimed_pid"] = None
+            item["requeue_count"] = max(0, int(item.get("requeue_count") or 0)) + 1
+            if err_s:
+                item["last_error"] = err_s
+            item["updated_at"] = _iso_utc(now_dt)
+            _persist_locked()
+            return _composer_display(item)
+    return None
+
+
+def transfer_thread_queue(
+    old_thread_id: Any,
+    new_thread_id: Any,
+    *,
+    item_id: Any = None,
+    now: Any = None,
+) -> dict:
+    """Atomically transfer actionable composer items from one thread to another."""
+    old_tid = _normalize_thread_id(old_thread_id)
+    new_tid = _normalize_thread_id(new_thread_id)
+    if old_tid == new_tid:
+        return {
+            "ok": True,
+            "from_thread_id": old_tid,
+            "to_thread_id": new_tid,
+            "moved_count": 0,
+            "items": [],
+        }
+    target_item = str(item_id or "").strip() or None
+    now_dt = _coerce_now(now)
+    stamp = _iso_utc(now_dt)
+    moved_display: list[dict] = []
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        src_items = _thread_queues.get(old_tid)
+        if not src_items:
+            return {
+                "ok": True,
+                "from_thread_id": old_tid,
+                "to_thread_id": new_tid,
+                "moved_count": 0,
+                "items": [],
+            }
+        dest_items = _thread_queues.get(new_tid) or []
+        dest_keys: set[str] = set()
+        for existing in dest_items:
+            dest_keys.update(_item_match_keys(existing))
+        to_keep: list[dict] = []
+        mutated = False
+        for item in src_items:
+            status = str(item.get("status") or "queued")
+            actionable = status in ("queued", "claimed", "deferred") and not _item_delivery_confirmed(item)
+            selected = actionable and (target_item is None or _item_matches_target(item, target_item))
+            if not selected:
+                to_keep.append(item)
+                continue
+            item_keys = _item_match_keys(item)
+            if item_keys & dest_keys:
+                mutated = True
+                continue
+            if status == "claimed":
+                item["status"] = "queued"
+                item["claimed_at"] = None
+                item["claimed_boot_id"] = None
+                item["claimed_pid"] = None
+                item["requeue_count"] = max(0, int(item.get("requeue_count") or 0)) + 1
+                item["last_requeue_reason"] = "thread_transfer"
+            item["thread_id"] = new_tid
+            item["updated_at"] = stamp
+            dest_items.append(item)
+            dest_keys.update(item_keys)
+            moved_display.append(_composer_display(item))
+            mutated = True
+        if mutated:
+            if to_keep:
+                _thread_queues[old_tid] = to_keep
+            else:
+                _thread_queues.pop(old_tid, None)
+            if dest_items:
+                _thread_queues[new_tid] = dest_items
+            _persist_locked()
+    return {
+        "ok": True,
+        "from_thread_id": old_tid,
+        "to_thread_id": new_tid,
+        "moved_count": len(moved_display),
+        "items": moved_display,
+    }
+
+
+def _safe_list_sessions(srv: Any) -> tuple[list | None, dict[str, dict]]:
+    if srv is None:
+        return None, {}
+    list_fn = getattr(srv, "_list_sessions", None)
+    if not callable(list_fn):
+        return None, {}
+    try:
+        rows = list_fn()
+    except Exception:
+        return None, {}
+    if not isinstance(rows, (list, tuple)):
+        return None, {}
+    by_id: dict[str, dict] = {}
+    for s in rows:
+        if isinstance(s, dict) and s.get("id"):
+            by_id[str(s["id"]).strip()] = s
+    return list(rows), by_id
+
+
+def _safe_is_archived(srv: Any, meta: dict | None) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    if bool(meta.get("archived")):
+        return True
+    arch_fn = getattr(srv, "_is_parent_archived", None)
+    if callable(arch_fn):
+        try:
+            return bool(arch_fn(meta))
+        except Exception:
+            return False
+    return False
+
+
+def _safe_is_busy(srv: Any, tid: str, meta: dict | None) -> bool:
+    busy_fn = getattr(srv, "_is_session_busy", None)
+    if not callable(busy_fn):
+        return False
+    try:
+        return bool(busy_fn(tid, meta))
+    except TypeError:
+        try:
+            return bool(busy_fn(tid))
+        except Exception:
+            return False
+    except Exception:
+        return False
+
+
+def _safe_resolve_rotation(srv: Any, tid: str, meta: dict, sessions: list | None) -> str:
+    rot = str(meta.get("rotated_to") or "").strip()
+    if not rot:
+        return ""
+    res_fn = getattr(srv, "_resolve_live_shift_leaf_for_session", None)
+    if callable(res_fn):
+        try:
+            leaf = res_fn(tid, initial_meta=meta, sessions=sessions)
+            if isinstance(leaf, dict) and leaf.get("is_live"):
+                live = str(leaf.get("target_id") or "").strip()
+                if live and live != tid:
+                    return live
+            return ""
+        except Exception:
+            pass
+    return rot if rot != tid else ""
+
+
+def audit_orphaned_items(
+    *,
+    srv: Any = None,
+    now: Any = None,
+    stale_age_sec: float = 3600.0,
+) -> dict:
+    """Inspect all actionable composer items across threads and classify orphans."""
+    now_dt = _coerce_now(now)
+    eff_stale = max(0.0, float(stale_age_sec))
+    boot_id = get_boot_id()
+    grace_sec = get_claim_grace_sec()
+    sessions, by_id = _safe_list_sessions(srv)
+    has_sessions = sessions is not None
+
+    entries: list[dict] = []
+    counts: dict[str, int] = {
+        "ready_idle": 0,
+        "thread_busy": 0,
+        "shift_rotated": 0,
+        "thread_missing_or_archived": 0,
+        "deferred_send_later": 0,
+        "stale_claimed": 0,
+    }
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        snapshot = [(tid, list(items)) for tid, items in _thread_queues.items()]
+
+    for tid, items in snapshot:
+        meta = by_id.get(tid) if has_sessions else None
+        is_rotated = bool(isinstance(meta, dict) and str(meta.get("rotated_to") or "").strip())
+        live_target_id = _safe_resolve_rotation(srv, tid, meta, sessions) if is_rotated else ""
+        is_missing_or_archived = has_sessions and (meta is None or _safe_is_archived(srv, meta))
+        is_busy = _safe_is_busy(srv, tid, meta) if (has_sessions and meta is not None and not is_missing_or_archived) else False
+
+        for item in items:
+            if str(item.get("source") or "composer") != "composer":
+                continue
+            status = str(item.get("status") or "queued")
+            if status not in ("queued", "claimed", "deferred") or _item_delivery_confirmed(item):
+                continue
+            created_dt = _parse_iso_utc(item.get("created_at"))
+            age_sec = max(0.0, (now_dt - created_dt).total_seconds()) if created_dt is not None else 0.0
+            mode = _normalize_delivery_mode(item.get("delivery_mode"), strict=False)
+
+            is_stale_claimed = False
+            if status == "claimed":
+                item_boot = str(item.get("claimed_boot_id") or "").strip()
+                claimed_dt = (
+                    _parse_iso_utc(item.get("claimed_at"))
+                    or _parse_iso_utc(item.get("updated_at"))
+                    or created_dt
+                )
+                claim_age = max(0.0, (now_dt - claimed_dt).total_seconds()) if claimed_dt is not None else 0.0
+                if (item_boot and item_boot != boot_id) or (claim_age >= grace_sec and not is_busy):
+                    is_stale_claimed = True
+
+            if is_stale_claimed:
+                cls = "stale_claimed"
+                is_orphaned = True
+            elif is_rotated:
+                cls = "shift_rotated"
+                is_orphaned = True
+            elif is_missing_or_archived:
+                cls = "thread_missing_or_archived"
+                is_orphaned = True
+            elif status == "deferred" or mode == "send_later":
+                cls = "deferred_send_later"
+                is_orphaned = age_sec >= eff_stale
+            elif is_busy:
+                cls = "thread_busy"
+                is_orphaned = age_sec >= eff_stale
+            else:
+                cls = "ready_idle"
+                is_orphaned = age_sec >= eff_stale
+
+            counts[cls] = counts.get(cls, 0) + 1
+            entry = {
+                "id": str(item.get("id") or ""),
+                "thread_id": tid,
+                "status": status,
+                "delivery_mode": mode,
+                "priority": _normalize_priority(item.get("priority")),
+                "created_at": str(item.get("created_at") or ""),
+                "age_sec": round(age_sec, 1),
+                "classification": cls,
+                "is_orphaned": is_orphaned,
+                "preview": _one_line(str(item.get("text") or ""), PREVIEW_TEXT_LEN),
+            }
+            if live_target_id:
+                entry["live_target_id"] = live_target_id
+            entries.append(entry)
+
+    return {
+        "ok": True,
+        "checked_at": _iso_utc(now_dt),
+        "stale_age_sec": eff_stale,
+        "total_actionable": len(entries),
+        "orphaned_count": sum(1 for e in entries if e["is_orphaned"]),
+        "counts": counts,
+        "items": entries,
+    }
+
+
+def reconcile_orphaned_items(
+    *,
+    srv: Any = None,
+    dry_run: bool = True,
+    now: Any = None,
+    stale_age_sec: float = 3600.0,
+) -> dict:
+    """Plan or apply safe reconciliation for orphaned items (never deletes messages)."""
+    now_dt = _coerce_now(now)
+    audit = audit_orphaned_items(srv=srv, now=now_dt, stale_age_sec=stale_age_sec)
+    actions: list[dict] = []
+    for entry in audit["items"]:
+        cls = entry["classification"]
+        if cls == "shift_rotated" and entry.get("live_target_id"):
+            actions.append({
+                "action": "transfer",
+                "item_id": entry["id"],
+                "from_thread_id": entry["thread_id"],
+                "to_thread_id": entry["live_target_id"],
+            })
+        elif cls == "stale_claimed":
+            actions.append({
+                "action": "recover_stale_claim",
+                "item_id": entry["id"],
+                "thread_id": entry["thread_id"],
+            })
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "audit": audit,
+            "actions": actions,
+            "transferred_count": 0,
+            "recovered_count": 0,
+        }
+    transferred_count = 0
+    recovered_count = 0
+    results: list[dict] = []
+    for act in actions:
+        if act["action"] == "transfer":
+            res = transfer_thread_queue(
+                act["from_thread_id"],
+                act["to_thread_id"],
+                item_id=act["item_id"],
+                now=now_dt,
+            )
+            transferred_count += int(res.get("moved_count") or 0)
+            results.append({"action": "transfer", "result": res})
+        elif act["action"] == "recover_stale_claim":
+            res = recover_stale_claims(
+                act["thread_id"],
+                srv=srv,
+                now=now_dt,
+            )
+            recovered_count += int(res.get("recovered_count") or 0)
+            results.append({"action": "recover_stale_claim", "result": res})
+    return {
+        "ok": True,
+        "dry_run": False,
+        "audit": audit,
+        "actions": actions,
+        "transferred_count": transferred_count,
+        "recovered_count": recovered_count,
+        "results": results,
+    }
 
 
 def _ensure_loaded_locked() -> None:
@@ -1147,6 +1668,7 @@ def peek_queue(
     srv: Any = None,
     include_deferred: bool = True,
     include_claimed: bool = False,
+    include_delivered: bool = False,
     include_outbox: bool = False,
     outbox_records: Any = None,
     now: Any = None,
@@ -1191,7 +1713,7 @@ def peek_queue(
             _persist_locked()
         for item in items:
             status = str(item.get("status") or "queued")
-            if status in ("delivered", "cancelled"):
+            if status in ("delivered", "cancelled") and not include_delivered:
                 continue
             if status == "claimed" and not include_claimed:
                 continue
@@ -1289,6 +1811,13 @@ def enqueue_message(
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
         items = _thread_queues.setdefault(thread_id, [])
+        dedup_keys = _metadata_dedup_keys(metadata)
+        if dedup_keys:
+            for existing in items:
+                if str(existing.get("status") or "") not in ("queued", "claimed", "deferred"):
+                    continue
+                if _metadata_dedup_keys(existing.get("metadata") if isinstance(existing.get("metadata"), dict) else {}) & dedup_keys:
+                    return _composer_display(existing)
         if len(items) >= MAX_THREAD_QUEUE_ITEMS:
             pruned = [it for it in items if str(it.get("status")) not in ("delivered", "cancelled")]
             if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
@@ -1891,6 +2420,13 @@ __all__ = [
     "enqueue_message",
     "update_item",
     "batch_claim",
+    "has_ready_composer_items",
+    "claim_next_for_drain",
+    "claim_for_reply",
+    "release_claim",
+    "transfer_thread_queue",
+    "audit_orphaned_items",
+    "reconcile_orphaned_items",
     "confirm_delivered",
     "recover_stale_claims",
     "defer_item",

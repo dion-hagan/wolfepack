@@ -69,8 +69,13 @@
   let decorMap = new Map();       // row element -> decoration node (rebuilt per pass)
   const threads = {};             // threadId -> cache {items, counts, loadedAt, loading, error, lastError, lastClaim}
   const mirrors = {};             // threadId -> {localId: serverId}
-  const pendingRows = {};         // threadId -> [{localId, text, state, error, at, source}]
-  const inFlight = {};            // opKey -> true (get:/mirror:/cancel:/defer:/claim:)
+  const pendingRows = {};         // threadId -> [{localId, text, state, error, at, source, deliveryMode, meta}]
+  const pendingRefs = {};         // threadId -> {localId: hostItemRef}
+  const inFlight = {};            // opKey -> true (get:/mirror:/cancel:/defer:/claim:/confirm:/transfer:)
+  const flushingKeys = {};        // threadId -> true (non-destructive flush lock)
+  let hostBridge = null;          // {getQueue, setQueue, saveKey, render, isBusy, dispatchSession, onShiftRotated}
+  let storageSyncHandler = null;
+  let storageSyncKey = "";
   let visibleServerIds = {};      // serverIds of rows decorated in this pass
   let hydrateSeq = {};            // threadId -> last hydrate sequence number
   let hydrateSeqNext = 1;
@@ -234,6 +239,236 @@
     for (let i = pend.length - 1; i >= 0; i--) {
       if (pend[i].localId === localId) pend.splice(i, 1);
     }
+    if (pendingRefs[tid]) delete pendingRefs[tid][localId];
+  }
+
+  function setHostBridge(bridge) {
+    hostBridge = (bridge && typeof bridge === "object") ? bridge : null;
+  }
+
+  function queueItemsMatch(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.id && b.id && String(a.id) === String(b.id)) return true;
+    if (a.client_msg_id && b.client_msg_id && String(a.client_msg_id) === String(b.client_msg_id)) return true;
+    if (a.serverId && b.serverId && String(a.serverId) === String(b.serverId)) return true;
+    return false;
+  }
+
+  function extractItemMeta(item) {
+    const meta = {};
+    if (!item || typeof item !== "object") return meta;
+    if (item.client_msg_id) meta.client_msg_id = String(item.client_msg_id);
+    if (item.rawMsg != null) meta.rawMsg = String(item.rawMsg);
+    if (item.model) meta.model = String(item.model);
+    if (item.effort) meta.effort = String(item.effort);
+    if (item.permission_mode) meta.permission_mode = String(item.permission_mode);
+    if (Array.isArray(item.attachments) && item.attachments.length) meta.attachments = item.attachments.slice();
+    if (item.card_id) meta.card_id = item.card_id;
+    if (item.cardKey) meta.cardKey = item.cardKey;
+    if (item.decision_meta != null) meta.decision_meta = item.decision_meta;
+    return meta;
+  }
+
+  function normalizeServerQueueItem(it) {
+    const meta = (it && it.metadata && typeof it.metadata === "object") ? it.metadata : {};
+    const srvId = String(it.id || "");
+    const localId = String(meta.local_id || srvId);
+    const text = String(it.text != null ? it.text : "");
+    const createdAt = String(it.created_at || "");
+    const parsedMs = createdAt ? Date.parse(createdAt) : NaN;
+    const out = {
+      id: localId,
+      serverId: srvId,
+      client_msg_id: String(meta.client_msg_id || srvId),
+      rawMsg: meta.rawMsg != null ? String(meta.rawMsg) : text,
+      message: text,
+      model: meta.model ? String(meta.model) : "",
+      effort: meta.effort ? String(meta.effort) : "",
+      permission_mode: meta.permission_mode ? String(meta.permission_mode) : "",
+      attachments: Array.isArray(meta.attachments) ? meta.attachments.slice() : [],
+      delivery_mode: String(it.delivery_mode || "send_now"),
+      status: String(it.status || "queued"),
+      createdAt: createdAt,
+      enqueuedAtMs: isNaN(parsedMs) ? Date.now() : parsedMs,
+      dispatchFailed: Boolean(it.last_error),
+      lastError: it.last_error ? String(it.last_error) : ""
+    };
+    if (meta.card_id) out.card_id = meta.card_id;
+    if (meta.cardKey) out.cardKey = meta.cardKey;
+    if (meta.decision_meta != null) out.decision_meta = meta.decision_meta;
+    if (meta.source) out.source = String(meta.source);
+    return out;
+  }
+
+  function syncHostQueueFromServer(tid) {
+    if (!hostBridge || typeof hostBridge.setQueue !== "function") return;
+    const key = SESSION_KEY_PREFIX + tid;
+    const t = getThread(tid);
+    const mir = getMirrors(tid);
+    const existing = (typeof hostBridge.getQueue === "function" && Array.isArray(hostBridge.getQueue(key)))
+      ? hostBridge.getQueue(key)
+      : [];
+    const activeStatuses = { queued: true, claimed: true, deferred: true };
+    const projected = [];
+    const seenIds = {};
+    t.items.forEach(function (it) {
+      if (!it || !it.id) return;
+      if (String(it.source || "composer") !== "composer") return;
+      const st = String(it.status || "queued");
+      if (!activeStatuses[st]) return;
+      const norm = normalizeServerQueueItem(it);
+      // Carry over transient _dispatching flag if this item is actively in flight.
+      for (let i = 0; i < existing.length; i++) {
+        if (existing[i] && existing[i]._dispatching && queueItemsMatch(existing[i], norm)) {
+          norm._dispatching = true;
+          break;
+        }
+      }
+      mir[norm.id] = norm.serverId;
+      seenIds[norm.id] = true;
+      seenIds[norm.serverId] = true;
+      if (norm.client_msg_id) seenIds[norm.client_msg_id] = true;
+      projected.push(norm);
+    });
+    // Preserve pending local items not yet present on the server.
+    const pend = getPending(tid);
+    const refs = pendingRefs[tid] || {};
+    pend.forEach(function (p) {
+      if (!p || !p.localId) return;
+      const pMeta = (p.meta && typeof p.meta === "object") ? p.meta : {};
+      if (seenIds[p.localId] || (pMeta.client_msg_id && seenIds[pMeta.client_msg_id])) return;
+      let match = refs[p.localId] || null;
+      if (!match) {
+        for (let i = 0; i < existing.length; i++) {
+          if (existing[i] && String(existing[i].id || "") === p.localId) {
+            match = existing[i];
+            break;
+          }
+        }
+      }
+      if (match) {
+        projected.push(match);
+      } else {
+        projected.push({
+          id: p.localId,
+          client_msg_id: pMeta.client_msg_id || p.localId,
+          rawMsg: pMeta.rawMsg != null ? pMeta.rawMsg : p.text,
+          message: p.text,
+          model: pMeta.model || "",
+          effort: pMeta.effort || "",
+          permission_mode: pMeta.permission_mode || "",
+          attachments: Array.isArray(pMeta.attachments) ? pMeta.attachments.slice() : [],
+          delivery_mode: p.deliveryMode || "send_now",
+          status: "queued",
+          createdAt: "",
+          enqueuedAtMs: p.at || Date.now(),
+          dispatchFailed: false,
+          lastError: ""
+        });
+      }
+      seenIds[p.localId] = true;
+    });
+    hostBridge.setQueue(key, projected);
+    if (typeof hostBridge.saveKey === "function") hostBridge.saveKey(key, projected);
+    if (typeof hostBridge.render === "function") hostBridge.render();
+  }
+
+  function hasPendingFifo(threadId, localList) {
+    const tid = String(threadId == null ? "" : threadId).trim();
+    if (tid && flushingKeys[tid]) return true;
+    const list = Array.isArray(localList)
+      ? localList
+      : (tid && hostBridge && typeof hostBridge.getQueue === "function"
+          ? hostBridge.getQueue(SESSION_KEY_PREFIX + tid)
+          : null);
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const it = list[i];
+        if (it && String(it.status || "queued") !== "deferred" && String(it.delivery_mode || "send_now") !== "send_later") return true;
+      }
+    }
+    if (!tid) return false;
+    const pend = pendingRows[tid];
+    if (Array.isArray(pend)) {
+      for (let i = 0; i < pend.length; i++) {
+        if (pend[i] && String(pend[i].deliveryMode || "send_now") !== "send_later") return true;
+      }
+    }
+    const t = threads[tid];
+    if (t && Array.isArray(t.items)) {
+      for (let i = 0; i < t.items.length; i++) {
+        const it = t.items[i];
+        if (!it || String(it.source || "composer") !== "composer") continue;
+        const st = String(it.status || "queued");
+        if ((st === "queued" || st === "claimed") && String(it.delivery_mode || "send_now") !== "send_later") {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function mergeSaveLocalStorage(lsKey, allQueues, touchedKey) {
+    const ls = (root && root.localStorage)
+      || (typeof globalThis !== "undefined" ? globalThis.localStorage : null);
+    if (!ls || typeof ls.setItem !== "function") return null;
+    let existing = {};
+    try {
+      const raw = JSON.parse(ls.getItem(lsKey) || "{}");
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) existing = raw;
+    } catch (_) { existing = {}; }
+    const next = Object.assign({}, existing);
+    const src = (allQueues && typeof allQueues === "object" && !Array.isArray(allQueues)) ? allQueues : {};
+    if (typeof touchedKey === "string" && touchedKey) {
+      if (Array.isArray(src[touchedKey]) && src[touchedKey].length > 0) {
+        next[touchedKey] = src[touchedKey];
+      } else {
+        delete next[touchedKey];
+      }
+    } else {
+      Object.keys(src).forEach(function (k) {
+        if (Array.isArray(src[k]) && src[k].length > 0) next[k] = src[k];
+        else delete next[k];
+      });
+    }
+    try {
+      ls.setItem(lsKey, JSON.stringify(next, function (k, v) {
+        return k === "_dispatching" ? undefined : v;
+      }));
+    } catch (_) { /* quota / private mode */ }
+    return next;
+  }
+
+  function detachStorageSync() {
+    if (storageSyncHandler && root && typeof root.removeEventListener === "function") {
+      try { root.removeEventListener("storage", storageSyncHandler); } catch (_) { /* best-effort */ }
+    }
+    storageSyncHandler = null;
+    storageSyncKey = "";
+  }
+
+  function installStorageSync(lsKey, onExternalChange) {
+    detachStorageSync();
+    const target = root;
+    if (!target || typeof target.addEventListener !== "function") return function () {};
+    storageSyncKey = String(lsKey || "");
+    storageSyncHandler = function (ev) {
+      if (!ev || (ev.key !== null && ev.key !== storageSyncKey)) return;
+      let parsed = {};
+      try {
+        const raw = ev.newValue != null
+          ? ev.newValue
+          : (target.localStorage ? target.localStorage.getItem(storageSyncKey) : "{}");
+        const obj = JSON.parse(raw || "{}");
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) parsed = obj;
+      } catch (_) { parsed = {}; }
+      if (typeof onExternalChange === "function") {
+        try { onExternalChange(parsed, ev); } catch (_) { /* best-effort */ }
+      }
+    };
+    target.addEventListener("storage", storageSyncHandler);
+    return detachStorageSync;
   }
 
   function recomputeCounts(tid) {
@@ -296,6 +531,7 @@
         t.error = "";
         pruneMirrors(tid);
         recomputeCounts(tid);
+        syncHostQueueFromServer(tid);
         scheduleRender();
         return data;
       });
@@ -331,29 +567,53 @@
     if (inFlight[fk]) return null;
     inFlight[fk] = true;
     const sendModeApi = (typeof window !== "undefined" && window.WolfeDenSendMode) ? window.WolfeDenSendMode : null;
-    const selectedMode = (sendModeApi && typeof sendModeApi.getSelectedMode === "function")
-      ? sendModeApi.getSelectedMode()
-      : "send_now";
+    const selectedMode = entry.deliveryMode
+      ? entry.deliveryMode
+      : ((sendModeApi && typeof sendModeApi.getSelectedMode === "function")
+          ? sendModeApi.getSelectedMode()
+          : "send_now");
+    const metadata = Object.assign({ local_id: entry.localId, source: entry.source || "composer" }, entry.meta || {});
     const body = {
       text: entry.text,
       sender: "human",
       priority: "normal",
       delivery_mode: selectedMode === "send_later" ? "send_later" : "send_now",
-      metadata: { local_id: entry.localId, source: entry.source || "composer" }
+      metadata: metadata
     };
     return doFetch(queueUrl(tid), { method: "POST", body: JSON.stringify(body) })
       .then(function (res) {
         delete inFlight[fk];
         if (res.ok && res.data && res.data.item && res.data.item.id) {
+          const srvId = String(res.data.item.id);
+          const ref = (pendingRefs[tid] && pendingRefs[tid][entry.localId]) || null;
+          let refStamped = false;
+          if (ref && typeof ref === "object" && ref.serverId !== srvId) {
+            ref.serverId = srvId;
+            refStamped = true;
+          }
+          if (hostBridge && typeof hostBridge.getQueue === "function") {
+            const key = SESSION_KEY_PREFIX + tid;
+            const list = hostBridge.getQueue(key);
+            if (Array.isArray(list)) {
+              let changed = refStamped;
+              for (let i = 0; i < list.length; i++) {
+                if (list[i] && String(list[i].id || "") === entry.localId && list[i].serverId !== srvId) {
+                  list[i].serverId = srvId;
+                  changed = true;
+                }
+              }
+              if (changed && typeof hostBridge.saveKey === "function") hostBridge.saveKey(key, list);
+            }
+          }
           removePending(tid, entry.localId);
-          getMirrors(tid)[entry.localId] = String(res.data.item.id);
+          getMirrors(tid)[entry.localId] = srvId;
           mergeServerItem(tid, res.data.item);
         } else {
           entry.state = "failed";
           entry.error = res.error || "Server queue sync failed";
         }
         scheduleRender();
-        return { ok: Boolean(res.ok), error: res.error || "" };
+        return { ok: Boolean(res.ok), error: res.error || "", serverId: (res.ok && res.data && res.data.item && res.data.item.id) ? String(res.data.item.id) : "" };
       });
   }
 
@@ -374,8 +634,12 @@
       state: "syncing",
       error: "",
       at: Date.now(),
-      source: String(item.source || "composer")
+      source: String(item.source || "composer"),
+      deliveryMode: item.delivery_mode === "send_later" ? "send_later" : (item.delivery_mode === "send_now" ? "send_now" : ""),
+      meta: extractItemMeta(item)
     };
+    if (!pendingRefs[tid]) pendingRefs[tid] = {};
+    pendingRefs[tid][localId] = item;
     pend.push(entry);
     scheduleRender();
     return postEnqueue(tid, entry);
@@ -456,6 +720,153 @@
     // Same semantics as a removal: the item left the local queue through
     // /reply, so its server mirror must not survive as a stale duplicate.
     return onLocalRemove(key, item);
+  }
+
+  function confirmServerItem(tid, serverId, localId) {
+    tid = String(tid == null ? "" : tid).trim();
+    serverId = String(serverId == null ? "" : serverId);
+    localId = String(localId == null ? "" : localId);
+    if (!tid || !serverId) return Promise.resolve({ ok: false, status: 0, error: "missing id" });
+    const fk = "confirm:" + tid + ":" + serverId;
+    if (inFlight[fk]) return Promise.resolve({ ok: false, status: 0, error: "already confirming" });
+    inFlight[fk] = true;
+    return doFetch(queueUrl(tid) + "/" + encodeURIComponent(serverId) + "/confirm", {
+      method: "POST",
+      body: JSON.stringify({})
+    }).then(function (res) {
+      delete inFlight[fk];
+      if (res.ok) {
+        const t = getThread(tid);
+        const idx = findItemIndex(t, serverId);
+        if (idx >= 0) t.items.splice(idx, 1);
+        const mir = getMirrors(tid);
+        if (localId && String(mir[localId] || "") === serverId) delete mir[localId];
+        recomputeCounts(tid);
+        scheduleRender();
+      }
+      return { ok: Boolean(res.ok), status: res.status, error: res.error || "" };
+    });
+  }
+
+  function transferServerQueue(oldTid, targetTid) {
+    oldTid = String(oldTid == null ? "" : oldTid).trim();
+    targetTid = String(targetTid == null ? "" : targetTid).trim();
+    if (!oldTid || !targetTid || oldTid === targetTid) {
+      return Promise.resolve({ ok: false, status: 0, error: "invalid transfer target" });
+    }
+    const fk = "transfer:" + oldTid + ":" + targetTid;
+    if (inFlight[fk]) return Promise.resolve({ ok: false, status: 0, error: "transfer in flight" });
+    inFlight[fk] = true;
+    return doFetch(queueUrl(oldTid) + "/transfer", {
+      method: "POST",
+      body: JSON.stringify({ target_thread_id: targetTid })
+    }).then(function (res) {
+      delete inFlight[fk];
+      return { ok: Boolean(res.ok), status: res.status, data: res.data || null, error: res.error || "" };
+    });
+  }
+
+  async function flushSessionQueue(threadId, opts) {
+    const tid = String(threadId == null ? "" : threadId).trim();
+    if (!tid || flushingKeys[tid]) return false;
+    if (!hostBridge || typeof hostBridge.getQueue !== "function"
+        || typeof hostBridge.setQueue !== "function"
+        || typeof hostBridge.dispatchSession !== "function") {
+      return false;
+    }
+    const key = SESSION_KEY_PREFIX + tid;
+    const queue = hostBridge.getQueue(key);
+    if (!Array.isArray(queue) || !queue.length) return false;
+    const userInitiated = Boolean(opts && opts.userInitiated);
+    let item = null;
+    for (let i = 0; i < queue.length; i++) {
+      const cand = queue[i];
+      if (!cand) continue;
+      if (!userInitiated && String(cand.delivery_mode || "send_now") === "send_later") continue;
+      if (!userInitiated && cand.dispatchFailed) continue;
+      item = cand;
+      break;
+    }
+    if (!item) return false;
+    if (userInitiated) {
+      delete item.dispatchFailed;
+      delete item.lastError;
+    }
+    flushingKeys[tid] = true;
+    item._dispatching = true;
+    if (typeof hostBridge.render === "function") hostBridge.render();
+    let shouldHydrate = false;
+    try {
+      const res = await hostBridge.dispatchSession(tid, item);
+      delete item._dispatching;
+      const confirmed = res === true || Boolean(res && res.ok === true);
+      if (confirmed) {
+        const cur = Array.isArray(hostBridge.getQueue(key)) ? hostBridge.getQueue(key) : [];
+        const next = cur.filter(function (x) { return !queueItemsMatch(x, item); });
+        hostBridge.setQueue(key, next);
+        if (typeof hostBridge.saveKey === "function") hostBridge.saveKey(key, next);
+        const localId = String(item.id || "");
+        const mir = getMirrors(tid);
+        const serverId = String(item.serverId || mir[localId] || "");
+        removePending(tid, localId);
+        if (localId && mir[localId]) delete mir[localId];
+        if (serverId) {
+          try { await confirmServerItem(tid, serverId, localId); } catch (_) { /* best-effort */ }
+        }
+        return true;
+      }
+      if (res && res.rotatedTo) {
+        const liveTid = String(res.rotatedTo).trim();
+        if (liveTid && liveTid !== tid) {
+          try { await transferServerQueue(tid, liveTid); } catch (_) { /* best-effort */ }
+          const liveKey = SESSION_KEY_PREFIX + liveTid;
+          const oldItems = (Array.isArray(hostBridge.getQueue(key)) ? hostBridge.getQueue(key).slice() : [item]);
+          oldItems.forEach(function (x) { if (x) delete x._dispatching; });
+          const liveExisting = Array.isArray(hostBridge.getQueue(liveKey)) ? hostBridge.getQueue(liveKey).slice() : [];
+          const merged = oldItems.concat(liveExisting.filter(function (lx) {
+            return !oldItems.some(function (ox) { return queueItemsMatch(ox, lx); });
+          }));
+          // Migrate mirrors & pending tracking to the live shift without deleting on server.
+          const oldMir = getMirrors(tid);
+          const liveMir = getMirrors(liveTid);
+          Object.keys(oldMir).forEach(function (lid) {
+            liveMir[lid] = oldMir[lid];
+            delete oldMir[lid];
+          });
+          if (Array.isArray(pendingRows[tid]) && pendingRows[tid].length) {
+            pendingRows[liveTid] = getPending(liveTid).concat(pendingRows[tid]);
+            pendingRows[tid] = [];
+          }
+          if (pendingRefs[tid]) {
+            if (!pendingRefs[liveTid]) pendingRefs[liveTid] = {};
+            Object.keys(pendingRefs[tid]).forEach(function (lid) {
+              pendingRefs[liveTid][lid] = pendingRefs[tid][lid];
+            });
+            delete pendingRefs[tid];
+          }
+          hostBridge.setQueue(key, []);
+          if (typeof hostBridge.saveKey === "function") hostBridge.saveKey(key, []);
+          hostBridge.setQueue(liveKey, merged);
+          if (typeof hostBridge.saveKey === "function") hostBridge.saveKey(liveKey, merged);
+          if (typeof hostBridge.onShiftRotated === "function") {
+            hostBridge.onShiftRotated(tid, liveTid, merged);
+          }
+          return true;
+        }
+      }
+      if (res && res.inFlight) {
+        shouldHydrate = true;
+        return false;
+      }
+      const curFail = Array.isArray(hostBridge.getQueue(key)) ? hostBridge.getQueue(key) : [];
+      if (typeof hostBridge.saveKey === "function") hostBridge.saveKey(key, curFail);
+      return false;
+    } finally {
+      delete item._dispatching;
+      delete flushingKeys[tid];
+      if (typeof hostBridge.render === "function") hostBridge.render();
+      if (shouldHydrate) hydrate(tid);
+    }
   }
 
   function onLocalClear(key) {
@@ -955,6 +1366,7 @@
 
   function init(opts) {
     opts = (opts && typeof opts === "object") ? opts : {};
+    if (Object.prototype.hasOwnProperty.call(opts, "host")) setHostBridge(opts.host);
     cfg = Object.assign({}, cfg || {}, opts);
     if (!cfg.timeoutMs) cfg.timeoutMs = DEFAULT_TIMEOUT_MS;
     if (!cfg.doc) cfg.doc = currentDoc();
@@ -963,6 +1375,8 @@
   }
 
   function reset() {
+    detachStorageSync();
+    hostBridge = null;
     if (observer && typeof observer.disconnect === "function") {
       try { observer.disconnect(); } catch (_) { /* best-effort */ }
     }
@@ -983,7 +1397,9 @@
     Object.keys(threads).forEach(function (k) { delete threads[k]; });
     Object.keys(mirrors).forEach(function (k) { delete mirrors[k]; });
     Object.keys(pendingRows).forEach(function (k) { delete pendingRows[k]; });
+    Object.keys(pendingRefs).forEach(function (k) { delete pendingRefs[k]; });
     Object.keys(inFlight).forEach(function (k) { delete inFlight[k]; });
+    Object.keys(flushingKeys).forEach(function (k) { delete flushingKeys[k]; });
     Object.keys(hydrateSeq).forEach(function (k) { delete hydrateSeq[k]; });
     hydrateSeqNext = 1;
     barEl = null;
@@ -1009,12 +1425,19 @@
     init: init,
     reset: reset,
     isReady: function () { return booted; },
+    setHostBridge: setHostBridge,
     onThreadSwitch: onThreadSwitch,
     onCouncilView: onCouncilView,
     onLocalEnqueue: onLocalEnqueue,
     onLocalRemove: onLocalRemove,
     onLocalClear: onLocalClear,
     onLocalDispatched: onLocalDispatched,
+    hasPendingFifo: hasPendingFifo,
+    flushSessionQueue: flushSessionQueue,
+    mergeSaveLocalStorage: mergeSaveLocalStorage,
+    installStorageSync: installStorageSync,
+    transferServerQueue: transferServerQueue,
+    confirmServerItem: confirmServerItem,
     deferItem: deferItem,
     undeferItem: undeferItem,
     batchClaim: batchClaim,

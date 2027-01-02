@@ -25339,7 +25339,10 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     } catch (_) { return {}; }
   }
-  function saveMessageQueues() {
+  function saveMessageQueues(touchedKey) {
+    if (typeof window !== "undefined" && window.WolfeDenComposerQueue && typeof window.WolfeDenComposerQueue.mergeSaveLocalStorage === "function") {
+      try { window.WolfeDenComposerQueue.mergeSaveLocalStorage(QUEUE_LS_KEY, state.messageQueues || {}, touchedKey); return; } catch (_) {}
+    }
     try { localStorage.setItem(QUEUE_LS_KEY, JSON.stringify(state.messageQueues || {})); } catch (_) {}
   }
 
@@ -49627,7 +49630,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       createdAt: new Date(nowMs).toISOString(),
     });
     state.messageQueues[key] = list;
-    saveMessageQueues();
+    saveMessageQueues(key);
     if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalEnqueue(key, list[list.length - 1]); } catch (_) {} }
     if (!hasOverride) {
       if (typeof clearComposerDraftForKey === "function") {
@@ -49649,6 +49652,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
   }
 
   async function dispatchQueuedSessionMessage(sessionId, item) {
+    const fromModule = arguments.length > 2 && arguments[2] === true;
     const activeTarget = state.activeId === sessionId && !state.activeCouncilId;
     if (item && !item.client_msg_id) {
       item.client_msg_id = (typeof generateClientMsgId === "function")
@@ -49692,13 +49696,14 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         if (resObj.status === 409 && data && data.code === "shift_rotated") {
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
           if (liveTarget && liveTarget !== sessionId) {
+            if (fromModule) return { ok: false, rotatedTo: liveTarget };
             const oldKey = "session:" + sessionId;
             const liveKey = "session:" + liveTarget;
-            const remainingOld = Array.isArray(state.messageQueues[oldKey]) ? state.messageQueues[oldKey].slice() : [];
-            if (remainingOld.length) delete state.messageQueues[oldKey];
+            const remainingOld = Array.isArray(state.messageQueues[oldKey]) ? state.messageQueues[oldKey].filter(function (q) { return q !== item; }) : [];
+            delete state.messageQueues[oldKey];
             const liveQueue = Array.isArray(state.messageQueues[liveKey]) ? state.messageQueues[liveKey].slice() : [];
             state.messageQueues[liveKey] = [item].concat(remainingOld, liveQueue);
-            saveMessageQueues();
+            saveMessageQueues(oldKey); saveMessageQueues(liveKey);
             renderQueuedMessagesBar();
             renderSidebar();
             showRotationToast(
@@ -49712,6 +49717,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
             return true;
           }
         }
+        if (resObj.status === 409 && data && data.code === "queue_item_in_flight") return { ok: false, inFlight: true };
         if (_actionCardIsBusyResponse(resObj.status, data, data && (data.error || data.message))) {
           return false;
         }
@@ -49731,6 +49737,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       if (item && item.cardKey && typeof markActionCardQueueDispatched === "function") {
         markActionCardQueueDispatched(item.cardKey);
       }
+      if (data.already_delivered) return { ok: true, alreadyDelivered: true };
       if (activeTarget) {
         const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);
         if (data.rotated_to) {
@@ -49805,39 +49812,48 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
     }
   }
 
+  if (typeof window !== "undefined" && window.WolfeDenComposerQueue && typeof window.WolfeDenComposerQueue.setHostBridge === "function") {
+    try {
+      window.WolfeDenComposerQueue.setHostBridge({
+        getQueue: (k) => state.messageQueues[k] || [],
+        setQueue: (k, list) => { if (Array.isArray(list) && list.length) state.messageQueues[k] = list; else delete state.messageQueues[k]; },
+        saveKey: (k) => saveMessageQueues(k),
+        render: () => { renderQueuedMessagesBar(); renderSidebar(); },
+        isBusy: () => isCurrentTargetBusy(),
+        dispatchSession: (tid, it) => dispatchQueuedSessionMessage(tid, it, true),
+        onShiftRotated: (oldTid, liveTid) => { showRotationToast("Queued reply moved to the live shift after rotation.", liveTid); if (state.activeId === oldTid && !state.activeCouncilId) { state.replyInFlight = false; jumpToLiveShift(liveTid); } },
+      });
+      if (typeof window.WolfeDenComposerQueue.installStorageSync === "function") window.WolfeDenComposerQueue.installStorageSync(QUEUE_LS_KEY, (next) => { state.messageQueues = next || {}; renderQueuedMessagesBar(); renderSidebar(); });
+    } catch (_) {}
+  }
+
   async function maybeFlushMessageQueue(key, opts) {
     if (!key || state.flushingQueueKeys.has(key)) return;
+    if (key.startsWith("session:") && typeof window !== "undefined" && window.WolfeDenComposerQueue && typeof window.WolfeDenComposerQueue.flushSessionQueue === "function") {
+      state.flushingQueueKeys.add(key);
+      try { return await window.WolfeDenComposerQueue.flushSessionQueue(key.slice("session:".length), opts); }
+      finally { state.flushingQueueKeys.delete(key); renderQueuedMessagesBar(); renderSidebar(); }
+    }
     const queue = state.messageQueues[key];
     if (!Array.isArray(queue) || !queue.length) return;
     const userInitiated = Boolean(opts && opts.userInitiated);
-    if (!userInitiated && queue[0] && queue[0].dispatchFailed) {
-      // Prevent endless auto-retry loops on hard errors; user can click Retry Now / Edit / Remove.
-      return;
-    }
-    const item = queue.shift();
-    if (userInitiated && item) {
-      delete item.dispatchFailed;
-      delete item.lastError;
-    }
-    if (!queue.length) delete state.messageQueues[key];
-    saveMessageQueues();
+    if (!userInitiated && queue[0] && (queue[0].dispatchFailed || queue[0].delivery_mode === "send_later")) return;
+    const item = queue[0];
+    if (userInitiated && item) { delete item.dispatchFailed; delete item.lastError; }
     state.flushingQueueKeys.add(key);
     renderQueuedMessagesBar();
     renderSidebar();
     let ok = false;
     try {
-      if (key.startsWith("council:")) {
-        ok = await dispatchQueuedCouncilMessage(key.slice("council:".length), item);
-      } else if (key.startsWith("session:")) {
-        ok = await dispatchQueuedSessionMessage(key.slice("session:".length), item);
-      }
+      const res = key.startsWith("council:") ? await dispatchQueuedCouncilMessage(key.slice("council:".length), item)
+        : (key.startsWith("session:") ? await dispatchQueuedSessionMessage(key.slice("session:".length), item) : false);
+      ok = res === true || Boolean(res && res.ok === true);
     } finally {
-      if (!ok) {
-        const cur = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
-        cur.unshift(item);
-        state.messageQueues[key] = cur;
-        saveMessageQueues();
+      if (ok) {
+        const cur = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].filter((q) => q !== item && (!item.id || q.id !== item.id)) : [];
+        if (cur.length) state.messageQueues[key] = cur; else delete state.messageQueues[key];
       }
+      saveMessageQueues(key);
       if (ok && typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalDispatched(key, item); } catch (_) {} }
       state.flushingQueueKeys.delete(key);
       renderQueuedMessagesBar();
@@ -49852,7 +49868,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
       const list = state.messageQueues[key].slice();
       if (ev.target.closest("[data-q-clear]")) {
         delete state.messageQueues[key];
-        saveMessageQueues();
+        saveMessageQueues(key);
         if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalClear(key); } catch (_) {} }
         renderQueuedMessagesBar();
         renderSidebar();
@@ -49865,7 +49881,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         if (idx >= 0 && idx < list.length) list.splice(idx, 1);
         if (list.length) state.messageQueues[key] = list;
         else delete state.messageQueues[key];
-        saveMessageQueues();
+        saveMessageQueues(key);
         if (typeof window !== "undefined" && window.WolfeDenComposerQueue && cqRemoved) { try { window.WolfeDenComposerQueue.onLocalRemove(key, cqRemoved); } catch (_) {} }
         renderQueuedMessagesBar();
         renderSidebar();
@@ -49879,7 +49895,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           list[idx - 1] = list[idx];
           list[idx] = tmp;
           state.messageQueues[key] = list;
-          saveMessageQueues();
+          saveMessageQueues(key);
           renderQueuedMessagesBar();
         }
         return;
@@ -49891,7 +49907,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           const [picked] = list.splice(idx, 1);
           if (list.length) state.messageQueues[key] = list;
           else delete state.messageQueues[key];
-          saveMessageQueues();
+          saveMessageQueues(key);
           if (typeof window !== "undefined" && window.WolfeDenComposerQueue && picked) { try { window.WolfeDenComposerQueue.onLocalRemove(key, picked); } catch (_) {} }
           if (picked.rawMsg != null) el.replyInput.value = picked.rawMsg;
           else el.replyInput.value = picked.message || "";
@@ -49918,7 +49934,7 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
           const [picked] = list.splice(idx, 1);
           list.unshift(picked);
           state.messageQueues[key] = list;
-          saveMessageQueues();
+          saveMessageQueues(key);
         }
         maybeFlushMessageQueue(key, { userInitiated: true });
       }
@@ -49996,8 +50012,12 @@ html[data-ui-mode="power"] #tasksUiModeToggle {
         return "deduped";
       }
     }
-    if (!isRetry && forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
-      return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
+    const _qKey = "session:" + targetSid;
+    const _hasFifo = Boolean((state.flushingQueueKeys && state.flushingQueueKeys.has(_qKey)) || (typeof window !== "undefined" && window.WolfeDenComposerQueue && typeof window.WolfeDenComposerQueue.hasPendingFifo === "function" ? window.WolfeDenComposerQueue.hasPendingFifo(targetSid, (state.messageQueues || {})[_qKey]) : (Array.isArray((state.messageQueues || {})[_qKey]) && state.messageQueues[_qKey].length > 0)));
+    if (!isRetry && forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight || _hasFifo)) {
+      const _enq = enqueueActiveMessage(hasOverride ? rawMsg : undefined);
+      if (_enq && !isCurrentTargetBusy() && !state.replyInFlight) maybeFlushMessageQueue(_qKey);
+      return _enq ? "queued" : "error";
     }
     if (state.replyInFlight) return "sending";
 
