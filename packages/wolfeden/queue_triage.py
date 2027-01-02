@@ -1289,6 +1289,62 @@ def release_claim(
     return None
 
 
+def claim_item_by_id(
+    thread_id: Any,
+    item_id: Any,
+    *,
+    srv: Any = None,
+    now: Any = None,
+) -> dict:
+    """Atomically claim one exact composer item (``queued`` or ``deferred``) by id.
+
+    Used by ``POST /api/sessions/<id>/queue/<item_id>/send-now`` (wp-ef7.2).
+    Returns ``{"state": "not_found"|"already_delivered"|"already_claimed"|"claimed", "item": ...}``.
+    """
+    return claim_for_reply(thread_id, item_id, srv=srv, now=now)
+
+
+def release_claim_to_front(
+    thread_id: Any,
+    item_id: Any,
+    *,
+    error: Any = "",
+    now: Any = None,
+) -> dict | None:
+    """Roll back an unconfirmed ``claimed`` item to ``queued`` at rank ``#1``."""
+    thread_id = _normalize_thread_id(thread_id)
+    target = str(item_id or "").strip()
+    if not target:
+        return None
+    now_dt = _coerce_now(now)
+    err_s = str(error or "").strip()[:MAX_LAST_ERROR_LEN]
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id) or []
+        for item in items:
+            if not _item_matches_target(item, target):
+                continue
+            if str(item.get("status") or "") != "claimed" or _item_delivery_confirmed(item):
+                return None
+            iid = str(item.get("id") or "")
+            item["status"] = "queued"
+            item["delivery_mode"] = "send_now"
+            item["defer_reason"] = ""
+            item["defer_until"] = None
+            item["claimed_at"] = None
+            item["claimed_boot_id"] = None
+            item["claimed_pid"] = None
+            item["requeue_count"] = max(0, int(item.get("requeue_count") or 0)) + 1
+            if err_s:
+                item["last_error"] = err_s
+            item["updated_at"] = _iso_utc(now_dt)
+            cur_order = [x for x in (_custom_orders.get(thread_id) or []) if x != iid]
+            _custom_orders[thread_id] = [iid] + cur_order
+            _persist_locked()
+            return _composer_display(item, order_index=0)
+    return None
+
+
 def transfer_thread_queue(
     old_thread_id: Any,
     new_thread_id: Any,
@@ -2855,7 +2911,9 @@ __all__ = [
     "has_ready_composer_items",
     "claim_next_for_drain",
     "claim_for_reply",
+    "claim_item_by_id",
     "release_claim",
+    "release_claim_to_front",
     "transfer_thread_queue",
     "audit_orphaned_items",
     "reconcile_orphaned_items",

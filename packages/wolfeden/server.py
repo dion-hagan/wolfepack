@@ -117,6 +117,7 @@ import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
 import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
+import queue_interrupt as _queue_interrupt  # noqa: E402  # wp-ef7.2: atomic mid-turn interrupt & send-now
 import composer_queue_drain as _composer_queue_drain  # noqa: E402
 import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
 import remote_nodes_routes as _remote_nodes_routes  # noqa: E402  # wp-1j5.12
@@ -187,6 +188,10 @@ def _reset_task_recovery_state():
 def _reset_queue_triage_state():
     _queue_triage._reset_queue_triage_state()
     _composer_queue_drain._reset_drain_state()
+    _queue_interrupt._reset_interrupt_state()
+
+
+_is_interrupt_reserved = _queue_interrupt.is_interrupt_reserved
 
 
 def _reset_browser_broker_state():
@@ -23852,6 +23857,8 @@ def _schedule_parent_queue_drain(session_key, *, delay_sec=0.0):
     if DEMO_MODE or not session_key:
         return
     pid = str(session_key).strip()
+    if _queue_interrupt.is_interrupt_reserved(pid):
+        return
     wait_s = max(0.0, float(delay_sec or 0.0))
     with _PARENT_WAKE_LOCK:
         if not _PARENT_WAKE_QUEUES.get(pid):
@@ -29171,6 +29178,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "interrupt":
+            _queue_interrupt.handle_post_interrupt(self, parts[2], srv=sys.modules[__name__])
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "approvals":
             if DEMO_MODE:

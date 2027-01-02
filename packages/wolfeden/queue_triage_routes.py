@@ -35,6 +35,7 @@ from __future__ import annotations
 import urllib.parse
 
 import composer_queue_drain as _composer_queue_drain
+import queue_interrupt as _queue_interrupt
 import queue_triage as _queue_triage
 
 __all__ = [
@@ -209,6 +210,15 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
         action = "defer"
     elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "confirm":
         action = "confirm"
+    elif _queue_prefix_ok(parts) and len(parts) == 6 and str(parts[5]) == "send-now":
+        return _queue_interrupt.handle_post_queue_send_now(
+            handler,
+            str(parts[2]),
+            urllib.parse.unquote(str(parts[4])),
+            None,
+            srv=srv,
+            outbox_records=_fetch_outbox_records(),
+        )
     else:
         return False
 
