@@ -315,6 +315,13 @@ def test_manifesto_zero_banned_jargon(built_dist: pathlib.Path) -> None:
     for required_term in ("AI", "OpenAI", "Anthropic", "Google", "future of work"):
         assert required_term in combined_text, f"Missing expected plain-human term {required_term!r}"
 
+    # Confirm Human-to-Human wording replaced plain-language (wp-643.54).
+    assert "Human-to-Human" in combined_text
+    assert "human-to-human" in combined_text
+    assert re.search(r"plain[- ]language", combined_text, re.I) is None, (
+        "Stale 'plain language' / 'plain-language' wording remains on /manifesto"
+    )
+
 
 def test_manifesto_server_x_robots_header(built_dist: pathlib.Path, tmp_path: pathlib.Path) -> None:
     srv = site_server.create_server(
