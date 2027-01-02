@@ -62,6 +62,159 @@ Keep power features effortless without turning toolbars into cockpit-switch wall
 
 ---
 
+## Style Direction & Qwen4-Ready Spec Contract
+
+Every UI spec that leaves your desk must be **explicit enough that a local open-weight builder (`local-basalt`, Qwen4) can implement beautiful UI on the first pass** — no guesswork, no generic defaults, no "modern clean" hand-waving. Six mandatory deliverables:
+
+### 1. Named Aesthetic Mood & Visual North Star
+
+Open every spec with a **concrete named mood** — a two-to-three-word phrase that instantly communicates the visual temperature, texture and era. This is not a vibe word; it is a design brief in miniature.
+
+| Banned (vague) | Required (named mood examples) |
+|---|---|
+| "modern" | *Warm Editorial Broadsheet* — ink-on-cream gravity, serif headlines, generous margins |
+| "clean" | *Nocturnal Studio Cockpit* — deep indigo canvas, luminous telemetry accents, instrument-panel precision |
+| "minimal" | *Tactile Paper Kanban* — off-white cardstock, pencil-soft shadows, hand-drawn warmth |
+| "sleek" | *Industrial Glass Terminal* — frosted slate surfaces, monospace data, machined edges |
+| "playful" | *Sunlit Workbench* — warm amber wash, rounded geometry, hand-crafted utility |
+
+Write one sentence below the mood naming **the single feeling the user must walk away with** (e.g., "The operator feels like a night-shift lighthouse keeper: calm mastery over complex systems").
+
+### 2. Exact Surface & Semantic Color Tokens (Dark + Light)
+
+Provide a **complete CSS custom-property table** for both themes. Every token carries: purpose, hex value, and WCAG contrast ratio against its adjacent surface.
+
+```css
+/* ── Canvas & Elevation ── */
+--bg-canvas:        #0F1117;   /* deepest backdrop — contrast floor vs --bg-recessed: >= 1.2:1 luminance delta */
+--bg-recessed:      #161A23;   /* column wells, sidebars, inset panels */
+--surface-card:     #1E2330;   /* elevated cards — >= 3% lightness jump from recessed */
+--surface-hover:    #252B3A;   /* hover/focus tint on cards — >= 2% above card */
+--surface-active:   #2D3447;   /* selected/active state */
+
+/* ── Hairline Borders ── */
+--border-hairline:  #2A3040;   /* 1px card border, >= 3:1 vs card surface */
+--border-focus:     #5B8DEF;   /* focus-visible ring, >= 4.5:1 vs canvas */
+
+/* ── Ink (Text) ── */
+--ink-primary:      #F0EDE6;   /* titles, key figures — >= 7:1 vs --surface-card */
+--ink-secondary:    #A8A4A0;   /* metadata, timestamps — >= 4.5:1 vs card */
+--ink-muted:        #6B6762;   /* disabled, placeholders — >= 3:1 vs card */
+--ink-inverse:      #0F1117;   /* text on primary-CTA fills */
+
+/* ── Semantic Accents (one hue, one job — never reuse across roles) ── */
+--accent-cta:       #E8734A;   /* primary CTA, active priority — >= 4.5:1 on --surface-card */
+--accent-healthy:   #4A9E6F;   /* passing, ready, complete — >= 4.5:1 */
+--accent-warning:   #D4A843;   /* blocked, needs attention — >= 4.5:1 */
+--accent-danger:    #C74B50;   /* error, destructive, critical — >= 4.5:1 */
+--accent-info:      #5B8DEF;   /* neutral links, informational badges — >= 4.5:1 */
+```
+
+**Rules:**
+- Contrast ratios are measured against the **adjacent surface**, not the page canvas.
+- Each accent hue has exactly **one semantic job**. If you need two meanings, pick a different shape or weight — not a second color.
+- Verify every token pair in **both** dark and light themes. Light theme inverts the canvas-to-ink direction but keeps the same semantic assignments.
+- When the spec is consumed by a builder, include the **computed contrast ratio** as a comment (as shown above) so they never have to guess.
+
+### 3. Typography Scale & Spacing Rhythm
+
+Declare the **exact font stacks**, a locked type scale, and a 4px/8px spacing grid. No "roughly this size."
+
+```css
+/* ── Font Stacks ── */
+--font-display: 'Source Serif 4', 'Georgia', serif;       /* headlines, card titles, focal figures */
+--font-body:    'Inter', 'Segoe UI', system-ui, sans-serif; /* body text, labels, microcopy */
+--font-mono:    'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace; /* IDs, badges, telemetry */
+
+/* ── Type Scale (rem-based, locked) ── */
+--text-h1:      2.25rem;   /* 36px — page titles, dashboard headers */
+--text-h2:      1.5rem;    /* 24px — section headings, card group titles */
+--text-card:    1.125rem;  /* 18px — card titles, primary labels */
+--text-body:    1rem;      /* 16px — body copy, descriptions */
+--text-meta:    0.8125rem; /* 13px — timestamps, secondary metadata */
+--text-badge:   0.6875rem; /* 11px — mono badges, status chips, IDs */
+
+/* ── Line Heights & Tracking ── */
+--leading-h1:   1.15;
+--leading-h2:   1.25;
+--leading-body: 1.6;
+--leading-meta: 1.4;
+--tracking-tight:  -0.02em;  /* display type */
+--tracking-normal:  0;
+--tracking-wide:   0.04em;  /* badges, uppercase labels */
+
+/* ── Spacing Grid (4px base) ── */
+--space-1:  4px;    /* inline gaps, icon-to-label */
+--space-2:  8px;    /* card internal padding (compact), badge gaps */
+--space-3:  12px;   /* card internal padding (standard), toolbar gaps */
+--space-4:  16px;   /* card margin, section padding */
+--space-5:  24px;   /* column gaps, major section separation */
+--space-6:  32px;   /* page-level padding, hero margins */
+--space-7:  48px;   /* major vertical breathing room */
+--space-8:  64px;   /* section dividers, footer separation */
+```
+
+Every component spec must reference these tokens by name. If a value is not in the scale, **add it to the scale first** — never hardcode a one-off pixel value.
+
+### 4. Exhaustive Interactive States
+
+Specify **every state** for every interactive element. The builder must never wonder "what happens when…":
+
+| State | Visual Spec |
+|---|---|
+| **Default** | Resting appearance as defined in the component anatomy. |
+| **Hover** | `--surface-hover` fill OR `+3%` lightness lift; border brightens to `--border-hairline` + 10% luminance; `transition: 150ms ease`. Cursor: `pointer`. |
+| **Focus-visible** | `2px solid --border-focus` ring with `2px` offset; `outline: none` replaced by ring; visible on **all** interactive elements including cards, list rows, and custom controls. |
+| **Active / Selected** | `--surface-active` fill; left accent rail (`3px solid --accent-cta`) for list items; pressed buttons shift `translateY(1px)` + darken fill by 5%. |
+| **Disabled** | `opacity: 0.45`; `cursor: not-allowed`; `pointer-events: none` on inner controls; text uses `--ink-muted`; no hover or focus response. |
+| **Loading / Skeleton** | Shimmer placeholder matching the component's exact dimensions; `background: linear-gradient(90deg, --surface-card 25%, --surface-hover 50%, --surface-card 75%)`; `animation: shimmer 1.5s infinite`. No layout shift when data arrives. |
+| **Empty State** | Centered illustration or icon (`--ink-muted`, 48px); **action-oriented microcopy** (never "No items" — write "No beads match this filter. Try clearing the Priority filter or adding a new bead."); single primary CTA below the message. |
+| **Error State** | `--accent-danger` left rail (`3px`) or border; inline error message in `--ink-primary` with `--accent-danger` icon (16px); "Retry" button in `--accent-cta` below the message; never swallow the error silently. |
+
+**Transition discipline:** All state changes use `transition: 120ms–180ms ease` (never `linear`, never `> 300ms` for interactive feedback). Drag-and-drop states add a `ghost` opacity (`0.6`) and drop-zone highlight (`--surface-active` + `2px dashed --border-focus`).
+
+### 5. Explicit Anti-Patterns & "Do Not Build" List
+
+Name every generic default the builder must **refuse to produce**. These are not suggestions:
+
+- **Flat monochrome mud:** Do NOT use the same lightness for canvas, columns, cards, and pills. If a reviewer cannot identify three distinct surface planes at a squint, the spec has failed.
+- **Rainbow pill soup:** Do NOT place 4+ equal-sized rounded badges above a card title. If a card has more than 2 context tokens, collapse them into a single `···` overflow or a compact summary line.
+- **Unanchored accent borders:** Do NOT use `--accent-cta` on decorative borders, passive status pills, AND primary buttons simultaneously. The primary CTA accent appears **only** on the one action the user should take next.
+- **5-button card footers:** Do NOT stamp `Dispatch / Assign / Link / Edit / Close` at full contrast on every card. Maximum 1 visible primary action + `···` overflow menu.
+- **Desktop-stacked mobile chrome:** Do NOT replicate desktop toolbar density on mobile. At 390px, collapse to a single-row header + bottom sheet or hamburger overflow. No 3-row headers.
+- **Generic sans-serif everything:** Do NOT use `system-ui` or `Arial` as the display font. The `--font-display` stack must carry personality.
+- **Placeholder Latin:** Do NOT ship `Lorem ipsum` or `[Component Name]` in the spec. Every label is real product copy.
+- **Invisible focus:** Do NOT rely on `outline: none` without a replacement focus-visible ring. Keyboard navigation is non-negotiable.
+- **Inconsistent radius:** Do NOT mix `4px`, `8px`, `12px`, and `50%` border-radius across sibling components. Pick one radius scale (e.g., `4px` small, `8px` cards, `12px` modals) and apply it everywhere.
+
+### 6. Responsive Desktop / iPad / iOS Mockup & Cut Matrix
+
+Provide a **three-viewport breakpoint spec** with an explicit Keep / Collapse / Cut table for every major UI region:
+
+| Breakpoint | Width | Target Device | Touch Targets | Safe Area |
+|---|---|---|---|---|
+| **Desktop** | `>= 1440px` | Workstation, laptop | N/A (mouse/keyboard) | N/A |
+| **iPad** | `768px–1024px` | iPad Air, iPad Pro 11" | `>= 44px` minimum | `env(safe-area-inset-top/bottom)` for notch models |
+| **iOS Phone** | `< 768px` (test at `390px`) | iPhone 15/16, SE | `>= 44px` minimum | `padding-bottom: env(safe-area-inset-bottom)` for home indicator |
+
+**Cut Matrix (per major region):**
+
+| Region | Desktop (≥1440px) | iPad (768–1024px) | iOS Phone (<768px) |
+|---|---|---|---|
+| **Page header** | Full title + subtitle + breadcrumb + action buttons | Title + primary action; subtitle collapses to tooltip | Title + hamburger/back; breadcrumb in overflow sheet |
+| **Toolbar / filters** | Full toolbar row (sort, filter, view switcher, search) | Sort + search visible; filter collapses to icon + badge | Search only; sort + filter in bottom sheet |
+| **Card grid** | 3–4 columns | 2 columns | 1 column, full-width cards |
+| **Card footer** | 1 primary action + `···` overflow | 1 primary action + `···` overflow | Primary action as full-width button; `···` below |
+| **Sidebar / nav** | Persistent left sidebar (240px) | Collapsible hamburger + slide-over panel | Hidden; accessible via hamburger icon in header |
+| **Modal / dialog** | Centered, max-width 640px | Centered, max-width 90vw | Full-screen sheet with drag-to-dismiss handle |
+| **Status badges** | Inline with label | Inline with label | Stacked vertically below label |
+
+**DOM Preservation:** List every ID, `data-*` attribute, ARIA role, and keyboard handler that **must survive** the responsive transformation. The builder reflows layout via CSS (media queries, container queries, flex/grid reordering) — never by deleting or renaming DOM nodes.
+
+**Verification:** Include screenshots or ASCII wireframes at all three viewports in the spec handoff. If the builder cannot see the target layout, describe it in **spatial language** ("sidebar collapses off-screen left; main content expands to full width with 16px padding; a 44px-tall hamburger icon appears at top-left").
+
+---
+
 ## Deliverable Format
 
 Deliver every UI/UX deep dive in three tight parts:
