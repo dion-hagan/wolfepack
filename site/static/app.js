@@ -621,6 +621,87 @@
     });
   }
 
+  function initFounderPhotoSwitcher() {
+    var galleries = document.querySelectorAll("[data-hugo-gallery]");
+    if (!galleries.length) return;
+
+    function getThemePhoto() {
+      var theme = document.documentElement.getAttribute("data-theme") || "dark";
+      return theme === "light" ? "beach" : "night";
+    }
+
+    galleries.forEach(function (gallery) {
+      var buttons = Array.prototype.slice.call(
+        gallery.querySelectorAll("[data-hugo-photo-btn]")
+      );
+      var photos = Array.prototype.slice.call(
+        gallery.querySelectorAll("[data-hugo-photo]")
+      );
+      if (!buttons.length) return;
+
+      var userSelected = gallery.getAttribute("data-user-selected") === "true";
+
+      function setActivePhoto(name, isManual) {
+        var resolved = name === "beach" ? "beach" : "night";
+        if (isManual) {
+          userSelected = true;
+          gallery.setAttribute("data-user-selected", "true");
+        }
+        gallery.setAttribute("data-active-photo", resolved);
+        photos.forEach(function (img) {
+          img.classList.toggle(
+            "is-active",
+            img.getAttribute("data-hugo-photo") === resolved
+          );
+        });
+        buttons.forEach(function (btn) {
+          var active = btn.getAttribute("data-hugo-photo-btn") === resolved;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      }
+
+      setActivePhoto(getThemePhoto(), false);
+
+      buttons.forEach(function (btn, index) {
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          setActivePhoto(btn.getAttribute("data-hugo-photo-btn"), true);
+        });
+        btn.addEventListener("keydown", function (ev) {
+          var targetIndex = null;
+          if (ev.key === "ArrowRight") {
+            targetIndex = (index + 1) % buttons.length;
+          } else if (ev.key === "ArrowLeft") {
+            targetIndex = (index - 1 + buttons.length) % buttons.length;
+          }
+          if (targetIndex !== null) {
+            ev.preventDefault();
+            var targetBtn = buttons[targetIndex];
+            setActivePhoto(targetBtn.getAttribute("data-hugo-photo-btn"), true);
+            targetBtn.focus();
+          }
+        });
+      });
+
+      if (typeof MutationObserver === "function") {
+        var observer = new MutationObserver(function (mutations) {
+          if (userSelected) return;
+          for (var i = 0; i < mutations.length; i += 1) {
+            if (mutations[i].attributeName === "data-theme") {
+              setActivePhoto(getThemePhoto(), false);
+              break;
+            }
+          }
+        });
+        observer.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"]
+        });
+      }
+    });
+  }
+
   function initCommitTicker() {
     var root = document.getElementById("commit-ticker");
     if (!root) return;
@@ -1140,6 +1221,7 @@
     initUserStoryTabs();
     initSiteSearch();
     initFounderPawTooltip();
+    initFounderPhotoSwitcher();
     initCommitTicker();
     initCopyEditorLoader();
   });

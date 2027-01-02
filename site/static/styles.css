@@ -2107,13 +2107,114 @@ details[open] > .toc-summary .toc-chevron {
   overflow: visible;
 }
 
-.founder-portrait-media img {
+.founder-portrait-frame {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+}
+
+.founder-portrait-media .founder-portrait-img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  height: auto;
-  aspect-ratio: 1 / 1;
+  height: 100%;
   object-fit: cover;
-  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  pointer-events: none;
+}
+
+.founder-portrait-media .founder-portrait-img--night {
+  opacity: 1;
+}
+
+.founder-portrait-media .founder-portrait-img--beach {
+  opacity: 0;
+  object-position: 26% 22%;
+}
+
+html[data-theme="light"] .founder-portrait-media:not([data-user-selected="true"]) .founder-portrait-img--beach,
+.founder-portrait-media[data-active-photo="beach"] .founder-portrait-img--beach {
+  opacity: 1;
+}
+
+html[data-theme="light"] .founder-portrait-media:not([data-user-selected="true"]) .founder-portrait-img--night,
+.founder-portrait-media[data-active-photo="beach"] .founder-portrait-img--night {
+  opacity: 0;
+}
+
+.founder-portrait-media[data-active-photo="night"][data-user-selected="true"] .founder-portrait-img--night {
+  opacity: 1;
+}
+
+.founder-portrait-media[data-active-photo="night"][data-user-selected="true"] .founder-portrait-img--beach {
+  opacity: 0;
+}
+
+.founder-photo-switcher {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 245, 230, 0.30);
+  background: rgba(18, 15, 12, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+.founder-photo-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(246, 231, 212, 0.88);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.founder-photo-tab:hover {
+  color: #fff6ea;
+}
+
+.founder-photo-tab:focus-visible {
+  outline: 2px solid #fff6ea;
+  outline-offset: 1px;
+}
+
+.founder-photo-tab.is-active,
+html[data-theme="light"] .founder-portrait-media:not([data-user-selected="true"]) .founder-photo-tab[data-hugo-photo-btn="beach"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+html[data-theme="light"] .founder-portrait-media:not([data-user-selected="true"]) .founder-photo-tab[data-hugo-photo-btn="night"] {
+  background: transparent;
+  color: rgba(246, 231, 212, 0.88);
+}
+
+@media (max-width: 760px) {
+  .founder-photo-tab {
+    min-height: 44px;
+    padding: 0 14px;
+  }
 }
 
 .founder-paw-wrap {
@@ -2216,10 +2317,36 @@ details[open] > .toc-summary .toc-chevron {
 
 .founder-portrait-caption {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
   padding: 14px 18px;
   border-top: 1px solid var(--border);
+}
+
+.founder-portrait-caption-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.founder-dion-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  object-fit: cover;
+  object-position: center 20%;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.founder-portrait-card:hover .founder-dion-avatar,
+.founder-portrait-card:focus-within .founder-dion-avatar,
+.founder-dion-avatar:hover {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .founder-portrait-name {
