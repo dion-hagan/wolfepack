@@ -675,17 +675,30 @@ def _reconstructed_child(rec: dict) -> dict:
     }
 
 
-def _anchor_allows_reroute(rec: dict, project) -> bool:
+def _anchor_allows_reroute(
+    rec: dict,
+    project,
+    *,
+    strict_scope: bool = False,
+    known_project_ids=None,
+) -> bool:
     """R1 affinity gate: may the evidence injected here judge this record?
 
     The record's immutable effective anchor is its ``anchor_project_id``
     (the project it was scoped/inferred under at enqueue; legacy records
     without the key fall back to ``project_id``).
 
-    * Declared child (``child_project_id``): always YES — the router itself
-      holds the mismatch against an injected foreign record and fails
-      closed recordless, so the declaration's own path judges it (B1
-      behaviour, unchanged).
+    * Declared child (``child_project_id``):
+      - Single-scope callers (``strict_scope=False``, default): always YES —
+        the router itself holds the mismatch against an injected foreign
+        record and fails closed recordless (B1 behaviour, unchanged).
+      - Multi-scope drainers (``strict_scope=True``): ONLY the child's own
+        matching project record may judge it — preventing a subsequent
+        foreign scope in a sweep loop from overwriting a pending/deferred
+        record with ``child_project_mismatch``. When ``known_project_ids`` is
+        supplied and the declared project is absent from it (deleted/missing),
+        the recordless (``project=None``) scope judges it so it fails closed
+        as ``project_record_unavailable`` instead of staying stale.
     * Undeclared child scoped under project A: ONLY A's own record may
       judge it — never another project's record (even with contaminated
       bindings of the parent), never recordless evidence (which would
@@ -693,11 +706,19 @@ def _anchor_allows_reroute(rec: dict, project) -> bool:
     * Truly bare record (empty anchor): bare evidence only — a
       project-scoped reroute/claim is not this record's scope.
     """
-    if _clean(rec.get("child_project_id")):
-        return True
-    anchor = _clean(rec.get("anchor_project_id") or rec.get("project_id", ""))
+    child_declared = _clean(rec.get("child_project_id"))
     proj = project if isinstance(project, dict) else None
     injected = _clean(proj.get("id")) if proj else ""
+    if child_declared:
+        if not strict_scope:
+            return True
+        if injected == child_declared:
+            return True
+        if (not injected and known_project_ids is not None
+                and child_declared not in known_project_ids):
+            return True
+        return False
+    anchor = _clean(rec.get("anchor_project_id") or rec.get("project_id", ""))
     if anchor:
         return injected == anchor
     return not injected
@@ -877,7 +898,9 @@ class CallbackOutbox:
         return (now_dt - claimed).total_seconds() > self._claim_ttl
 
     def retry_pending(self, *, project=None, sessions=None,
-                      is_busy: Optional[Callable[[str], bool]] = None) -> dict:
+                      is_busy: Optional[Callable[[str], bool]] = None,
+                      strict_scope: bool = False,
+                      known_project_ids=None) -> dict:
         """Reclaim orphans + drop inert holds + re-route the scope's records.
 
         Three jobs, in order:
@@ -947,7 +970,12 @@ class CallbackOutbox:
             for rec in doc["records"].values():
                 if rec.get("state") != STATE_PENDING:
                     continue
-                if not _anchor_allows_reroute(rec, project):
+                if not _anchor_allows_reroute(
+                    rec,
+                    project,
+                    strict_scope=strict_scope,
+                    known_project_ids=known_project_ids,
+                ):
                     # Affinity: not this scope's evidence — untouched,
                     # uncounted, anchor preserved.
                     continue
@@ -980,7 +1008,9 @@ class CallbackOutbox:
 
     def claim(self, parent_id: str, *, claimed_by: str = "",
               max_records: Optional[int] = None, project=None, sessions=None,
-              is_busy: Optional[Callable[[str], bool]] = None) -> list:
+              is_busy: Optional[Callable[[str], bool]] = None,
+              strict_scope: bool = False,
+              known_project_ids=None) -> list:
         """Idempotent delivery handshake, step 1: take PENDING records routed
         to ``parent_id`` (deliver decisions only) into ``delivering``, bump
         ``attempts`` and issue a per-record ``claim_token`` receipt.
@@ -1014,7 +1044,12 @@ class CallbackOutbox:
                     break
                 if rec.get("state") != STATE_PENDING:
                     continue
-                if reroute and not _anchor_allows_reroute(rec, project):
+                if reroute and not _anchor_allows_reroute(
+                    rec,
+                    project,
+                    strict_scope=strict_scope,
+                    known_project_ids=known_project_ids,
+                ):
                     # Affinity: mismatched evidence never re-routes this
                     # record NOR takes it under a cached (foreign) target.
                     continue
